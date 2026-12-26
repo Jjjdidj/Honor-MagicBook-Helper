@@ -2,25 +2,27 @@
 
 > 这不是预先写好、要求照做的设计规范，是 AI 编码代理每次改动控制面板后自己追加的实现记录：数据来源、显示规则、踩过的坑、为什么这么改，写给改下一版的自己（或接手的另一个代理）当外置记忆用。
 > `§0–§15` 为早期初始规划，现行页面结构与规则以索引表及后续章节为准；`§16` 起按时间顺序追加，旧结论变了就在原节里补一句说明现状，不回头整体改写。章节号只增不重排，对不上时按标题文字定位（见 AGENTS.md）。
-> 当前记录到：v2.23.6
+> 当前记录到：v2.24.0（§131）
+> §115–§125 原记于未发布的 2.23.13，发布时并入 2.24.0；§126 起为 2.24.0 收尾记录。
 > 适用范围：Windows 10/11，.NET 10 WinForms，便携 exe，无第三方 UI 库
 
 ### 快速索引（按模块 / 主题）
 
 | 模块 / 主题 | 关键章节 |
 | --- | --- |
-| 窗口行为、DPI、滑出动效、亚克力通知与顶栏 | `§30–§32`、`§41`、`§44`、`§60`、`§62`、`§66`、`§68` |
+| 窗口行为、DPI、滑出动效、亚克力通知与顶栏 | `§30–§32`、`§41`、`§44`、`§60`、`§62`、`§66`、`§68`、`§102–§103`、`§108` |
 | 视觉规范、强调色、圆角重绘、图标与单按钮右置 | `§51`、`§56`、`§67`、`§69`、`§77–§79`、`§89`、`§91` |
 | 概览页与传感器读数 | `§40`、`§43`、`§50`、`§52`、`§75`、`§80` |
-| 电池与性能（含开盖开机、TurboX 复查） | `§33`、`§48`、`§63`、`§81`、`§82`、`§86`、`§88`、`§90` |
-| 键盘（背光、Fn Lock、Win 键、功能键） | `§37`、`§57`、`§59`、`§82`、`§86`、`§91` |
-| 触控（压感触控板、手势、触摸屏） | `§18`、`§26`、`§89`、`§92` |
+| 电池与性能（含开盖开机、TurboX 复查） | `§33`、`§48`、`§63`、`§81`、`§82`、`§86`、`§88`、`§90`、`§104–§106`、`§131` |
+| 键盘（背光、Fn Lock、Win 键、功能键） | `§37`、`§57`、`§59`、`§82`、`§86`、`§91`、`§95` |
+| 触控（压感触控板、手势、触摸屏） | `§18`、`§26`、`§89`、`§92`、`§98`、`§121–§124`、`§128`、`§131` |
 | 显示与色彩（刷新率、外接屏、防休眠） | `§47`、`§58`、`§86` |
-| 屏幕与护眼（色温、舒视/电子书、定时） | `§34`、`§84`、`§85`、`§86`、`§89` |
-| 音频与隐私键 | `§35`、`§36` |
-| 荣耀服务与奇安信防护 | `§64`、`§87` |
-| 设置页、驱动窗口、壁纸、自更新与卸载 | `§29`、`§38`、`§45`、`§49`、`§54`、`§70`、`§72–§74`、`§76`、`§91`、`§92` |
-| 导航重排、文案规范与后台/并发审计 | `§39`、`§42`、`§46`、`§53`、`§55`、`§61`、`§65` |
+| 屏幕与护眼（色温、舒视/电子书、定时） | `§34`、`§84`、`§85`、`§86`、`§89`、`§112`、`§130` |
+| 音频与隐私键 | `§35`、`§36`、`§110–§111`、`§129` |
+| 荣耀服务与奇安信防护 | `§64`、`§87`、`§97` |
+| 设置页、驱动窗口、壁纸、自更新与卸载 | `§29`、`§38`、`§45`、`§49`、`§54`、`§70`、`§72–§74`、`§76`、`§91`、`§92`、`§93–§94`、`§109`、`§126` |
+| 自检报告与 WMI 事件诊断 | `§105`、`§109`、`§113`、`§126`、`§127` |
+| 导航重排、文案规范与后台/并发审计 | `§39`、`§42`、`§46`、`§53`、`§55`、`§61`、`§65`、`§114–§125` |
 
 ---
 
@@ -1435,6 +1437,9 @@ Size = new Size(Math.Min(restored.Width, width), Math.Min(restored.Height, heigh
 | 映射采集 | 管家逐档点击时快照注册表：五档各对应一个 GUID，正好是 `Profiles` 下的五个 |
 | 麦克风闭环 | 见 §36.3，Read / Write 三档往返全部通过，最后还原成 19 |
 | 听感 | 扬声器五档差别很小（用户实测）；麦克风链路闭合，未做录音对比 |
+
+> 现状（2.24.0）：扬声器后端已扩展为 Nahimic → HONOR Histen（联动 Awinic）→ Awinic → DTS:X Ultra，见 §111、§129；本节仅记录最初的 Nahimic 实现。
+
 ---
 
 ## 37. 第二十一轮：功能键动作映射（2.16.0）
@@ -3406,6 +3411,7 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
   - 本机 `ZQC-P` 暂停托盘后实测发送 `0E 0E 00` 到 `COL07`：`WriteFile` 返回成功（9 字节），但全部三个 `0xFF00` 集合（`0x0001`/`0x0002`/`0x0005`）均未收到输入报告；`HidD_GetInputReport(0x0E)` 在 9–65 字节缓冲下均返回错误 `122`，`HidD_GetFeature(0x0E)` 返回错误 `1`。因此本轮**暂不启用 `0E 0E 00` 运行时能力查询与手势门控**，避免误隐藏已有功能。
   - `DTS:X Ultra`（`DtsApo4Service`）因 `ProcNum` 与 NDR 参数布局尚未解码、脱离电脑管家清单的 WinRT 激活亦未验证，暂缓实现。
   - `HonorHpAPO` 耳机形态、外放空间音频（`11`）、BIOS 闪存校色恢复与 AMD ADL 色彩管线留待后续独立提交。
+- **现状（2.24.0）**：上述暂缓项均已落地——`0E F0 00` 能力查询与门控见 §121–§124，DTS:X Ultra 与 Histen 双模/耳机探测见 §129，AMD ADL 白点见 §130，BIOS 闪存校色恢复见 §112。
 - **验证边界**：本机可验证 `dotnet build`（0 警告 0 错误）、`verify.ps1` 全套回归、`ZQC-P` 下 `HWID` 发现与 `Nahimic` / `Realtek` 无回归；ForteMedia 与 Histen/Awinic 真机切换效果待对应机型实测。
 
 ## 112. BIOS 出厂校色 ICC 恢复（2.23.12）
@@ -3600,3 +3606,63 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
   - `TouchpadPage`：`supported` 快照只读一次，`CreateRule()`、开关集合与 `_builtGestures` 严格一致；`_refreshPending` 在 `RefreshState()` 入口清零、`Apply*Async` 失败时补刷，仅在能力位图实际变化时才重建手势区并重置 `_gestureStatus`。
   - `HonorServicesController`：按组标记仅在 `TrySetServiceStartType` 返回 `true` 后写入；两类跳过结果分离计数，日志与页面一致。
 - **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 31 套全部通过。未在真机复现的：核心/奇安信交叉预禁用操作、外部改回 Automatic 后点「重新启用」的页面文案、`MicMuteService` 慢 WMI 与 `Dispose()`/`Toggle()` 并发、触控板操作失败期间正好收到 `0E F0 00` 回包的时序。
+
+## 126. 自检扩展：只读 WMI、SmartCharge 与热区探测（2.24.0）
+
+- **背景**：自检报告是跨机型反馈的主要来源。逆向对账从 `PowerPolicyPlugin`、`HSPPPlugin` 与 `HardwareSdk` 解码出一批只读命令，以及 SmartCharge 状态与更多 `0x0202` 热区；需要在不触碰写命令和撞码命令的前提下把它们纳入报告。
+- **改动**：
+  - `Features/Settings/HardwareSelfTestService.cs`：在 `directAccessible` 的只读探针列表新增 10 个 WMI 命令：`0x1B06` EC PROCHOT log、`0x3406` ChargerTurbo status、`0x3F06` I2C lock / PD stop-charge、`0x1007` VR work mode、`0x0B03` Platform TDP、`0x0C02` Battery status ext id=0、`0x0D02` Charge IC status id=0、`0x1704` Power state、`0x1204` Perf mode alt（小端 `04 12`，对应 `OS2SOCUtil::GetPerformanceMode`）、`0x2606` AC_OUT state。
+  - 新增 2 个 SmartCharge 只读探测：`0x1403`（连续接电时长小时）与 `0x1603`（SmartCharge 模式）。
+  - 新增 13 个 `0x0202` 扩展热区原始字节预览：`0x01`/`0x02`/`0x05`/`0x06`/`0x07`/`0x08`/`0x0B`/`0x0E`/`0x0F`/`0x15`/`0x16`/`0x1A`/`0x2B`。
+  - 明确排除冲突 `0x1303`（SmartCharge 与 `GetCoreNumber` 撞码）、未验证 `0x0E06`（邻近驱动写命令）以及写命令 `0x1203`/`0x1503`。
+- **对抗自审**：全部探针经 `HonorWmiSession.Call` 只读执行，单条失败被捕获后继续下一条；热区只打印原始字节，不解释为温度；不写任何硬件。
+- **验证边界**：本次文档同步复核 `dotnet build` 0 警告 0 错误、`verify.ps1` 31 套全部通过；各命令在非 `ZQC-P` 机型上的返回格式待对应机型反馈。
+
+## 127. `OemWMIEvent` 16 个诊断码的日志语义（2.24.0）
+
+- **背景**：逆向确认了一批来自 `PowerPolicyPlugin`、`HSPPPlugin` 与 `LCD_Service` 的事件码，但尚未跨机型验证，不能据此弹通知或绑定动作；若直接落入未知码，又会污染自检的 unknown-code 列表。
+- **改动**：
+  - `Features/Performance/PowerModeEventService.cs`：新增 `DescribeDiagnosticEvent`，为 16 个码提供语义标签：`0x297`–`0x29F`（电压/电流/电芯电压/充电/NTC 温度异常、电芯电压过高、电池永久失效、电源策略通知）、`0x2A9`/`0x2AA`（热保护进入/退出）、`0x2E9`（电源策略通知）、`0x279`–`0x27C`（HDMI MUX 切 dGPU/iGPU、HDMI 插入/拔出）。
+  - `ClassifyEvent` 将这些码归为 `SyncOnly`，不受 `FunctionHotkeysEnabled` 影响；`HandleEvent` 用 `_loggedKnownCodes` 每会话只记一次 `HONOR WMI event 0x... (..., log-only)`；不进入 `TryMapChargerEvent`，不弹通知。
+- **对抗自审**：日志只在 WMI 线程写一次；`SyncOnly` 不触发按键动作；未知码仍走原有 unknown 诊断路径。
+- **验证边界**：`verify.ps1` 覆盖全部 16 个码的标签、`SyncOnly`、非充电告警映射及未知码回退；真机事件未触发验证。
+
+## 128. 触控板 `0E 04` 音量手势与 `0E 0E` 遥测静默（2.24.0）
+
+- **背景**：部分机型把右边缘音量手势上报给主机（`0E 04 01/02`），而 `0E 0E xx` 是周期性固件遥测；此前两者都被当作未知报告，前者无响应、后者每小时刷日志。
+- **改动**：
+  - `Hardware/TouchpadVendorLink.cs`：新增 `VolumeEventCommand = 0x04` 与 `TelemetryStatusEventCommand = 0x0E`。
+  - `Features/Touchpad/TouchpadBrightnessService.cs`：新增 `ClassifyReport` 统一分类 `0xF0`/`0x0E`/`0x08`/`0x09`/`0x0A`/`0x03`/`0x04`；`0E 04 01/02` 经 `_stepVolume` 回调到 `HelperApplicationContext.StepVolumeFromTouchpad`，检查 `_disposed` 与 `TouchpadEdgeGesture.Volume` 后调用 `SystemKeys.Press(VolumeUp/VolumeDown)`；`0E 0E xx` 用 `Interlocked.Exchange` 每运行期只记一行日志；未知报告仍走 `LogUnknownReport`。
+  - 音量手势采用系统音量键而非电脑管家的 WMI `0x3806`/`0x13806`，避免新增未验证的硬件写入。
+- **对抗自审**：回调在 HID 读线程，`SystemKeys.Press` 为已有线程安全路径；音量手势开关在触发时实时检查；`0E 0E` 只记录一次；重复抑制沿用 `_lastGesture`。
+- **验证边界**：`verify.ps1` 覆盖 `ClassifyReport` 全部已知子命令与未知值；`ZQC-P` 固件自行调音量、不发 `0E 04`，真机音量手势待支持机型验证。
+
+## 129. Histen 双模与 DTS:X Ultra 后端（2.24.0）
+
+- **背景**：逆向确认 Histen 外放/耳机存在双模与空间音频值，DTS:X Ultra 通过 `DtsApo4Service` 本地 RPC 控制；此前 DTS 暂缓、Histen 只识别 1–5。
+- **改动**：
+  - `Hardware/SpeakerEffectController.cs`：新增 `HistenModeKind` 与 `ClassifyHistenSpeakerMode`（1–5 Preset、8 Stereo、11 Spatial）；新增 `HonorHpAPO\HonorAlgoMode` 探测与 `RemapHistenHeadphoneMode`（10–13 → 1–4、5 Spatial、越界 -1）；`ResolveBackendKind` 增加 `DtsXUltra` 第 4 优先级；`Name` 对 DTS 的 `Smart` 显示「自动」；`WriteDirect` 用户态写 DTS，`Write` 特权路径在无注册表后端时探测 DTS。
+  - `Hardware/DtsAudioRpc.cs`（新增）：实现 `DtsApo4Service` / `DtsApoControllerRpcEndpoint` / UUID `ebfbd919-9b6f-4f03-a7a7-b6357f2f2d7c` v1.10 的 `Proc 0/1/3/4`（Connect/Disconnect/SetOperatingMode/GetOperatingMode），20 字节上下文句柄，NDR 2.0 经 `LocalRpcClient`；`Read()` 同步读取、`Write()` 写入后回读校验；`ModeFor`/`ProfileFromMode` 映射（`Smart` ↔ 自动/8）；不启动或重启 `DtsApo4Service`；`IsAvailableCached` 未探测时返回 false，`ProbeDiagnostics` 对服务不存在永久缓存、瞬时失败 30 秒冷却重试；后台单飞预热并触发 `BackendResolved`。
+  - `Features/Audio/AudioController.cs`、`AudioMenu.cs`、`AudioPage.cs`、`ControlPanel/ControlPanelForm.cs`、`App/HelperApplicationContext.cs`、`Features/Settings/HardwareSelfTestService.cs`：DTS 用户态优先、仅拒绝访问时走特权任务；`AudioMenu.Build` 使用 `CachedProfile` 并异步刷新 `DtsAudioRpc.Read`；面板在 DTS 探测完成后补建音频导航或扬声器卡片；自检输出 DTS 探测摘要。
+- **对抗自审**：DTS RPC 调用移出 UI 线程（`Task.Run`），菜单读取缓存；`BackendResolved` 订阅在 `FormClosed` 退订，经 pending 标志回 UI 线程；写入后回读校验；不重启服务避免打断音频。
+- **验证边界**：`verify.ps1` 覆盖 Histen 分类/重映射、DTS 模式映射、NDR 帧与后台探测重试守卫；DTS 真机切换与听感待 DTS 机型验证。
+
+## 130. AMD ADL 白点护眼后端（2.24.0）
+
+- **背景**：AMD 机型没有 Intel 1D LUT B，护眼只能退回 GDI `GammaRamp`；逆向 `BasicDisplayAdapter.dll` 确认可通过 AMD ADL `ADL_Display_Gamut_Caps/Get/Set` 调节白点。
+- **改动**：
+  - `Hardware/AmdAdlWhitePoint.cs`（新增）：从 System32 加载 `atiadlxx.dll`/`atiadlxy.dll`；`ADLDisplayInfo` 逻辑适配器索引偏移 `+0x08`，`ADLGamutReference` 0 = destination / 1 = source，`ADLGamutData` 44 字节（`Feature = 1`、`PredefinedGamut = 8`、`WhitePointX` 0x0C、`WhitePointY` 0x10）；CIE 1931 D65 权重 `0.95047/1.0/1.08883`；caps 位 `0x08`/`0x10`；`Apply` 先 `GamutGet` 备份（失败不写），`Restore` 还原；探测失败 30 秒重试，缺 DLL 永久缓存；与 `PixelTransformation` 3D LUT 严格分离。
+  - `Features/EyeCare/EyeCareService.cs`：在 Intel 1D LUT B 之后、GDI `GammaRamp` 之前插入 ADL 分支；`_adlApplied`/`_adlTemperature` 跟踪状态；HDR、失败、关闭、切后端与退出路径保留状态并检查 `Restore()` 返回值，恢复失败保留 `_adlApplied` 以便重试；错误文案区分 HDR 与不支持。
+  - `Features/Settings/HardwareSelfTestService.cs`：输出 AMD ADL 白点能力位诊断。
+- **对抗自审**：ADL 调用在 `_gate` 锁内同步执行（与既有 Gamma 路径一致）；`Restore` 失败不丢状态；HDR 激活时先尝试恢复；不触碰 3D LUT。
+- **验证边界**：`verify.ps1` 覆盖偏移、常量、结构体大小、CIE 数学、caps 掩码与 gamut 负载；AMD 锐龙真机白点效果待验证。
+
+## 131. 收尾修复：Ctrl+W 修饰键与符号字（2.24.0）
+
+- **背景**：角落按压在用户按住 Shift/Alt 时注入 Ctrl+W 会变成 Ctrl+Shift+W（关闭整个浏览器窗口）或 Ctrl+Alt+W；`ReadWord` 未检查状态字节与符号位，负电压/电流可能相乘得到正功率。
+- **改动**：
+  - `Features/Touchpad/WindowCornerActions.cs`：`BuildCtrlWInputs` 在 Ctrl+W 前释放物理按下的 `LShift`/`RShift`/`LAlt`/`RAlt`，且不重新按下，避免焦点切换后卡键。
+  - `State/HardwareSensors.cs`：新增 `ParseSignedWord`（要求 `output.Length >= 4 && output[0] == 0`，幅值 `output[2] | (output[3] << 8)`，`output[1] == 1` 为负）；`ReadWord` 改用该函数；`ReadChargerWatts` 要求电压与电流均大于 0 才计算功率。
+  - `verify.ps1`：补充 `BuildCtrlWInputs`、`ParseSignedWord` 与充电器正值过滤断言。
+- **对抗自审**：释放修饰键避免粘滞；不重新按下避免焦点切换后卡键；`ParseSignedWord` 校验状态字节；负值过滤防止乘积为正。
+- **验证边界**：`verify.ps1` 覆盖纯函数断言；浏览器前台 Ctrl+W 与负值读数真机场景待验证。

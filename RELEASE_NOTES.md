@@ -1,4 +1,4 @@
-## Honor MagicBook Helper 2.23.13
+## Honor MagicBook Helper 2.24.0
 
 Added:
 
