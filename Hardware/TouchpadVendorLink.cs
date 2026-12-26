@@ -44,6 +44,10 @@ internal static class TouchpadVendorLink
     internal const byte HapticsCommand = 0x02;
     /// <summary>Arrives in an incoming report when swiping along the edge; the value is the direction.</summary>
     internal const byte GestureEventCommand = 0x03;
+    /// <summary>Incoming report for right-edge volume swipe on models that delegate volume to the host (1 = up, 2 = down).</summary>
+    internal const byte VolumeEventCommand = 0x04;
+    /// <summary>Periodic firmware status/telemetry frame (0E 0E xx); PC Manager only logs it as event 633001003.</summary>
+    internal const byte TelemetryStatusEventCommand = 0x0E;
     internal const byte EdgeBrightnessCommand = 0x07;
     internal const byte EdgeVolumeCommand = 0x08;
     internal const byte EdgeControlCenterCommand = 0x09;

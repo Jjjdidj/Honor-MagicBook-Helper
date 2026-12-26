@@ -28,12 +28,14 @@ internal sealed class TouchpadBrightnessService : IDisposable
     private readonly Action? _toggleControlPanel;
     private readonly Action<TouchpadWindowCorner>? _handleCorner;
     private readonly Action<int>? _stepExternalBrightness;
+    private readonly Action<bool>? _stepVolume;
     private readonly Lock _actionLock = new();
     private readonly Lock _lifecycleLock = new();
     private CancellationTokenSource _cancellation = new();
     private (byte Type, byte Direction, long Time) _lastGesture;
     private (byte Type, byte Direction, long Time) _lastCorner;
     private long _lastUnknownReport;
+    private int _loggedTelemetryStatus;
     private readonly Dictionary<byte, long> _lastForeignReport = new();
     private bool _disposed;
 
@@ -41,12 +43,14 @@ internal sealed class TouchpadBrightnessService : IDisposable
         Action<string> reportError,
         Action? toggleControlPanel = null,
         Action<TouchpadWindowCorner>? handleCorner = null,
-        Action<int>? stepExternalBrightness = null)
+        Action<int>? stepExternalBrightness = null,
+        Action<bool>? stepVolume = null)
     {
         _reportError = reportError;
         _toggleControlPanel = toggleControlPanel;
         _handleCorner = handleCorner;
         _stepExternalBrightness = stepExternalBrightness;
+        _stepVolume = stepVolume;
     }
 
     private static readonly Lock KnownDeviceIdsLock = new();
@@ -253,12 +257,66 @@ internal sealed class TouchpadBrightnessService : IDisposable
         }
     }
 
+    internal enum TouchpadReportKind
+    {
+        Unknown,
+        Capabilities,
+        TelemetryStatus,
+        TopLeftCorner,
+        TopRightCorner,
+        ControlCenter,
+        BrightnessUp,
+        BrightnessDown,
+        VolumeUp,
+        VolumeDown
+    }
+
+    internal static TouchpadReportKind ClassifyReport(byte type, byte value)
+    {
+        if (type == TouchpadVendorLink.GestureSupportQueryCommand)
+            return TouchpadReportKind.Capabilities;
+
+        if (type == TouchpadVendorLink.TelemetryStatusEventCommand)
+            return TouchpadReportKind.TelemetryStatus;
+
+        if (value == TouchpadVendorLink.CornerEventValue)
+        {
+            if (type == TouchpadVendorLink.TopLeftCornerEventCommand)
+                return TouchpadReportKind.TopLeftCorner;
+            if (type == TouchpadVendorLink.TopRightCornerEventCommand)
+                return TouchpadReportKind.TopRightCorner;
+        }
+
+        if (type == TouchpadVendorLink.ControlCenterEventCommand
+            && value == TouchpadVendorLink.ControlCenterEventValue)
+            return TouchpadReportKind.ControlCenter;
+
+        if (type == TouchpadVendorLink.GestureEventCommand)
+        {
+            if (value == DirectionUp)
+                return TouchpadReportKind.BrightnessUp;
+            if (value == DirectionDown)
+                return TouchpadReportKind.BrightnessDown;
+        }
+
+        if (type == TouchpadVendorLink.VolumeEventCommand)
+        {
+            if (value == DirectionUp)
+                return TouchpadReportKind.VolumeUp;
+            if (value == DirectionDown)
+                return TouchpadReportKind.VolumeDown;
+        }
+
+        return TouchpadReportKind.Unknown;
+    }
+
     private void ProcessGesture(byte[] report, int count)
     {
         var type = report[1];
         var value = report[2];
+        var kind = ClassifyReport(type, value);
 
-        if (type == TouchpadVendorLink.GestureSupportQueryCommand)
+        if (kind == TouchpadReportKind.Capabilities)
         {
             if (TouchpadVendorLink.TryStoreCapabilities(report.AsSpan(0, count)))
             {
@@ -268,36 +326,30 @@ internal sealed class TouchpadBrightnessService : IDisposable
             return;
         }
 
-        if (value == TouchpadVendorLink.CornerEventValue)
+        if (kind == TouchpadReportKind.TelemetryStatus)
         {
-            var corner = type switch
-            {
-                TouchpadVendorLink.TopLeftCornerEventCommand => TouchpadWindowCorner.TopLeft,
-                TouchpadVendorLink.TopRightCornerEventCommand => TouchpadWindowCorner.TopRight,
-                _ => (TouchpadWindowCorner?)null
-            };
-
-            if (corner is not null)
-            {
-                if (IsRepeat(ref _lastCorner, type, value, CornerSuppressMilliseconds))
-                    return;
-
-                // The firmware only reports the press - the window operation is ours:
-                // PC Manager performs it in its own plugin, which is not running here.
-                AppLog.Info($"Touchpad corner press: {corner}");
-                _handleCorner?.Invoke(corner.Value);
-                return;
-            }
+            if (Interlocked.Exchange(ref _loggedTelemetryStatus, 1) == 0)
+                AppLog.Info($"Touchpad status report (0x0E, telemetry only): {Convert.ToHexString(report, 0, count)}");
+            return;
         }
 
-        if (type == TouchpadVendorLink.ControlCenterEventCommand)
+        if (kind is TouchpadReportKind.TopLeftCorner or TouchpadReportKind.TopRightCorner)
         {
-            if (value != TouchpadVendorLink.ControlCenterEventValue)
-            {
-                LogUnknownReport(report, count, "corner");
+            var corner = kind == TouchpadReportKind.TopLeftCorner
+                ? TouchpadWindowCorner.TopLeft
+                : TouchpadWindowCorner.TopRight;
+            if (IsRepeat(ref _lastCorner, type, value, CornerSuppressMilliseconds))
                 return;
-            }
 
+            // The firmware only reports the press - the window operation is ours:
+            // PC Manager performs it in its own plugin, which is not running here.
+            AppLog.Info($"Touchpad corner press: {corner}");
+            _handleCorner?.Invoke(corner);
+            return;
+        }
+
+        if (kind == TouchpadReportKind.ControlCenter)
+        {
             if (IsRepeat(ref _lastGesture, type, value, RepeatSuppressMilliseconds))
                 return;
 
@@ -307,12 +359,20 @@ internal sealed class TouchpadBrightnessService : IDisposable
             return;
         }
 
-        if (type != TouchpadVendorLink.GestureEventCommand
-            || value is not (DirectionUp or DirectionDown))
+        if (kind is TouchpadReportKind.VolumeUp or TouchpadReportKind.VolumeDown)
+        {
+            if (IsRepeat(ref _lastGesture, type, value, RepeatSuppressMilliseconds))
+                return;
+
+            _stepVolume?.Invoke(kind == TouchpadReportKind.VolumeUp);
+            return;
+        }
+
+        if (kind is not (TouchpadReportKind.BrightnessUp or TouchpadReportKind.BrightnessDown))
         {
             // Silence here would make a changed firmware report unexplainable: this is how
             // the corner mapping was left unverified in the first place.
-            LogUnknownReport(report, count, "edge");
+            LogUnknownReport(report, count, type == TouchpadVendorLink.ControlCenterEventCommand ? "corner" : "edge");
             return;
         }
 
@@ -326,7 +386,7 @@ internal sealed class TouchpadBrightnessService : IDisposable
 
             try
             {
-                var up = value == DirectionUp;
+                var up = kind == TouchpadReportKind.BrightnessUp;
                 // Same order as in PC Manager: Honor ACPI-WMI first - the firmware makes the step,
                 // Windows draws the standard OSD itself. The fallback is WmiSetBrightness:
                 // the brightness changes, but there will be no OSD.

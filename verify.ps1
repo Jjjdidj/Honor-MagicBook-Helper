@@ -1366,6 +1366,18 @@ internal static class VerifyMain
         AssertEqual(WindowCornerActions.ClassifyCloseTarget("explorer"), CornerCloseAction.CloseWindow, "Explorer closes the window");
         AssertEqual(WindowCornerActions.ClassifyCloseTarget(null), CornerCloseAction.CloseWindow, "Unknown name closes the window");
 
+        AssertEqual(TouchpadBrightnessService.ClassifyReport(0xF0, 0x78), TouchpadBrightnessService.TouchpadReportKind.Capabilities, "0xF0 report classified as Capabilities");
+        AssertEqual(TouchpadBrightnessService.ClassifyReport(0x0E, 0x08), TouchpadBrightnessService.TouchpadReportKind.TelemetryStatus, "0x0E status report classified as TelemetryStatus");
+        AssertEqual(TouchpadBrightnessService.ClassifyReport(0x08, 0x00), TouchpadBrightnessService.TouchpadReportKind.TopLeftCorner, "0x08 0x00 classified as TopLeftCorner");
+        AssertEqual(TouchpadBrightnessService.ClassifyReport(0x09, 0x00), TouchpadBrightnessService.TouchpadReportKind.TopRightCorner, "0x09 0x00 classified as TopRightCorner");
+        AssertEqual(TouchpadBrightnessService.ClassifyReport(0x0A, 0x03), TouchpadBrightnessService.TouchpadReportKind.ControlCenter, "0x0A 0x03 classified as ControlCenter");
+        AssertEqual(TouchpadBrightnessService.ClassifyReport(0x03, 0x01), TouchpadBrightnessService.TouchpadReportKind.BrightnessUp, "0x03 0x01 classified as BrightnessUp");
+        AssertEqual(TouchpadBrightnessService.ClassifyReport(0x03, 0x02), TouchpadBrightnessService.TouchpadReportKind.BrightnessDown, "0x03 0x02 classified as BrightnessDown");
+        AssertEqual(TouchpadBrightnessService.ClassifyReport(0x04, 0x01), TouchpadBrightnessService.TouchpadReportKind.VolumeUp, "0x04 0x01 classified as VolumeUp");
+        AssertEqual(TouchpadBrightnessService.ClassifyReport(0x04, 0x02), TouchpadBrightnessService.TouchpadReportKind.VolumeDown, "0x04 0x02 classified as VolumeDown");
+        AssertEqual(TouchpadBrightnessService.ClassifyReport(0x04, 0x00), TouchpadBrightnessService.TouchpadReportKind.Unknown, "0x04 0x00 stays Unknown");
+        AssertEqual(TouchpadBrightnessService.ClassifyReport(0x0A, 0x01), TouchpadBrightnessService.TouchpadReportKind.Unknown, "0x0A 0x01 stays Unknown");
+
         var plainCtrlW = WindowCornerActions.BuildCtrlWInputs(false, false, false, false);
         AssertEqual(plainCtrlW.Length, 4, "Plain Ctrl+W sends 4 events");
         AssertEqual(plainCtrlW[0].Union.Ki.WVk, NativeMethods.VkControl, "Ctrl down first");

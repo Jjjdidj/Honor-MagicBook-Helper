@@ -164,7 +164,8 @@ internal sealed class HelperApplicationContext : ApplicationContext
             ShowError,
             ToggleControlPanelFromTouchpad,
             HandleTouchpadWindowCorner,
-            delta => _externalBrightness.StepAllIfSynced(delta));
+            delta => _externalBrightness.StepAllIfSynced(delta),
+            StepVolumeFromTouchpad);
         _hidNotification = NativeMethods.RegisterHidDeviceNotification(_window.Handle);
         Microsoft.Win32.SystemEvents.PowerModeChanged += OnSystemPowerModeChanged;
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
@@ -1730,6 +1731,16 @@ internal sealed class HelperApplicationContext : ApplicationContext
         catch (InvalidOperationException)
         {
         }
+    }
+
+    // Right-edge volume swipe on models that delegate volume adjustments to the host
+    // (0E 04 01/02). ZQC-P adjusts volume inside firmware and never emits this report.
+    private void StepVolumeFromTouchpad(bool up)
+    {
+        if (_disposed || !TouchpadGesturesController.IsEnabled(TouchpadEdgeGesture.Volume))
+            return;
+
+        SystemKeys.Press(up ? Keys.VolumeUp : Keys.VolumeDown);
     }
 
     // The corner press arrives on the HID reader thread. It is handled right there
