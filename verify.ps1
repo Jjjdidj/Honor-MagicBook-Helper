@@ -25,7 +25,7 @@ try {
   </ItemGroup>
   <ItemGroup>
     <Compile Include="VerifyMain.cs" />
-    <Compile Include="$root\**\*.cs" Exclude="$root\obj\**\*;$root\bin\**\*" />
+    <Compile Include="$root\**\*.cs" Exclude="$root\obj\**\*;$root\bin\**\*;$root\reverse_work\**\*" />
   </ItemGroup>
 </Project>
 "@
@@ -272,6 +272,16 @@ internal static class VerifyMain
         AssertEqual(HardwareSensorController.ComputeChargerWatts(20000L * 5000L), 100, "20V x 5A = 100 W");
         Assert(HardwareSensorController.ComputeChargerWatts(0) is null, "0 uW returns null");
         Assert(HardwareSensorController.ComputeChargerWatts(500_000_000L) is null, ">400 W rejected");
+
+        AssertEqual(HardwareSensorController.ParseCharger200WFlag(new byte[] { 0x00, 0x01 }), 200, "0x3C06 [00 01] returns 200 W");
+        Assert(HardwareSensorController.ParseCharger200WFlag(new byte[] { 0x00, 0x00 }) is null, "0x3C06 [00 00] returns null");
+        Assert(HardwareSensorController.ParseCharger200WFlag(new byte[] { 0x01, 0x01 }) is null, "0x3C06 non-zero status rejected");
+        Assert(HardwareSensorController.ParseCharger200WFlag(new byte[] { 0x00 }) is null, "0x3C06 short response rejected");
+
+        AssertEqual(HardwareSensorController.ParseSignedTemperature(new byte[] { 0x00, 0x00, 48 }), 48, "Positive temperature");
+        AssertEqual(HardwareSensorController.ParseSignedTemperature(new byte[] { 0x00, 0x00, 0 }), 0, "Zero temperature");
+        AssertEqual(HardwareSensorController.ParseSignedTemperature(new byte[] { 0x00, 0x01, 5 }), -5, "Negative temperature sign byte");
+        Assert(HardwareSensorController.ParseSignedTemperature(new byte[] { 0x00, 0x00 }) is null, "Short temperature response rejected");
 
         Assert(PowerAlertService.IsLowPowerCharger(45), "45 W charger triggers low-power alert");
         Assert(PowerAlertService.IsLowPowerCharger(20), "20 W charger triggers low-power alert");
@@ -969,6 +979,9 @@ internal static class VerifyMain
             "Audio tokens exclude instance suffix");
 
         AssertEqual(HardwareSelfTestService.ExtractHardwareIdTokens(null).Count, 0, "Null PnP ID returns empty");
+        AssertEqual(HardwareSelfTestService.FormatWatts(3.0), "3.0 W", "Whole watts formatted with one decimal");
+        AssertEqual(HardwareSelfTestService.FormatWatts(27.0), "27.0 W", "Two-digit watts formatted with one decimal");
+        AssertEqual(HardwareSelfTestService.FormatWatts(12.34), "12.3 W", "Fractional watts rounded to one decimal");
         AssertEqual(HardwareSelfTestService.FormatBytePreview([]), "len=0", "Empty byte preview");
         AssertEqual(HardwareSelfTestService.FormatBytePreview([0x01, 0x28, 0x5A, 0x00, 0x02, 0x03, 0xFF]),
             "len=7, bytes=[01 28 5A 00 02 03]", "Byte preview truncates to 6 bytes");
@@ -1274,6 +1287,9 @@ internal static class VerifyMain
         var req97 = BiosColorCalibration.BuildReadBlockRequest(97);
         AssertEqual(req97[4], (byte)97, "Block index 97");
 
+        var req127 = BiosColorCalibration.BuildReadBlockRequest(127);
+        AssertEqual(req127[4], (byte)127, "Block index 127 allowed");
+
         var threw = false;
         try { _ = BiosColorCalibration.BuildReadBlockRequest(128); }
         catch (ArgumentOutOfRangeException) { threw = true; }
@@ -1282,13 +1298,15 @@ internal static class VerifyMain
         // Block 0 header parsing (matches live ZQC-P capture: 00 CC DD 61 03 D5).
         Assert(BiosColorCalibration.TryParseBlock0Header(new byte[] { 0x00, 0xCC, 0xDD, 0x61, 0x03, 0xD5 }, out var blocks, out var lastBytes)
             && blocks == 97 && lastBytes == 981, "ZQC-P block 0 header parsed");
+        Assert(BiosColorCalibration.TryParseBlock0Header(new byte[] { 0x00, 0xCC, 0xDD, 0x7F, 0x03, 0xD5 }, out blocks, out lastBytes)
+            && blocks == 127 && lastBytes == 981, "dataBlocks == 127 (0x7F) accepted");
         Assert(BiosColorCalibration.TryParseBlock0Header(new byte[] { 0x00, 0xCC, 0xDD, 0x01, 0x00, 0x00 }, out blocks, out lastBytes)
             && blocks == 1 && lastBytes == 0, "Zero lastBlockBytes accepted as full block");
         Assert(!BiosColorCalibration.TryParseBlock0Header(new byte[] { 0x00, 0xCC, 0xDD, 0x01, 0x00 }, out _, out _), "Short header rejected");
         Assert(!BiosColorCalibration.TryParseBlock0Header(new byte[] { 0x01, 0xCC, 0xDD, 0x61, 0x03, 0xD5 }, out _, out _), "Non-zero status rejected");
         Assert(!BiosColorCalibration.TryParseBlock0Header(new byte[] { 0x00, 0xAA, 0xDD, 0x61, 0x03, 0xD5 }, out _, out _), "Bad magic rejected");
         Assert(!BiosColorCalibration.TryParseBlock0Header(new byte[] { 0x00, 0xCC, 0xDD, 0x00, 0x03, 0xD5 }, out _, out _), "Zero dataBlocks rejected");
-        Assert(!BiosColorCalibration.TryParseBlock0Header(new byte[] { 0x00, 0xCC, 0xDD, 0x7F, 0x03, 0xD5 }, out _, out _), "dataBlocks > 126 rejected");
+        Assert(!BiosColorCalibration.TryParseBlock0Header(new byte[] { 0x00, 0xCC, 0xDD, 0x80, 0x03, 0xD5 }, out _, out _), "dataBlocks > 127 rejected");
         Assert(!BiosColorCalibration.TryParseBlock0Header(new byte[] { 0x00, 0xCC, 0xDD, 0x02, 0x10, 0x01 }, out _, out _), "lastBlockBytes > 4096 rejected");
 
         AssertEqual(BiosColorCalibration.PayloadLengthForBlock(1, 97, 981), 4096, "Non-last block is full 4096B");

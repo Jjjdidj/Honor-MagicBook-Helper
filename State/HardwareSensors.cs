@@ -69,8 +69,11 @@ internal static class HardwareSensorController
     private const ulong FanSpeedGetCommand = 0x00000802;
     private const ulong TemperatureGetCommand = 0x00000202;
     // GCVA (02 09): bytes 2-3 carry the negotiated charger contract (0x00/0x01 = mV,
-    // 0x10/0x11 = mA). Zero on battery; e.g. 20000 mV x 5000 mA on a 100 W charger on ZQC-P.
+    // 0x10/0x11 = mA). HardwareSdk.dll also defines 0x00001902 for port 1 voltage, and
+    // GameManager / PowerPolicyPlugin check 0x3C06 first for 200 W gaming adapters.
     private const ulong ChargerContractGetCommand = 0x00000902;
+    private const ulong ChargerContractPort1VoltageAltCommand = 0x00001902;
+    private const ulong Charger200WFlagGetCommand = 0x00003C06;
     private const ulong KeyboardBacklightModeGetCommand = 0x00001306;
     private const ulong BatteryThresholdsGetCommand = 0x00001103;
     private const ulong PerformanceModeGetCommand = 0x00000E04;
@@ -314,6 +317,12 @@ internal static class HardwareSensorController
         return watts is > 0 and <= 400 ? watts : null;
     }
 
+    internal static int? ParseCharger200WFlag(ReadOnlySpan<byte> output)
+        => output.Length >= 2 && output[0] == 0x00 && output[1] != 0x00 ? 200 : null;
+
+    internal static int? ParseSignedTemperature(ReadOnlySpan<byte> output)
+        => output.Length >= 3 ? (output[1] == 1 ? -output[2] : output[2]) : null;
+
     private static int? ReadCpuTemperature(HonorWmiSession session)
         => NormalizeCpuTemperature(ReadTemperature(session, 0x00));
 
@@ -329,18 +338,31 @@ internal static class HardwareSensorController
 
     private static int? ReadChargerWatts(HonorWmiSession session)
     {
+        try
+        {
+            var flag = session.Call(Charger200WFlagGetCommand, logFailure: false);
+            if (ParseCharger200WFlag(flag) is { } fixedWatts)
+                return fixedWatts;
+        }
+        catch (HonorWmiCommandException)
+        {
+            // Unsupported on models without the 200 W flag: fall back to USB-PD contract reads.
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("Could not read 200 W charger flag", exception);
+        }
+
         var best = 0L;
         foreach (byte port in new byte[] { 0x00, 0x01 })
         {
             try
             {
-                var millivolts = ReadWord(session, ChargerContractGetCommand | ((ulong)port << 16));
-                var milliamps = ReadWord(session, ChargerContractGetCommand | ((ulong)(port | 0x10) << 16));
+                var millivolts = TryReadWord(session, ChargerContractGetCommand | ((ulong)port << 16));
+                if (millivolts == 0 && port == 0x01)
+                    millivolts = TryReadWord(session, ChargerContractPort1VoltageAltCommand);
+                var milliamps = TryReadWord(session, ChargerContractGetCommand | ((ulong)(port | 0x10) << 16));
                 best = Math.Max(best, (long)millivolts * milliamps);
-            }
-            catch (HonorWmiCommandException)
-            {
-                // Unsupported port/command on this model: probe silently.
             }
             catch (Exception exception)
             {
@@ -357,12 +379,24 @@ internal static class HardwareSensorController
         return output.Length >= 4 ? output[2] | (output[3] << 8) : 0;
     }
 
+    private static int TryReadWord(HonorWmiSession session, ulong command)
+    {
+        try
+        {
+            return ReadWord(session, command);
+        }
+        catch (HonorWmiCommandException)
+        {
+            return 0;
+        }
+    }
+
     private static int? ReadTemperature(HonorWmiSession session, byte zone)
     {
         try
         {
             var output = session.Call(TemperatureGetCommand | ((ulong)zone << 16), logFailure: false);
-            return output.Length >= 3 ? output[2] : null;
+            return ParseSignedTemperature(output);
         }
         catch (HonorWmiCommandException)
         {

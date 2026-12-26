@@ -18,8 +18,10 @@ internal enum SpeakerBackendKind
 ///   <item>Awinic APO standalone (<c>SOFTWARE\AwinicAPO\mode\mode</c>).</item>
 /// </list>
 /// All three write under <c>HKLM</c> and must run inside the privileged task via
-/// <c>--set-audio-profile</c> / <c>--apply-audio-profile</c>. DTS:X Ultra (<c>DtsApo4Service</c>)
-/// is intentionally deferred until its MIDL RPC layout is decoded or verified on a DTS device.
+/// <c>--set-audio-profile</c> / <c>--apply-audio-profile</c>. DTS:X Ultra (<c>DtsApo4Service</c>,
+/// <c>DtsApoControllerRpcEndpoint</c>, UUID <c>ebfbd919-9b6f-4f03-a7a7-b6357f2f2d7c</c> v1.10,
+/// <c>Proc 0/1/3/4</c>) has been decoded from <c>DTSApo4xWinRTComponent.dll</c> but remains
+/// deferred until verified on a real DTS device.
 /// </summary>
 internal static class SpeakerEffectController
 {

@@ -3449,3 +3449,19 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
   - `Features/Performance/PowerModeEventService.cs`：新增 `_loggedKnownCodes` 独立去重已知只记日志的事件码（`0x293`/`0x2A5`/`0x2B4`/`0x2E0`–`0x2E3`/`0x2E5`–`0x2E8`），使自检报告的 `Observed unknown OemWMIEvent` 只列真正未识别的事件码。
   - `verify.ps1`：`ForteMediaMicrophoneBackend` 套件补充 `IsBuiltInCaptureEndpoint` 8 项边界断言。
 - **验证边界**：`dotnet build` 0 警告 0 错误、`verify.ps1` 全 31 套通过；ForteMedia 与只发 `0x2A6` 机型的真实表现仍待对应机型验证。
+
+## 115. 逆向对账小修复与 `0E F0 00` 触控板能力位图真机验证（2.23.13）
+
+- **背景**：完成 PC Manager `20.0.0.60`（Wave 1–7）与 GameManager `1.0.0.30`（Wave 3）全量洁净室逆向对账后，优先在 `ZQC-P` 验证触控板手势能力查询命令并落地低风险协议修复。
+- **真机实测（`ZQC-P` / `VID_27C6&PID_0F9A` / `COL07` `0xFF00:0x0001`）**：
+  - 暂停托盘后以 `FILE_FLAG_OVERLAPPED` 发送 `0E F0 00 00 00 00 00 00 00`，异步 `ReadFile` 立即收到 **`0E F0 78 80 15 08 00 00 00`**（9 字节）。
+  - 按 `ULOpermpl::IsSupportCurrentGesture` 位图公式解码（`maxBits=56`）：**支持** `3/4/5/6`（左右边缘亮度/音量）、`15/16`（左上/右上角按压）、`18`（双指左滑控制中心）、`20`（三指拖拽）、`27`（三指轻触 AI 搜索）；**不支持** `1/2`（指关节双击截屏/录屏）、`17`（单指重按）、`26`（双指重按）。与 `ZQC-P` 实际硬件能力完全一致，证实 `0E F0 00` 为真实查询命令（此前 `0E 0E 00` 仅上报遥测）。
+- **改动**：
+  - `State/HardwareSensors.cs`：`ReadChargerWatts` 新增 `0x3C06` 200 W 标志前置判断（`out[0]==0 && out[1]!=0` → `200 W`，纯函数 `ParseCharger200WFlag`），并在第二口电压 `0x00010902` 返回 `0` 或被拒绝时回退 `0x00001902`（`HardwareSdk.dll::HotInterface::GetVoltageUSB1`）；`ReadTemperature` 改用纯函数 `ParseSignedTemperature` 处理 `out[1]==1` 负号位。
+  - `Features/Settings/HardwareSelfTestService.cs`：只读探针列表补入 `0x00001902`；`AppendCachedSnapshotSummary` 仅在 `snapshot.ChargerWatts.HasValue` 时输出 `chargerW=`，避免例行轮询不采充电器功率时恒打印 `n/a`。
+  - `Hardware/BiosColorCalibration.cs`：`MaxDataBlocks` 放宽为 `127`（`0x7F`），与官方 `BasicDisplayAdapter.dll @ 0x18001FD20` 对齐，并将 `BuildReadBlockRequest` 上界从 `MaxDataBlocks + 1` 收紧为 `MaxDataBlocks`（`0..127`）。
+  - `Hardware/SpeakerEffectController.cs` 与 `Hardware/TouchpadVendorLink.cs`：更新过时注释（DTS:X Ultra 标记为已在 Wave 2 解码待真机；触控板 `0x01` 已证实并记录 `0E F0 00` 实测结果）。
+  - `HonorMagicBookHelper.csproj` 与 `verify.ps1`：排除 `reverse_work/**`，避免本地逆向反编译 `.cs` 文件导致 `dotnet build` 与回归验证编译失败。
+  - `verify.ps1`：补充 `ParseCharger200WFlag`、`ParseSignedTemperature` 与 `BiosColorCalibration` `0x7F`/`0x80` 边界断言。
+  - `RELEASE_NOTES.md`：并入未发布的 `2.23.13` 节。
+- **验证边界**：`0E F0 00` 已在 `ZQC-P` 真机实测验证回包；`0x3C06` 200 W 分支、`0x00001902` 备选口电压及负温分支待对应机型验证（本机 `0x3C06` 返回 `[01 00]` 正常回退 `0x0902`）。

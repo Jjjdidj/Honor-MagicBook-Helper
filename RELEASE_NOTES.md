@@ -1,3 +1,11 @@
+## Honor MagicBook Helper 2.23.13
+
+Fixed:
+
+- Fixed the **CPU energy meter (RAPL/PDH)** wattage format string in the hardware compatibility self-test report (`0.1` printed a literal `1` instead of a decimal digit, turning values such as `3 W` and `27 W` into `31 W` and `271 W`), and switched both wattage lines in the report to invariant `0.0 W` formatting.
+- Fixed several small protocol discrepancies found by clean-room reverse-engineering verification: `ReadChargerWatts` now checks the `0x3C06` 200 W gaming-adapter flag first and falls back to `0x00001902` (`HardwareSdk.dll::HotInterface::GetVoltageUSB1`) for port 1 voltage when `0x00010902` is unavailable; `ReadTemperature` honors the BIOS sign byte (`out[1] == 1`) for negative temperatures; `BiosColorCalibration.MaxDataBlocks` matches firmware/official bounds (`127` / `0x7F`, fixing the `BuildReadBlockRequest` off-by-one); the self-test cached snapshot line omits `chargerW` when unpopulated instead of printing `n/a`; and `HonorMagicBookHelper.csproj` / `verify.ps1` exclude `reverse_work/**` so local reverse-engineering artifacts never break builds or regression checks.
+- Added read-only probe `0x00001902` (`Charger contract port 1 mV alt`) to the hardware compatibility self-test report, and confirmed live on `ZQC-P` that touchpad gesture capability queries use `0E F0 00` (returning `0E F0 78 80 15 08 00 00 00`), not `0E 0E 00`.
+
 ## Honor MagicBook Helper 2.23.12
 
 Added:

@@ -31,11 +31,11 @@ namespace HonorMagicBookHelper;
 /// While it is on, the two-finger swipe from the right edge arrives as
 /// 0E 0A 03 and <see cref="TouchpadBrightnessService"/> toggles the helper's panel.
 /// 0x0A is also the output subcommand for the corner setting; the incoming 0x0A
-/// report is a separate event. 0x01 is inferred from the PC Manager property IDs
-/// (0x2400002 -&gt; 0x01, 0x2400003 -&gt; 0x02, ... 0x240000A -&gt; 0x09); it still needs a
-/// live-device confirmation. PC Manager mirrors the state in
-/// HKCU\SOFTWARE\PCManager\TouchPadSetting, but the registry there is only storage:
-/// this report is what actually applies the setting.
+/// report is a separate event. 0x01 (sensitivity) is confirmed from <c>MagicTouchPadPlugin.dll</c>,
+/// which also queries the 13-gesture capability bitmap via <c>0E F0 00</c> (not <c>0E 0E 00</c>,
+/// which only logs telemetry); live <c>ZQC-P</c> capture returned <c>0E F0 78 80 15 08 00 00 00</c>.
+/// PC Manager mirrors the state in HKCU\SOFTWARE\PCManager\TouchPadSetting, but the registry there
+/// is only storage: this report is what actually applies the setting.
 /// </summary>
 internal static class TouchpadVendorLink
 {

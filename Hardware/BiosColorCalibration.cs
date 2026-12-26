@@ -10,7 +10,7 @@ namespace HonorMagicBookHelper;
 ///
 /// Verified layout on <c>ZQC-P</c>:
 /// - 4128-byte input/output buffers; <c>in[0..3] = 06 23 AA BB</c>, <c>in[4] = blockIndex</c>.
-/// - Block 0: <c>out[0] == 0</c>, magic <c>0xCC 0xDD</c>, <c>out[3] = dataBlocks</c> (1..126),
+/// - Block 0: <c>out[0] == 0</c>, magic <c>0xCC 0xDD</c>, <c>out[3] = dataBlocks</c> (1..127),
 ///   <c>out[4..5]</c> = big-endian <c>lastBlockBytes</c> (0..4096; 0 means full 4096-byte block).
 /// - Data blocks are <c>1 .. dataBlocks</c> (payload in <c>out[1..1+count]</c>), forming a
 ///   standard ZIP containing <c>xml\icc.zip</c>, which holds <c>HonorNative.icc</c>.
@@ -24,7 +24,7 @@ internal static class BiosColorCalibration
     internal const string WmiMethodName = "OemWMIfunEx";
     internal const int BufferSize = 4128;
     internal const int BlockPayloadSize = 4096;
-    internal const int MaxDataBlocks = 126;
+    internal const int MaxDataBlocks = 127;
     internal const string InnerZipName = "icc.zip";
     internal const string NativeIccName = "HonorNative.icc";
     internal const string RestoreArgument = "--apply-bios-color-profile";
@@ -37,7 +37,7 @@ internal static class BiosColorCalibration
 
     internal static byte[] BuildReadBlockRequest(int blockIndex)
     {
-        if (blockIndex is < 0 or > MaxDataBlocks + 1)
+        if (blockIndex is < 0 or > MaxDataBlocks)
             throw new ArgumentOutOfRangeException(nameof(blockIndex), blockIndex, "BIOS calibration block index is out of range.");
 
         var buffer = new byte[BufferSize];

@@ -132,14 +132,14 @@ internal static class HardwareSelfTestService
 
         var batteryWatts = SafeCall(() => PowerSensors.BatteryWatts(allowBlocking: true), out _);
         if (batteryWatts is { } watts)
-            AddOk("Battery telemetry", $"{watts:0.0} W");
+            AddOk("Battery telemetry", FormatWatts(watts));
         else
             AddUnsupported("Battery telemetry", "unavailable");
 
         if (SafeCall(PowerSensors.ProcessorAvailable, out _))
         {
             var cpuWatts = PowerSensors.ProcessorWatts();
-            AddOk("CPU energy meter (RAPL/PDH)", cpuWatts is { } w ? $"{w:0.1} W" : "counter ready (warming up)");
+            AddOk("CPU energy meter (RAPL/PDH)", cpuWatts is { } w ? FormatWatts(w) : "counter ready (warming up)");
         }
         else
         {
@@ -529,6 +529,7 @@ internal static class HardwareSelfTestService
             ("Charger contract port 0 mV (0x0902)", 0x00000902),
             ("Charger contract port 0 mA (0x100902)", 0x00100902),
             ("Charger contract port 1 mV (0x010902)", 0x00010902),
+            ("Charger contract port 1 mV alt (0x001902)", 0x00001902),
             ("Charger contract port 1 mA (0x110902)", 0x00110902),
             ("dGPU probe (0x2B06)", 0x00002B06),
             ("Charger 200W flag (0x3C06)", 0x00003C06),
@@ -588,8 +589,8 @@ internal static class HardwareSelfTestService
             + $"limits={snapshot.ChargeStart?.ToString() ?? "n/a"}/{snapshot.ChargeEnd?.ToString() ?? "n/a"}, "
             + $"perf={snapshot.PerformanceMode?.ToString() ?? "n/a"}, "
             + $"fnLock={snapshot.FnLockMode?.ToString() ?? "n/a"}, "
-            + $"lidOpen={snapshot.LidOpenPowerOn?.ToString() ?? "n/a"}, "
-            + $"chargerW={snapshot.ChargerWatts?.ToString() ?? "n/a"}");
+            + $"lidOpen={snapshot.LidOpenPowerOn?.ToString() ?? "n/a"}"
+            + (snapshot.ChargerWatts is { } chargerW ? $", chargerW={chargerW}" : string.Empty));
     }
 
     private static void AppendUnknownEventCodes(
@@ -688,6 +689,9 @@ internal static class HardwareSelfTestService
             .Distinct(StringComparer.Ordinal)
             .ToArray();
     }
+
+    internal static string FormatWatts(double watts)
+        => $"{watts.ToString("0.0", CultureInfo.InvariantCulture)} W";
 
     internal static string FormatBytePreview(byte[] output, int maxBytes = 6)
     {
