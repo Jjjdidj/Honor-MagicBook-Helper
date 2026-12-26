@@ -3,6 +3,7 @@
 Added:
 
 - Added read-only probe `0x00001902` (`Charger contract port 1 mV alt`) to the hardware compatibility self-test report, and confirmed live on `ZQC-P` that touchpad gesture capability queries use `0E F0 00` (returning `0E F0 78 80 15 08 00 00 00`), not `0E 0E 00`.
+- Integrated runtime touchpad gesture capability detection (`0E F0 00` sent after queuing the `COL07` overlapped read): decoded 13-item capability bitmaps are logged, included in the self-test `caps=` summary, and used to hide unsupported edge/corner gesture toggles in both the control panel and tray menu while defaulting to showing all toggles if firmware does not reply.
 
 Fixed:
 

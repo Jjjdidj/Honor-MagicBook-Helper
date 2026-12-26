@@ -36,6 +36,9 @@ internal static class TouchpadGesturesMenu
     private static void AddGesture(
         NativePopupMenu menu, string text, string tooltip, TouchpadEdgeGesture gesture)
     {
+        if (!TouchpadVendorLink.IsGestureSupported(gesture))
+            return;
+
         var enabled = TouchpadGesturesController.IsEnabled(gesture);
         menu.AddItem(text, () => Toggle(gesture, !enabled), @checked: enabled, tooltip: tooltip);
     }

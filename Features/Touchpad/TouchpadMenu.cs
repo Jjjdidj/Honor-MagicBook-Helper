@@ -17,9 +17,12 @@ internal static class TouchpadMenu
         menu.AddItem(L.T("Интенсивность вибрации", "Vibration strength", "振动强度"), null, enabled: false);
         TouchpadHapticsMenu.Build(menu);
 
-        menu.AddSeparator();
+        if (TouchpadGesturesController.All.Any(TouchpadVendorLink.IsGestureSupported))
+        {
+            menu.AddSeparator();
 
-        menu.AddItem(L.T("Жесты тачпада", "Touchpad gestures", "触控板手势"), null, enabled: false);
-        TouchpadGesturesMenu.Build(menu);
+            menu.AddItem(L.T("Жесты тачпада", "Touchpad gestures", "触控板手势"), null, enabled: false);
+            TouchpadGesturesMenu.Build(menu);
+        }
     }
 }

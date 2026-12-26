@@ -1199,6 +1199,41 @@ internal static class VerifyMain
             [((ushort)0x27C6, (ushort)0x0F9A), ((ushort)0x35CC, (ushort)0x0104)]);
         AssertEqual(merged.Length, 3, "MergeCandidates preserves order and deduplicates");
         AssertEqual(merged[0], ((ushort)0x1111, (ushort)0x2222), "Registry candidate stays ahead of fallback");
+
+        // Live ZQC-P capture of 0E F0 00 response.
+        byte[] zqcpReport = [0x0E, 0xF0, 0x78, 0x80, 0x15, 0x08, 0x00, 0x00, 0x00];
+        var zqcpIds = TouchpadVendorLink.DecodeSupportedGestureIds(zqcpReport);
+        Assert(zqcpIds.SequenceEqual([3, 4, 5, 6, 15, 16, 18, 20, 27]), "ZQC-P 0xF0 bitmap decodes expected IDs");
+        Assert(!TouchpadVendorLink.IsGestureIdSupported(zqcpReport, 1), "ZQC-P gesture 1 unsupported");
+        Assert(!TouchpadVendorLink.IsGestureIdSupported(zqcpReport, 2), "ZQC-P gesture 2 unsupported");
+        Assert(!TouchpadVendorLink.IsGestureIdSupported(zqcpReport, 17), "ZQC-P gesture 17 unsupported");
+        Assert(!TouchpadVendorLink.IsGestureIdSupported(zqcpReport, 26), "ZQC-P gesture 26 unsupported");
+        Assert(TouchpadVendorLink.IsEdgeGestureSupported(zqcpReport, TouchpadEdgeGesture.Brightness), "ZQC-P brightness supported");
+        Assert(TouchpadVendorLink.IsEdgeGestureSupported(zqcpReport, TouchpadEdgeGesture.Volume), "ZQC-P volume supported");
+        Assert(TouchpadVendorLink.IsEdgeGestureSupported(zqcpReport, TouchpadEdgeGesture.ControlCenter), "ZQC-P control center supported");
+        Assert(TouchpadVendorLink.IsEdgeGestureSupported(zqcpReport, TouchpadEdgeGesture.WindowCorners), "ZQC-P window corners supported");
+
+        byte[] cornersOnly = [0x0E, 0xF0, 0x00, 0x80, 0x00];
+        Assert(!TouchpadVendorLink.IsEdgeGestureSupported(cornersOnly, TouchpadEdgeGesture.Brightness), "Short bitmap hides brightness");
+        Assert(!TouchpadVendorLink.IsEdgeGestureSupported(cornersOnly, TouchpadEdgeGesture.Volume), "Short bitmap hides volume");
+        Assert(!TouchpadVendorLink.IsEdgeGestureSupported(cornersOnly, TouchpadEdgeGesture.ControlCenter), "Short bitmap hides control center");
+        Assert(TouchpadVendorLink.IsEdgeGestureSupported(cornersOnly, TouchpadEdgeGesture.WindowCorners), "Bit 15 enables window corners");
+        Assert(!TouchpadVendorLink.IsGestureIdSupported(cornersOnly, 24), "Out-of-bounds gesture ID rejected by maxBits");
+        Assert(!TouchpadVendorLink.IsGestureIdSupported([0x0E, 0x0E, 0xFF, 0xFF, 0xFF], 3), "Wrong subcommand 0x0E rejected");
+        Assert(!TouchpadVendorLink.IsGestureIdSupported([0x0E, 0xF0], 0), "Truncated 2-byte report rejected");
+        Assert(!TouchpadVendorLink.IsGestureIdSupported(zqcpReport, -1), "Negative gesture ID rejected");
+        Assert(!TouchpadVendorLink.TryStoreCapabilities([0x0E, 0x0E, 0xFF]), "TryStoreCapabilities rejects non-0xF0 report");
+
+        // A write that is retried with a fresh enumeration must not drop the bitmap: the
+        // reader asks the firmware for it once per run, so it would stay missing until the
+        // device changed and every gesture would be shown as supported in the meantime.
+        Assert(TouchpadVendorLink.TryStoreCapabilities(cornersOnly), "TryStoreCapabilities accepts a 0xF0 report");
+        Assert(!TouchpadVendorLink.IsGestureSupported(TouchpadEdgeGesture.Brightness), "Stored bitmap hides brightness");
+        TouchpadVendorLink.InvalidateDevicePath();
+        Assert(!TouchpadVendorLink.IsGestureSupported(TouchpadEdgeGesture.Brightness), "Write retry keeps the gesture capabilities");
+        Assert(TouchpadVendorLink.IsGestureSupported(TouchpadEdgeGesture.WindowCorners), "Write retry keeps supported gestures visible");
+        TouchpadVendorLink.InvalidateCache();
+        Assert(TouchpadVendorLink.IsGestureSupported(TouchpadEdgeGesture.Brightness), "HID device change drops the gesture capabilities");
     }
 
     private static void VerifyForteMediaMicrophoneBackend()

@@ -187,9 +187,23 @@ internal sealed class TouchpadBrightnessService : IDisposable
             await using var stream = new FileStream(handle, FileAccess.Read,
                 Math.Max(device.InputReportLength, (ushort)64), true);
             var buffer = new byte[Math.Max(device.InputReportLength, (ushort)64)];
+            var isControlCollection = device.UsagePage == 0xFF00 && device.Usage == 0x0001;
+            var queriedCapabilities = false;
             while (!cancellation.IsCancellationRequested)
             {
-                var count = await stream.ReadAsync(buffer, cancellation).ConfigureAwait(false);
+                var readTask = stream.ReadAsync(buffer, cancellation);
+                if (isControlCollection && !queriedCapabilities)
+                {
+                    queriedCapabilities = true;
+                    // Queue the overlapped read before sending 0E F0 00 so the reply cannot race ahead of it.
+                    _ = Task.Run(() =>
+                    {
+                        if (!cancellation.IsCancellationRequested)
+                            TouchpadVendorLink.TryQueryCapabilities();
+                    });
+                }
+
+                var count = await readTask.ConfigureAwait(false);
                 // Zero means end of stream; without breaking out the loop would spin idle.
                 if (count == 0)
                     break;
@@ -217,6 +231,16 @@ internal sealed class TouchpadBrightnessService : IDisposable
     {
         var type = report[1];
         var value = report[2];
+
+        if (type == TouchpadVendorLink.GestureSupportQueryCommand)
+        {
+            if (TouchpadVendorLink.TryStoreCapabilities(report.AsSpan(0, count)))
+            {
+                var ids = TouchpadVendorLink.GetSupportedGestureIds() ?? [];
+                AppLog.Info($"Touchpad gesture capabilities (0xF0): [{string.Join(", ", ids)}]");
+            }
+            return;
+        }
 
         if (value == TouchpadVendorLink.CornerEventValue)
         {

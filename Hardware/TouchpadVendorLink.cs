@@ -48,6 +48,11 @@ internal static class TouchpadVendorLink
     internal const byte EdgeVolumeCommand = 0x08;
     internal const byte EdgeControlCenterCommand = 0x09;
     internal const byte WindowCornerCommand = 0x0A;
+    /// <summary>Queries the firmware gesture-capability bitmap via <c>0E F0 00</c> (reply arrives on COL07).</summary>
+    internal const byte GestureSupportQueryCommand = 0xF0;
+
+    /// <summary>Official <c>GestureAlgorithmType</c> IDs reported in the <c>0E F0</c> capability bitmap.</summary>
+    internal static readonly int[] KnownGestureIds = [1, 2, 3, 4, 5, 6, 15, 16, 17, 18, 20, 26, 27];
     /// <summary>
     /// Incoming report for the two-finger Control Center swipe. The report shares
     /// the 0x0A subcommand with the corner setting, but this is a separate event:
@@ -95,6 +100,7 @@ internal static class TouchpadVendorLink
     private static bool _cacheValid;
     private static (ushort Vendor, ushort Product)[]? _cachedCandidates;
     private static (ushort Vendor, ushort Product)[]? _cachedRegistryDevices;
+    private static byte[]? _capabilityReport;
     // Enumerating every HID device costs tens of milliseconds, and a persistent
     // failure would repeat it on every tray menu opening: failed attempts wait a
     // little before trying again.
@@ -185,9 +191,97 @@ internal static class TouchpadVendorLink
         var hwidText = registryDevices.Length > 0
             ? string.Join(", ", registryDevices.Select(pair => $"VID_{pair.Vendor:X4}&PID_{pair.Product:X4}"))
             : "absent";
+        var capsText = DescribeCapabilities();
         return matched is not null
-            ? $"source={source}, hwid=[{hwidText}], candidates={candidates.Length}"
+            ? $"source={source}, hwid=[{hwidText}], candidates={candidates.Length}, caps=[{capsText}]"
             : $"source=none, hwid=[{hwidText}], candidates={candidates.Length}";
+    }
+
+    /// <summary>
+    /// Decodes a single gesture bit from a <c>0E F0</c> capability report using
+    /// <c>ULOpermpl::IsSupportCurrentGesture</c>: <c>maxBits = (len * 8) - 16</c>,
+    /// bit <c>(id % 8)</c> of byte <c>(id / 8) + 2</c>.
+    /// </summary>
+    internal static bool IsGestureIdSupported(ReadOnlySpan<byte> report, int gestureId)
+    {
+        if (gestureId < 0 || report.Length < 3 || report[0] != ReportId || report[1] != GestureSupportQueryCommand)
+            return false;
+
+        var maxBits = (report.Length * 8) - 16;
+        if (gestureId >= maxBits)
+            return false;
+
+        var byteIndex = (gestureId / 8) + 2;
+        return byteIndex < report.Length && (report[byteIndex] & (1 << (gestureId % 8))) != 0;
+    }
+
+    internal static bool IsEdgeGestureSupported(ReadOnlySpan<byte> report, TouchpadEdgeGesture gesture)
+        => gesture switch
+        {
+            TouchpadEdgeGesture.Brightness => IsGestureIdSupported(report, 3) || IsGestureIdSupported(report, 4),
+            TouchpadEdgeGesture.Volume => IsGestureIdSupported(report, 5) || IsGestureIdSupported(report, 6),
+            TouchpadEdgeGesture.ControlCenter => IsGestureIdSupported(report, 18),
+            TouchpadEdgeGesture.WindowCorners => IsGestureIdSupported(report, 15) || IsGestureIdSupported(report, 16),
+            _ => true
+        };
+
+    internal static int[] DecodeSupportedGestureIds(ReadOnlySpan<byte> report)
+    {
+        if (report.Length < 3 || report[0] != ReportId || report[1] != GestureSupportQueryCommand)
+            return [];
+
+        var result = new List<int>(KnownGestureIds.Length);
+        foreach (var id in KnownGestureIds)
+        {
+            if (IsGestureIdSupported(report, id))
+                result.Add(id);
+        }
+
+        return [.. result];
+    }
+
+    internal static bool TryStoreCapabilities(ReadOnlySpan<byte> report)
+    {
+        if (report.Length < 3 || report[0] != ReportId || report[1] != GestureSupportQueryCommand)
+            return false;
+
+        lock (CacheGate)
+            _capabilityReport = report.ToArray();
+        return true;
+    }
+
+    /// <summary>
+    /// Returns whether the firmware supports <paramref name="gesture"/>. Defaults to <c>true</c>
+    /// until a <c>0E F0</c> bitmap reply arrives so older firmware without query support is unchanged.
+    /// </summary>
+    internal static bool IsGestureSupported(TouchpadEdgeGesture gesture)
+    {
+        lock (CacheGate)
+            return _capabilityReport is null || IsEdgeGestureSupported(_capabilityReport, gesture);
+    }
+
+    internal static int[]? GetSupportedGestureIds()
+    {
+        lock (CacheGate)
+            return _capabilityReport is null ? null : DecodeSupportedGestureIds(_capabilityReport);
+    }
+
+    internal static string DescribeCapabilities()
+        => GetSupportedGestureIds() is { } ids
+            ? ids.Length > 0 ? string.Join(",", ids) : "none"
+            : "unknown";
+
+    /// <summary>Sends <c>0E F0 00</c> best-effort; caller must already hold an active COL07 read.</summary>
+    internal static void TryQueryCapabilities()
+    {
+        try
+        {
+            Send(GestureSupportQueryCommand, 0x00);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Info($"Could not query touchpad gesture capabilities (0xF0): {exception.Message}");
+        }
     }
 
     private static (ushort Vendor, ushort Product)[] ReadRegistryForcePadDevices()
@@ -216,15 +310,35 @@ internal static class TouchpadVendorLink
 
     internal static bool IsSupported() => FindDevice() is not null;
 
-    /// <summary>Resets the device and HWID candidate caches: called when a HID device changes.</summary>
+    /// <summary>
+    /// Resets the device path, the HWID candidates and the gesture capabilities: called when a
+    /// HID device changes.
+    /// </summary>
     internal static void InvalidateCache()
+    {
+        lock (CacheGate)
+        {
+            InvalidateDevicePath();
+            _cachedCandidates = null;
+            _cachedRegistryDevices = null;
+            _capabilityReport = null;
+        }
+    }
+
+    /// <summary>
+    /// Drops only the path of the touchpad that was found earlier: for a write that failed
+    /// and is repeated with a fresh enumeration. The HWID candidates and the gesture
+    /// capabilities stay. The reader asks the firmware for the capability bitmap once per
+    /// run, so a bitmap dropped here would be missing until the device changed, and every
+    /// gesture would be shown as supported in the meantime. A device that really was
+    /// reconnected is a HID change and goes through <see cref="InvalidateCache"/> anyway.
+    /// </summary>
+    internal static void InvalidateDevicePath()
     {
         lock (CacheGate)
         {
             _cachedDevice = null;
             _cacheValid = false;
-            _cachedCandidates = null;
-            _cachedRegistryDevices = null;
             _nextEnumeration = 0;
         }
     }
@@ -236,8 +350,8 @@ internal static class TouchpadVendorLink
     internal static void Send(byte command, byte value)
     {
         // The first attempt uses the cached path; if the device was reconnected
-        // in the meantime, the path is dead - the cache is reset and the attempt
-        // is repeated with a fresh enumeration.
+        // in the meantime, the path is dead - the cached path is dropped and the
+        // attempt is repeated with a fresh enumeration.
         for (var attempt = 0; ; attempt++)
         {
             var device = FindDevice()
@@ -249,7 +363,7 @@ internal static class TouchpadVendorLink
             if (TrySend(device, command, value, out var error))
                 return;
 
-            InvalidateCache();
+            InvalidateDevicePath();
             if (attempt > 0)
                 throw error;
         }

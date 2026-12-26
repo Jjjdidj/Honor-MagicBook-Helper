@@ -3517,3 +3517,22 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
   - `verify.ps1`：补充 16 字段往返、15 字段向后兼容、`ParseKeyboardBacklightTimeout`、`SnapshotPatchFor("--apply-keyboard-backlight-timeout")` 与 `ShouldRestoreBacklightAtStartup` 断言。
   - `RELEASE_NOTES.md`：并入未发布的 `2.23.13` `Fixed:` 条目。
 - **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 31 套通过；部署新版 exe 后需在 `ZQC-P` 通过特权任务或自检核实 `0x1206` 实测返回值（尤其是常亮 `0` 的响应格式）。
+
+## 121. 接入触控板 `0E F0 00` 手势能力位图查询与门控（2.23.13）
+
+- **背景**：`§115` 已在 `ZQC-P` 实测确认 `0E F0 00` 返回 `0E F0 78 80 15 08 00 00 00`（9 字节），此前运行时尚未发送该查询或解析回包。
+- **改动**：
+  - `Hardware/TouchpadVendorLink.cs`：新增 `GestureSupportQueryCommand (0xF0)`、`KnownGestureIds`（13 项）、纯函数 `IsGestureIdSupported`（严格按 `maxBits = (len * 8) - 16` 与 `report[(id/8)+2] & (1 << (id%8))` 解码）、`IsEdgeGestureSupported`、`DecodeSupportedGestureIds`；新增线程安全的 `TryStoreCapabilities`、`IsGestureSupported`（未收到回包前默认返回 `true`，兼容无此查询的老固件）、`GetSupportedGestureIds`、`DescribeCapabilities`、`TryQueryCapabilities`，并在 `DescribeDiscovery()` 追加 `caps=[...]`；`InvalidateCache()` 同步清空 `_capabilityReport`。
+  - `Features/Touchpad/TouchpadBrightnessService.cs`：在 `COL07`（`0xFF00:0x0001`）首轮先挂起 `stream.ReadAsync`，再通过 `Task.Run` 异步发起 `TryQueryCapabilities()` 避免丢回包；`ProcessGesture` 优先拦截 `0xF0` 写入位图并记一行日志。
+  - `Features/Touchpad/{TouchpadGesturesController,TouchpadPage,TouchpadGesturesMenu,TouchpadMenu}.cs`：暴露 `TouchpadGesturesController.All`；按 `IsGestureSupported` 隐藏不支持的手势开关及多余分隔线（全部不支持时隐藏整个手势分组）。
+  - `verify.ps1`：`TouchpadVendorLink.Discovery` 补充基于 `ZQC-P` 真实抓包的 13 项位图解码、越界/短包/错子命令过滤断言。
+  - `RELEASE_NOTES.md`：并入未发布的 `2.23.13` `Added:` 条目。
+- **对抗自审**：挂起重叠读请求早于发送 `0E F0 00`，不会丢回包；`Task.Run` 内再次检查 `cancellation.IsCancellationRequested` 且 `TryQueryCapabilities` 全量兜底异常，重启/断开时不会产生未观察异常；`_capabilityReport` 在 `CacheGate` 下读写并在 `InvalidateCache()` 清零，重启后自动重查。
+- **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 31 套通过；部署新版 exe 后需在 `ZQC-P` 日志确认运行时 `0xF0` 回包解码，缺省不支持某手势的机型表现待对应硬件验证。
+
+## 122. 修复触控板写入重试误清手势能力位图（2.23.13）
+
+- **背景**：`§121` 让 `InvalidateCache()` 同时清空设备路径、HWID 候选与 `_capabilityReport`，而 `TouchpadVendorLink.Send()` 在首次写入失败、重试之前调用的也是它。一次瞬时写失败后重试成功，位图却已被清掉；读循环每轮只发一次 `0E F0 00`（`queriedCapabilities` 不会复位），于是本次会话余下的时间里托盘菜单与触控板页都按「全部支持」显示，直到 HID 设备变更或进程重启。`ZQC-P` 四项手势全支持，看不出来；缺手势的机型会把不支持的开关重新显示出来。
+- **改动**：`Hardware/TouchpadVendorLink.cs` 拆出 `InvalidateDevicePath()`，只清 `_cachedDevice`、`_cacheValid` 与 `_nextEnumeration`；`Send()` 的重试改调它。`InvalidateCache()` 语义不变（先调 `InvalidateDevicePath()`，再清 HWID 候选与能力位图），仍只由 `WM_DEVICECHANGE` 路径（`HelperApplicationContext.OnDeviceChangeTimerTick`）调用。真正重连的设备本来就走这条路，随后 `_touchpadService.Restart()` 重启读循环并重查位图，所以重试路径不需要再清。
+- **对抗自审**：`Send()` 可能同时从 UI 线程、页面的 `Task.Run` 与读循环的 `Task.Run` 进入。新方法自己持 `CacheGate`；`InvalidateCache()` 在持锁时调它，依赖 `System.Threading.Lock` 的可重入性，与同文件 `FindDevice()` → `GetCandidateDevices()` 的既有嵌套一致。重试不再重读 `HKLM\SOFTWARE\HONOR\HWID`：一次写失败不改变候选 VID/PID，设备变更那条路径仍会清。
+- **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 31 套通过。`TouchpadVendorLink.Discovery` 新增断言：存入位图后调用 `InvalidateDevicePath()` 仍按位图隐藏，调用 `InvalidateCache()` 才回到默认全部显示。`Send()` 的重试分支本身没有在真机上复现，需要制造一次瞬时写失败。首次查询 `0xF0` 写失败只记日志、不重发的既有行为未改。

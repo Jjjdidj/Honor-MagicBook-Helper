@@ -40,8 +40,11 @@ internal sealed class TouchpadPage : ControlPanelPage
             // instead of a second border.
             var card = CreateCard();
             BuildFeelSection(card);
-            card.Controls.Add(CreateRule());
-            BuildGestureSection(card);
+            if (HasAnySupportedGesture())
+            {
+                card.Controls.Add(CreateRule());
+                BuildGestureSection(card);
+            }
         }
 
         // A different device with its own controller and its own on/off switch: it gets
@@ -152,34 +155,40 @@ internal sealed class TouchpadPage : ControlPanelPage
         card.Controls.Add(_feelStatus);
     }
 
+    private static bool HasAnySupportedGesture()
+        => TouchpadGesturesController.All.Any(TouchpadVendorLink.IsGestureSupported);
+
     private void BuildGestureSection(Card card)
     {
         card.Controls.Add(CreateGroupCaption(
             L.T("Жесты и углы", "Edge & corner gestures", "边缘与角落手势")));
 
-        _brightnessGesture = AddGesture(
-            card,
-            L.T("Левый край меняет яркость", "Left edge adjusts brightness", "左侧边缘调亮度"),
-            PanelIcon.Sun,
-            TouchpadEdgeGesture.Brightness);
-        card.Controls.Add(CreateSwitchRule());
-        _volumeGesture = AddGesture(
-            card,
-            L.T("Правый край меняет громкость", "Right edge adjusts volume", "右侧边缘调音量"),
-            PanelIcon.Speaker,
-            TouchpadEdgeGesture.Volume);
-        card.Controls.Add(CreateSwitchRule());
-        _controlCenterGesture = AddGesture(
-            card,
-            L.T("Правый край открывает панель", "Right edge opens the panel", "右侧边缘打开面板"),
-            PanelIcon.ControlCenter,
-            TouchpadEdgeGesture.ControlCenter);
-        card.Controls.Add(CreateSwitchRule());
-        _windowCornerGesture = AddGesture(
-            card,
-            L.T("Углы закрывают или сворачивают", "Corners close or minimize", "角落关闭或最小化"),
-            PanelIcon.WindowCorner,
-            TouchpadEdgeGesture.WindowCorners);
+        var entries = new (TouchpadEdgeGesture Gesture, string Text, PanelIcon Icon, Action<CheckBox> Assign)[]
+        {
+            (TouchpadEdgeGesture.Brightness,
+                L.T("Левый край меняет яркость", "Left edge adjusts brightness", "左侧边缘调亮度"),
+                PanelIcon.Sun, check => _brightnessGesture = check),
+            (TouchpadEdgeGesture.Volume,
+                L.T("Правый край меняет громкость", "Right edge adjusts volume", "右侧边缘调音量"),
+                PanelIcon.Speaker, check => _volumeGesture = check),
+            (TouchpadEdgeGesture.ControlCenter,
+                L.T("Правый край открывает панель", "Right edge opens the panel", "右侧边缘打开面板"),
+                PanelIcon.ControlCenter, check => _controlCenterGesture = check),
+            (TouchpadEdgeGesture.WindowCorners,
+                L.T("Углы закрывают или сворачивают", "Corners close or minimize", "角落关闭或最小化"),
+                PanelIcon.WindowCorner, check => _windowCornerGesture = check)
+        };
+
+        var added = 0;
+        foreach (var (gesture, text, icon, assign) in entries)
+        {
+            if (!TouchpadVendorLink.IsGestureSupported(gesture))
+                continue;
+            if (added > 0)
+                card.Controls.Add(CreateSwitchRule());
+            assign(AddGesture(card, text, icon, gesture));
+            added++;
+        }
 
         _gestureStatus = CreateStatusLabel();
         card.Controls.Add(_gestureStatus);

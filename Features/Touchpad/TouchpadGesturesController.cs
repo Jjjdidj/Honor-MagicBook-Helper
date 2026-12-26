@@ -55,7 +55,7 @@ internal enum TouchpadEdgeGesture : byte
 /// </summary>
 internal static class TouchpadGesturesController
 {
-    private static readonly TouchpadEdgeGesture[] All =
+    internal static readonly TouchpadEdgeGesture[] All =
     [
         TouchpadEdgeGesture.Brightness,
         TouchpadEdgeGesture.Volume,
