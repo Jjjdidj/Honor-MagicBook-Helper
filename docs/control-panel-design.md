@@ -3495,3 +3495,13 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
   - `ControlPanel/ControlPanelForm.cs`：将待刷新标志改为线程安全的 `int _audioRefreshPending`；`RequestAudioSupportRefresh()` 先置 `1` 再检查 `IsHandleCreated`，Handle 尚未创建时直接返回（不再调 `BeginInvoke` 静默丢失），并统一在 `OnHandleCreated`、`OnShown` 与 `FinishSlide` 通过 `DrainPendingAudioSupportRefresh()` 排空（滑动期间仍保留标志延后至 `FinishSlide`）。
   - `Hardware/MicrophoneSceneController.cs`：引入独立轻量锁 `ProbeStateGate`（绝不包裹 `ProbeBackends()` 或事件回调）原子保护 `_probeInFlight`、`_probeStartedTick`、`_activeProbeId`、`_stuckProbeCount`，消除重试抢占与旧任务退出的竞态；并在最新任务正常退出时将 `_stuckProbeCount` 归零，使最大 `2` 次重试额度按单次卡死周期计算。
 - **验证边界**：两项均为纯竞态/时序收口，`verify.ps1` 与 `dotnet build` 通过；真实 `ncalrpc` 卡死与纯麦机型建窗间隙仍待对应机型验证。
+
+## 119. `OemWMIEvent 0x2A8` 改为静默回读与跨机型撞码注释补齐（2.23.13）
+
+- **背景**：Wave 4/7 逆向证实 PC Manager `HSPPPlugin.dll @ 0x6490C` 将 `0x2A8` 与 `0x2A1` 合流至同一电源状态回调；`0x28E`（`HSPPPlugin.dll @ 0x6494A`）与 `0x2B3`（`SmartChargePlugin.dll @ 0x12FE8`）亦存在跨插件撞码。此前 `0x2A8` 直接盲写 `HunterModeActive = true` 并调用 `_onModeChangedSilent(false)`，在非 HUNTER 机型上会静默降级 Windows 电源模式并拦截自动 AC 最佳性能恢复。
+- **改动**：
+  - `Features/Performance/PowerModeEventService.cs`：新增可选 `onSilentModeRefreshRequested` 回调与独立防抖 `_lastSilentModeRefreshTime`（初值 `-PowerModeDebounceMilliseconds`），收到 `0x2A8` 时不再盲置 `HunterModeActive = true`，改为请求静默 BIOS `0x0E04` 回读；同时为 `0x28E`、`0x2B3` 补齐撞码注释（保留现有按键行为，不破坏 `ZQC-P` 等已验证机型）。
+  - `App/HelperApplicationContext.cs`：将 `onSilentModeRefreshRequested` 接到 `RefreshSensorsAsync(force: true)`（不置 `_modeRefreshCheckPending`）；`RunSensorRefreshAsync` 读回后若 `HunterModeActive` 为真，跳过 `SyncForPerformanceMode` 与性能模式关闭弹窗并清掉遗留 `_modeRefreshCheckPending`。
+  - `RELEASE_NOTES.md`：并入未发布的 `2.23.13` `Fixed:` 条目。
+- **对抗自审**：`0x2A8` 回调从 WMI 监听线程触发，仅检查 `_disposed` / `AreTasksAvailable()` 并调用线程安全的 `RefreshSensorsAsync(force: true)`（内部由 `_sensorRefreshLock` 合并并发）；`isHunterActive` 与 `wasPerformanceActive != isPerformanceActive` 同时判定，避免真 HUNTER 机型切换时误弹「高性能模式已关闭」或覆写电脑管家电源模式。
+- **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 31 套通过；非 HUNTER 误发 `0x2A8` 与真 HUNTER 切入 `0x2A8` 的实际表现待对应机型验证。

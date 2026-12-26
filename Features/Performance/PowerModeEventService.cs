@@ -16,6 +16,9 @@ internal sealed class PowerModeEventService : IDisposable
     // the firmware sends the scan code E0_78 without a virtual key, so neither Windows
     // nor PC Manager can assign an action to it. The scan code differs between models
     // (E0_77 has also been seen), while the event follows the same scheme as F7 and F8.
+    // Note: PC Manager's HSPPPlugin.dll (0x6494A) also routes 0x28E to a power/performance
+    // policy callback on some platforms; keep the F12 binding here until a conflicting model
+    // is confirmed in the field.
     private const uint ScreenshotKeyCode = 0x28E;
 
     // Touchpad key F3. The panel is switched off and on by the firmware itself, and the event
@@ -88,6 +91,7 @@ internal sealed class PowerModeEventService : IDisposable
     private readonly Action? _onYoyoKey;
     private readonly Action<ChargerEventKind>? _onChargerEvent;
     private readonly Action? _onModeRefreshRequested;
+    private readonly Action? _onSilentModeRefreshRequested;
     private readonly Func<bool>? _shouldIgnoreBacklightEvent;
     private readonly Func<bool>? _areHotkeysEnabled;
     private readonly ResilientWmiWatcher _watcher;
@@ -96,6 +100,7 @@ internal sealed class PowerModeEventService : IDisposable
     private const int ToggleAfterExplicitSuppressMilliseconds = 1500;
     private long _lastEventTime = -PowerModeDebounceMilliseconds;
     private long _lastExplicitPowerModeTime = -ToggleAfterExplicitSuppressMilliseconds;
+    private long _lastSilentModeRefreshTime = -PowerModeDebounceMilliseconds;
     // Negative values, so that soon after system boot, when
     // TickCount64 is still small, the first press does not fall under its own threshold.
     private long _lastMicMuteKeyTime = -HotkeyDebounceMilliseconds;
@@ -127,7 +132,8 @@ internal sealed class PowerModeEventService : IDisposable
         Action? onYoyoKey = null,
         Func<bool>? areHotkeysEnabled = null,
         Action<ChargerEventKind>? onChargerEvent = null,
-        Action? onModeRefreshRequested = null)
+        Action? onModeRefreshRequested = null,
+        Action? onSilentModeRefreshRequested = null)
     {
         _onModeChanged = onModeChanged;
         _onModeChangedSilent = onModeChangedSilent;
@@ -141,6 +147,7 @@ internal sealed class PowerModeEventService : IDisposable
         _onYoyoKey = onYoyoKey;
         _onChargerEvent = onChargerEvent;
         _onModeRefreshRequested = onModeRefreshRequested;
+        _onSilentModeRefreshRequested = onSilentModeRefreshRequested;
         _shouldIgnoreBacklightEvent = shouldIgnoreBacklightEvent;
         _areHotkeysEnabled = areHotkeysEnabled;
         _watcher = new ResilientWmiWatcher(
@@ -340,6 +347,9 @@ internal sealed class PowerModeEventService : IDisposable
             // Right after wake the firmware re-initializes the backlight and emits a spurious
             // Off (0x2B1) event; only suppress that reset event during the brief settle window so
             // an immediate Fn+Space press to Low or High is never ignored.
+            // Note: PC Manager's SmartChargePlugin.dll (0x12FE8) also listens for 0x2B3 to
+            // publish battery-temperature events on some platforms; keep Fn+Space High intact
+            // for confirmed models such as ZQC-P.
             if (code == 0x2B1 && _shouldIgnoreBacklightEvent?.Invoke() == true)
                 return;
 
@@ -361,13 +371,18 @@ internal sealed class PowerModeEventService : IDisposable
 
         if (code == 0x2A8)
         {
-            // HUNTER on gaming models (issue #7). The event reports the resulting
-            // mode, not a press, so a repeat is harmless and no threshold is needed.
-            HardwareSettings.HunterModeActive = true;
-            HardwareSettings.PerformanceModeActive = false;
-            // Not _onModeChanged: that one sets the "Fn+P pressed" flag and would show
-            // a card about the mode being switched off, even though the person switched to HUNTER.
-            _onModeChangedSilent?.Invoke(false);
+            // HUNTER on gaming models (issue #7), but PC Manager's HSPPPlugin.dll (0x6490C)
+            // routes 0x2A8 to the same SchedulEngine power-status callback as 0x2A1. Never
+            // latch HunterModeActive blindly (that would silently downgrade Windows power mode
+            // and block automatic AC performance restore on non-HUNTER models): request a
+            // silent BIOS 0x0E04 readback instead.
+            var eventNow = Environment.TickCount64;
+            var lastRefresh = Interlocked.Exchange(ref _lastSilentModeRefreshTime, eventNow);
+            if (eventNow - lastRefresh < PowerModeDebounceMilliseconds)
+                return;
+
+            AppLog.Info($"HONOR WMI event 0x{code:X}; requesting silent performance mode readback");
+            _onSilentModeRefreshRequested?.Invoke();
             return;
         }
 

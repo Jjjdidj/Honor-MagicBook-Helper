@@ -285,6 +285,12 @@ internal sealed class HelperApplicationContext : ApplicationContext
                         _ = RefreshSensorsAsync(force: true);
                     else
                         Interlocked.Exchange(ref _modeRefreshCheckPending, 0);
+                },
+                () =>
+                {
+                    if (_disposed || !PrivilegedHardware.AreTasksAvailable())
+                        return;
+                    _ = RefreshSensorsAsync(force: true);
                 });
             events.Start();
             _powerModeEvents = events;
@@ -1973,15 +1979,16 @@ internal sealed class HelperApplicationContext : ApplicationContext
                 return;
 
             var isPerformanceActive = HardwareSettings.PerformanceModeActive;
+            var isHunterActive = HardwareSettings.HunterModeActive;
             var checkModeEvent = Volatile.Read(ref _modeRefreshCheckPending) == 1;
-            if (checkModeEvent && wasPerformanceActive != isPerformanceActive)
+            if (checkModeEvent && (wasPerformanceActive != isPerformanceActive || isHunterActive))
                 Interlocked.Exchange(ref _modeRefreshCheckPending, 0);
             // The poll also verifies the mode against the firmware, so the icon is updated as well.
             _uiDispatcher.BeginInvoke(() =>
             {
                 if (_disposed)
                     return;
-                if (wasPerformanceActive != isPerformanceActive)
+                if (wasPerformanceActive != isPerformanceActive && !isHunterActive)
                 {
                     if (checkModeEvent && isPerformanceActive && !PerformanceModePolicy.CanEnable(out _))
                     {
