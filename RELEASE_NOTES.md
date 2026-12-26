@@ -4,6 +4,7 @@ Added:
 
 - Added read-only probe `0x00001902` (`Charger contract port 1 mV alt`) to the hardware compatibility self-test report, and confirmed live on `ZQC-P` that touchpad gesture capability queries use `0E F0 00` (returning `0E F0 78 80 15 08 00 00 00`), not `0E 0E 00`.
 - Extended the hardware compatibility self-test report with 10 additional read-only WMI diagnostic probes (`0x1B06`, `0x3406`, `0x3F06`, `0x1007`, `0x0B03`, `0x0C02`, `0x0D02`, `0x1704`, `0x1204`, `0x2606`), 2 read-only SmartCharge probes (`0x1403`, `0x1603`), and 13 raw `0x0202` thermal zone probes (`0x01`/`0x02`/`0x05`/`0x06`/`0x07`/`0x08`/`0x0B`/`0x0E`/`0x0F`/`0x15`/`0x16`/`0x1A`/`0x2B`), while deliberately excluding conflicting `0x1303` and unverified `0x0E06`.
+- Added one-time, log-only semantic labels in `PowerModeEventService` for 16 additional `OemWMIEvent` codes (`0x297`–`0x29F` battery/power abnormalities, `0x2A9`/`0x2AA` heat protection transitions, `0x2E9` policy notice, and `0x279`–`0x27C` HDMI/MUX notifications), keeping them out of the self-test's unknown-code list without raising alerts or binding actions.
 - Integrated runtime touchpad gesture capability detection (`0E F0 00` sent after queuing the `COL07` overlapped read): decoded 13-item capability bitmaps are logged, included in the self-test `caps=` summary, and used to hide unsupported edge/corner gesture toggles in both the control panel and tray menu while defaulting to showing all toggles if firmware does not reply.
 
 Fixed:

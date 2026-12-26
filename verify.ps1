@@ -808,6 +808,23 @@ internal static class VerifyMain
         AssertEqual(PowerModeEventService.ClassifyEvent(0x2E3, false), PowerModeEventService.HotkeyEventAction.SyncOnly, "Camera orientation event 0x2E3 stays SyncOnly");
         AssertEqual(PowerModeEventService.ClassifyEvent(0x2E5, false), PowerModeEventService.HotkeyEventAction.SyncOnly, "EC notice 0x2E5 stays SyncOnly");
         AssertEqual(PowerModeEventService.ClassifyEvent(0x2E8, false), PowerModeEventService.HotkeyEventAction.SyncOnly, "EC notice 0x2E8 stays SyncOnly");
+        foreach (var diagCode in new uint[]
+        {
+            0x297, 0x298, 0x299, 0x29A, 0x29B, 0x29C, 0x29D, 0x29E, 0x29F,
+            0x2A9, 0x2AA, 0x2E9, 0x279, 0x27A, 0x27B, 0x27C
+        })
+        {
+            Assert(!string.IsNullOrWhiteSpace(PowerModeEventService.DescribeDiagnosticEvent(diagCode)),
+                $"Diagnostic event 0x{diagCode:X} has semantic label");
+            AssertEqual(PowerModeEventService.ClassifyEvent(diagCode, true), PowerModeEventService.HotkeyEventAction.SyncOnly,
+                $"Diagnostic event 0x{diagCode:X} stays SyncOnly when hotkeys enabled");
+            AssertEqual(PowerModeEventService.ClassifyEvent(diagCode, false), PowerModeEventService.HotkeyEventAction.SyncOnly,
+                $"Diagnostic event 0x{diagCode:X} stays SyncOnly when hotkeys disabled");
+            Assert(PowerModeEventService.TryMapChargerEvent(diagCode) is null,
+                $"Diagnostic event 0x{diagCode:X} is log-only and not mapped to charger alert");
+        }
+        Assert(PowerModeEventService.DescribeDiagnosticEvent(0x2FF) is null, "Unknown code 0x2FF has no diagnostic label");
+        AssertEqual(PowerModeEventService.ClassifyEvent(0x2FF, false), PowerModeEventService.HotkeyEventAction.Ignore, "Unknown code 0x2FF ignored when hotkeys disabled");
         AssertEqual(PowerModeEventService.TryMapChargerEvent(0x296), ChargerEventKind.WeakCharger, "0x296 maps to WeakCharger");
         Assert(PowerModeEventService.TryMapChargerEvent(0x293) is null, "0x293 is log-only due to KEY_KBDILLUMTOGGLE/ALS collision");
         AssertEqual(PowerModeEventService.TryMapChargerEvent(0x2C2), ChargerEventKind.ThunderboltPowerError, "0x2C2 maps to ThunderboltPowerError");

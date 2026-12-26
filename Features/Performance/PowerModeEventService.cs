@@ -194,6 +194,30 @@ internal sealed class PowerModeEventService : IDisposable
         Handle
     }
 
+    internal static string? DescribeDiagnosticEvent(uint code) => code switch
+    {
+        // PowerPolicyPlugin.dll SmartPowerEvent / policy notifications (log-only until
+        // verified across multiple models; never pop alerts blindly).
+        0x297 => "voltage abnormal",
+        0x298 => "current abnormal",
+        0x299 => "notify ID message",
+        0x29A => "cell voltage abnormal",
+        0x29B => "charging abnormal",
+        0x29C => "NTC temperature abnormal",
+        0x29D => "cell voltage high",
+        0x29E => "battery permanent failure status",
+        0x29F => "power policy status notice",
+        0x2A9 => "heat protection entered",
+        0x2AA => "heat protection exited",
+        0x2E9 => "power policy notice",
+        // LCD_Service.exe MonitorHDMICallback HDMI/MUX notifications.
+        0x279 => "HDMI mux to dGPU",
+        0x27A => "HDMI mux to iGPU",
+        0x27B => "HDMI plugged in",
+        0x27C => "HDMI plugged out",
+        _ => null
+    };
+
     internal static HotkeyEventAction ClassifyEvent(uint code, bool hotkeysEnabled)
     {
         if (code is 0x2A5 or 0x2A6 or 0x2A8
@@ -201,7 +225,8 @@ internal sealed class PowerModeEventService : IDisposable
             or KeyboardBacklightAutoEventCode
             or CameraSlotRemovedEventCode or CameraSlotStoredEventCode
             or CameraOrientationFaceUserEventCode or CameraOrientationFaceAwayEventCode
-            or 0x2E5 or 0x2E6 or 0x2E7 or 0x2E8)
+            or 0x2E5 or 0x2E6 or 0x2E7 or 0x2E8
+            || DescribeDiagnosticEvent(code) is not null)
             return HotkeyEventAction.SyncOnly;
 
         if (code is 0x2B1 or 0x2B2 or 0x2B3 or 0x2A0 or 0x2A1)
@@ -316,6 +341,13 @@ internal sealed class PowerModeEventService : IDisposable
         {
             if (_loggedKnownCodes.TryAdd(code, 0))
                 AppLog.Info($"HONOR WMI event 0x{code:X} (performance mode failure or status notice, log-only)");
+            return;
+        }
+
+        if (DescribeDiagnosticEvent(code) is { } diagnostic)
+        {
+            if (_loggedKnownCodes.TryAdd(code, 0))
+                AppLog.Info($"HONOR WMI event 0x{code:X} ({diagnostic}, log-only)");
             return;
         }
 
