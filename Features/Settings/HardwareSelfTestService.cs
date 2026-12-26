@@ -541,7 +541,35 @@ internal static class HardwareSelfTestService
             ("BIOS switch 1 (0x250105)", 0x00250105),
             ("BIOS switch 2 (0x260105)", 0x00260105),
             ("BIOS switch 3 (0x270105)", 0x00270105),
-            ("BIOS color calibration (0x2C06)", 0x00002C06)
+            ("BIOS color calibration (0x2C06)", 0x00002C06),
+            // Strictly read-only diagnostics from PowerPolicyPlugin / HSPPPlugin / HardwareSdk.
+            // Never probe 0x1303 (SmartCharge vs GetCoreNumber collision) or 0x0E06 (near driver write command).
+            ("EC PROCHOT log (0x1B06)", 0x00001B06),
+            ("ChargerTurbo status (0x3406)", 0x00003406),
+            ("I2C lock / PD stop-charge (0x3F06)", 0x00003F06),
+            ("VR work mode (0x1007)", 0x00001007),
+            ("Platform TDP (0x0B03)", 0x00000B03),
+            ("Battery status ext id=0 (0x0C02)", 0x00000C02),
+            ("Charge IC status id=0 (0x0D02)", 0x00000D02),
+            ("Power state (0x1704)", 0x00001704),
+            ("Perf mode alt (0x1204)", 0x00001204),
+            ("AC_OUT state (0x2606)", 0x00002606),
+            ("SmartCharge AC duration hrs (0x1403)", 0x00001403),
+            ("SmartCharge mode (0x1603)", 0x00001603),
+            // Extended 0x0202 thermal zones (raw byte previews; mappings vary by platform).
+            ("Temp zone 0x01 (GPU/Charger/Bat)", 0x00010202),
+            ("Temp zone 0x02 (SOC NTC)", 0x00020202),
+            ("Temp zone 0x05 (SOC NTC / GPU)", 0x00050202),
+            ("Temp zone 0x06 (SOC / GPU NTC)", 0x00060202),
+            ("Temp zone 0x07 (Type-C NTC)", 0x00070202),
+            ("Temp zone 0x08 (Charger NTC)", 0x00080202),
+            ("Temp zone 0x0B (DDR NTC)", 0x000B0202),
+            ("Temp zone 0x0E (Battery NTC)", 0x000E0202),
+            ("Temp zone 0x0F (Ambience NTC)", 0x000F0202),
+            ("Temp zone 0x15 (Type-C NTC 2)", 0x00150202),
+            ("Temp zone 0x16 (SOC NTC 2)", 0x00160202),
+            ("Temp zone 0x1A (Battery MOS)", 0x001A0202),
+            ("Temp zone 0x2B (dGPU alt)", 0x002B0202)
         };
 
         try
