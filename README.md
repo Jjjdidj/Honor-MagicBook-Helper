@@ -225,7 +225,7 @@ Windows 电池报告依赖**诊断策略服务**（Diagnostic Policy Service）�
 | 日志（最大 1 MB，保留 3 份旧日志） | `%LocalAppData%\HonorMagicBookHelper\HonorMagicBookHelper.log` |
 | 电池报告（每次覆盖） | `%LocalAppData%\HonorMagicBookHelper\battery-report.html` |
 | 硬件兼容性自检报告（脱敏纯文本） | `%LocalAppData%\HonorMagicBookHelper\hardware-self-test.txt` |
-| 色彩管道恢复标记与备份 | `%LocalAppData%\HonorMagicBookHelper\`（`pixel-transformation.bin`、`onedlut-active.flag`、`icc-profile.txt`） |
+| 色彩管道恢复标记与备份 | `%LocalAppData%\HonorMagicBookHelper\`（`pixel-transformation.bin`、`onedlut-active.flag`、`icc-profile.txt`、`amd-adl-whitepoint.bin`） |
 | 驱动导出/导入结果与临时文件 | `%ProgramData%\HonorMagicBookHelper\driver-transfer.json`、`%Temp%\HonorMagicBookHelper\` |
 | 下载临时文件（自动清理） | `%LocalAppData%\HonorMagicBookHelper\DriverUpdates`、`…\AppUpdates` |
 | 计划任务 | 任务计划程序 → `Honor MagicBook Helper Privileged Hardware` |

@@ -225,7 +225,7 @@ Cleanup does not alter BIOS/EC hardware settings such as the charge limit. For s
 | Log (up to 1 MB, 3 old logs kept) | `%LocalAppData%\HonorMagicBookHelper\HonorMagicBookHelper.log` |
 | Battery report (overwritten each export) | `%LocalAppData%\HonorMagicBookHelper\battery-report.html` |
 | Hardware self-test report (sanitized text) | `%LocalAppData%\HonorMagicBookHelper\hardware-self-test.txt` |
-| Colour pipeline recovery markers & backup | `%LocalAppData%\HonorMagicBookHelper\` (`pixel-transformation.bin`, `onedlut-active.flag`, `icc-profile.txt`) |
+| Colour pipeline recovery markers & backup | `%LocalAppData%\HonorMagicBookHelper\` (`pixel-transformation.bin`, `onedlut-active.flag`, `icc-profile.txt`, `amd-adl-whitepoint.bin`) |
 | Driver transfer result & staging files | `%ProgramData%\HonorMagicBookHelper\driver-transfer.json`, `%Temp%\HonorMagicBookHelper\` |
 | Temporary downloads (auto-cleaned) | `%LocalAppData%\HonorMagicBookHelper\DriverUpdates`, `…\AppUpdates` |
 | Scheduled task | Task Scheduler → `Honor MagicBook Helper Privileged Hardware` |

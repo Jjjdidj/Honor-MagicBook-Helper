@@ -225,7 +225,7 @@ Get-FileHash .\HonorMagicBookHelper.exe -Algorithm SHA256
 | Журнал (до 1 МБ, 3 старых файла) | `%LocalAppData%\HonorMagicBookHelper\HonorMagicBookHelper.log` |
 | Отчёт о батарее (перезаписывается) | `%LocalAppData%\HonorMagicBookHelper\battery-report.html` |
 | Отчёт проверки оборудования (обезличенный) | `%LocalAppData%\HonorMagicBookHelper\hardware-self-test.txt` |
-| Резервные копии и флаги цветового конвейера | `%LocalAppData%\HonorMagicBookHelper\` (`pixel-transformation.bin`, `onedlut-active.flag`, `icc-profile.txt`) |
+| Резервные копии и флаги цветового конвейера | `%LocalAppData%\HonorMagicBookHelper\` (`pixel-transformation.bin`, `onedlut-active.flag`, `icc-profile.txt`, `amd-adl-whitepoint.bin`) |
 | Результат и временные файлы переноса драйверов | `%ProgramData%\HonorMagicBookHelper\driver-transfer.json`, `%Temp%\HonorMagicBookHelper\` |
 | Временные загрузки (удаляются автоматически) | `%LocalAppData%\HonorMagicBookHelper\DriverUpdates`, `…\AppUpdates` |
 | Задача планировщика | Планировщик заданий → `Honor MagicBook Helper Privileged Hardware` |
