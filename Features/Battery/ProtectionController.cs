@@ -32,6 +32,12 @@ internal sealed class BatteryProtectionController
         _ => null
     };
 
+    /// <summary>
+    /// The intermediate pair written while turning the limit off: (0,0) is not a mode and
+    /// must not be shown as whatever mode the registry remembers.
+    /// </summary>
+    internal static bool IsTransitional(int? start, int? end) => start == 0 && end == 0;
+
     internal void SetMode(BatteryProtectionMode mode)
     {
         var thresholds = Thresholds(mode);

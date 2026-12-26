@@ -14,6 +14,12 @@ internal sealed class TouchpadBrightnessService : IDisposable
     // of a person but longer than the report burst.
     private const int CornerSuppressMilliseconds = 400;
     private const int UnknownReportLogIntervalMilliseconds = 1_000;
+    // The capability bitmap is asked for once when the control reader starts. A device that
+    // is not awake yet (screen locked) accepts the write and never answers, and the reply
+    // is the only source of the bitmap for the rest of the run: a couple of timed retries
+    // cover that without turning an old firmware that never answers into a stream of writes.
+    private const int CapabilityQueryAttempts = 3;
+    private const int CapabilityQueryRetryDelayMilliseconds = 3_000;
     // Step of the WmiSetBrightness fallback path: finer than the firmware's 10%,
     // so that movement along the touchpad edge changes brightness smoothly.
     private const int BrightnessStepPercent = 3;
@@ -201,6 +207,7 @@ internal sealed class TouchpadBrightnessService : IDisposable
                         if (!cancellation.IsCancellationRequested)
                             TouchpadVendorLink.TryQueryCapabilities();
                     });
+                    _ = RetryCapabilityQueryAsync(cancellation);
                 }
 
                 var count = await readTask.ConfigureAwait(false);
@@ -224,6 +231,25 @@ internal sealed class TouchpadBrightnessService : IDisposable
             // The device disappeared (sleep, driver reinstall) - the reader terminates,
             // WM_DEVICECHANGE will restart it when the device shows up.
             AppLog.Error($"Touchpad reader stopped: {exception.Message}");
+        }
+    }
+
+    private static async Task RetryCapabilityQueryAsync(CancellationToken cancellation)
+    {
+        try
+        {
+            for (var attempt = 2; attempt <= CapabilityQueryAttempts; attempt++)
+            {
+                await Task.Delay(CapabilityQueryRetryDelayMilliseconds, cancellation).ConfigureAwait(false);
+                if (cancellation.IsCancellationRequested || TouchpadVendorLink.GetSupportedGestureIds() is not null)
+                    return;
+
+                AppLog.Info($"Touchpad gesture capability query got no reply; retrying ({attempt}/{CapabilityQueryAttempts})");
+                TouchpadVendorLink.TryQueryCapabilities();
+            }
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
         }
     }
 

@@ -13,6 +13,9 @@ internal sealed class TouchpadPage : ControlPanelPage
     // assigned once, and only if the hardware is supported.
     private Label _feelDefault = null!;
     private Label _feelStatus = null!;
+    private Card? _touchpadCard;
+    private readonly List<Control> _gestureControls = [];
+    private TouchpadEdgeGesture[] _builtGestures = [];
     private CheckBox? _brightnessGesture;
     private CheckBox? _volumeGesture;
     private CheckBox? _controlCenterGesture;
@@ -23,6 +26,7 @@ internal sealed class TouchpadPage : ControlPanelPage
     private Label? _touchscreenStatus;
     private bool _updating;
     private bool _busy;
+    private bool _refreshPending;
     private int _touchscreenGeneration;
 
     internal TouchpadPage(ControlPanelForm owner) : base(owner)
@@ -39,12 +43,9 @@ internal sealed class TouchpadPage : ControlPanelPage
             // same device and to the same register block, so a rule separates them
             // instead of a second border.
             var card = CreateCard();
+            _touchpadCard = card;
             BuildFeelSection(card);
-            if (HasAnySupportedGesture())
-            {
-                card.Controls.Add(CreateRule());
-                BuildGestureSection(card);
-            }
+            RebuildGestureSection();
         }
 
         // A different device with its own controller and its own on/off switch: it gets
@@ -155,14 +156,55 @@ internal sealed class TouchpadPage : ControlPanelPage
         card.Controls.Add(_feelStatus);
     }
 
-    private static bool HasAnySupportedGesture()
-        => TouchpadGesturesController.All.Any(TouchpadVendorLink.IsGestureSupported);
+    private static TouchpadEdgeGesture[] SupportedGestures()
+        => TouchpadGesturesController.All
+            .Where(TouchpadVendorLink.IsGestureSupported)
+            .ToArray();
 
-    private void BuildGestureSection(Card card)
+    /// <summary>
+    /// Builds the gesture group from the capabilities currently known, and rebuilds it when
+    /// that set changes. The bitmap arrives on the touchpad reader thread after the reader
+    /// has started, which can be after this page was built: the switches are created again
+    /// once it is there, so a gesture the firmware does not support never stays on screen.
+    /// </summary>
+    private void RebuildGestureSection()
+    {
+        var supported = SupportedGestures();
+        if (supported.SequenceEqual(_builtGestures) && (_gestureControls.Count > 0) == (supported.Length > 0))
+            return;
+        if (_touchpadCard is null)
+            return;
+
+        foreach (var control in _gestureControls)
+        {
+            _touchpadCard.Controls.Remove(control);
+            control.Dispose();
+        }
+        _gestureControls.Clear();
+        _brightnessGesture = null;
+        _volumeGesture = null;
+        _controlCenterGesture = null;
+        _windowCornerGesture = null;
+        _gestureStatus = null;
+
+        if (supported.Length > 0)
+        {
+            var existing = _touchpadCard.Controls.Cast<Control>().ToHashSet();
+            _touchpadCard.Controls.Add(CreateRule());
+            BuildGestureSection(_touchpadCard, supported);
+            _gestureControls.AddRange(
+                _touchpadCard.Controls.Cast<Control>().Where(control => !existing.Contains(control)));
+        }
+
+        _builtGestures = supported;
+    }
+
+    private void BuildGestureSection(Card card, TouchpadEdgeGesture[] supported)
     {
         card.Controls.Add(CreateGroupCaption(
             L.T("Жесты и углы", "Edge & corner gestures", "边缘与角落手势")));
 
+        var supportedSet = supported.ToHashSet();
         var entries = new (TouchpadEdgeGesture Gesture, string Text, PanelIcon Icon, Action<CheckBox> Assign)[]
         {
             (TouchpadEdgeGesture.Brightness,
@@ -182,7 +224,7 @@ internal sealed class TouchpadPage : ControlPanelPage
         var added = 0;
         foreach (var (gesture, text, icon, assign) in entries)
         {
-            if (!TouchpadVendorLink.IsGestureSupported(gesture))
+            if (!supportedSet.Contains(gesture))
                 continue;
             if (added > 0)
                 card.Controls.Add(CreateSwitchRule());
@@ -244,9 +286,18 @@ internal sealed class TouchpadPage : ControlPanelPage
 
     internal override void RefreshState()
     {
-        if (IsDisposed || _busy)
+        if (IsDisposed)
             return;
 
+        if (_busy)
+        {
+            // Remember that a refresh (for example a late 0E F0 00 capability reply) arrived
+            // mid-operation so it still runs even if the in-flight write fails.
+            _refreshPending = true;
+            return;
+        }
+
+        _refreshPending = false;
         _updating = true;
 
         var pressure = HardwareSettings.TouchpadPressure;
@@ -265,6 +316,7 @@ internal sealed class TouchpadPage : ControlPanelPage
                 : string.Empty;
             _feelDefault.Visible = _feelDefault.Text.Length > 0;
         }
+        RebuildGestureSection();
         SynchronizeGesture(TouchpadEdgeGesture.Brightness, _brightnessGesture);
         SynchronizeGesture(TouchpadEdgeGesture.Volume, _volumeGesture);
         SynchronizeGesture(TouchpadEdgeGesture.ControlCenter, _controlCenterGesture);
@@ -366,7 +418,7 @@ internal sealed class TouchpadPage : ControlPanelPage
         finally
         {
             _busy = false;
-            if (applied && !IsDisposed)
+            if (!IsDisposed && (applied || _refreshPending))
                 RefreshState();
         }
     }
@@ -404,7 +456,7 @@ internal sealed class TouchpadPage : ControlPanelPage
         finally
         {
             _busy = false;
-            if (applied && !IsDisposed)
+            if (!IsDisposed && (applied || _refreshPending))
                 RefreshState();
         }
     }
@@ -460,7 +512,7 @@ internal sealed class TouchpadPage : ControlPanelPage
         finally
         {
             _busy = false;
-            if (applied && !IsDisposed)
+            if (!IsDisposed && (applied || _refreshPending))
                 RefreshState();
         }
     }

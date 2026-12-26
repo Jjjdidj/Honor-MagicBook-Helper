@@ -1179,6 +1179,10 @@ internal sealed class HelperApplicationContext : ApplicationContext
         TouchpadPressureController.Reapply();
         TouchpadHapticsController.Reapply();
         TouchpadGesturesController.Reapply();
+        // The capability query sent when the reader started can go unanswered while the
+        // touchpad is still asleep (locked screen); wake is the first moment it may answer.
+        if (TouchpadVendorLink.GetSupportedGestureIds() is null)
+            TouchpadVendorLink.TryQueryCapabilities();
     }
 
     /// <summary>
@@ -1710,6 +1714,12 @@ internal sealed class HelperApplicationContext : ApplicationContext
     private void ToggleControlPanelFromTouchpad()
     {
         if (_disposed || _uiDispatcher.IsDisposed)
+            return;
+
+        // The setting is checked here as well: the firmware can keep reporting the swipe
+        // for a moment after the switch was turned off, and the switch is what the menu
+        // and the panel show.
+        if (!TouchpadGesturesController.IsEnabled(TouchpadEdgeGesture.ControlCenter))
             return;
 
         AppLog.Info("Control panel toggled by touchpad Control Center gesture");

@@ -166,24 +166,24 @@ internal static class TouchscreenController
     /// Re-enables the recorded touchscreen controller if it is currently disabled, then removes
     /// the HKLM record during uninstall cleanup. If re-enabling fails, the record is kept so
     /// the device does not become stranded without an entry point to turn it back on.
+    /// Only the recorded controller is touched: without a record the device may have been
+    /// disabled by the person in Device Manager, and uninstall cleans up only what this
+    /// program changed.
     /// </summary>
     internal static bool CleanupMachineState()
     {
         try
         {
             var stored = ReadStoredControllerId();
-            var targetId = !string.IsNullOrEmpty(stored) ? stored : DiscoverDisabledControllerId();
-            if (!string.IsNullOrEmpty(targetId)
-                && Locate(targetId, out var deviceInstance)
+            if (!string.IsNullOrEmpty(stored)
+                && Locate(stored, out var deviceInstance)
                 && IsDisabled(deviceInstance))
             {
                 var enableResult = NativeMethods.CM_Enable_DevNode(deviceInstance, 0);
                 if (enableResult != 0)
                 {
-                    if (string.IsNullOrEmpty(stored))
-                        WriteStoredControllerId(targetId);
                     AppLog.Error(
-                        $"Could not re-enable touchscreen controller '{targetId}' during cleanup (code {enableResult}); " +
+                        $"Could not re-enable touchscreen controller '{stored}' during cleanup (code {enableResult}); " +
                         "keeping HKLM record so it can still be recovered");
                     return false;
                 }

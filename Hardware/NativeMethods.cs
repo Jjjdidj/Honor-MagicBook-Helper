@@ -536,9 +536,19 @@ internal static partial class NativeMethods
     internal const uint WmClose = 0x0010;
     internal const uint WmSysCommand = 0x0112;
     internal const int ScMinimize = 0xF020;
+    internal const int ScClose = 0xF060;
+    internal const ushort VkControl = 0x11;
+    internal const ushort VkW = 0x57;
+    internal const ushort VkLShift = 0xA0;
+    internal const ushort VkRShift = 0xA1;
+    internal const ushort VkLMenu = 0xA4;
+    internal const ushort VkRMenu = 0xA5;
 
     [LibraryImport("user32.dll")]
     internal static partial IntPtr GetForegroundWindow();
+
+    [LibraryImport("user32.dll")]
+    internal static partial uint GetWindowThreadProcessId(IntPtr window, out uint processId);
 
     [LibraryImport("user32.dll")]
     internal static partial IntPtr GetWindow(IntPtr window, uint command);

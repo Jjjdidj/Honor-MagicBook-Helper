@@ -101,6 +101,13 @@ internal static class TouchpadVendorLink
     private static (ushort Vendor, ushort Product)[]? _cachedCandidates;
     private static (ushort Vendor, ushort Product)[]? _cachedRegistryDevices;
     private static byte[]? _capabilityReport;
+
+    /// <summary>
+    /// Raised on the reader thread when a <c>0E F0</c> bitmap has been stored: an already
+    /// open control panel has to re-gate its gesture switches. Handlers must not touch the
+    /// UI directly (the reader thread fires this).
+    /// </summary>
+    internal static event Action? CapabilitiesChanged;
     // Enumerating every HID device costs tens of milliseconds, and a persistent
     // failure would repeat it on every tray menu opening: failed attempts wait a
     // little before trying again.
@@ -247,6 +254,16 @@ internal static class TouchpadVendorLink
 
         lock (CacheGate)
             _capabilityReport = report.ToArray();
+        try
+        {
+            CapabilitiesChanged?.Invoke();
+        }
+        catch (Exception exception)
+        {
+            // A listener must never take the reader down with it.
+            AppLog.Error("Touchpad capability listener failed", exception);
+        }
+
         return true;
     }
 

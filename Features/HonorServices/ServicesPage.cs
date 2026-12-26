@@ -336,13 +336,20 @@ internal sealed class HonorServicesPage : ControlPanelPage
             if (parsed is { Services: 0, ProcessesStopped: 0, ProcessesRemaining: 0, Error: null } actionResult
                 && string.Equals(actionResult.Target, expectedTarget, StringComparison.Ordinal))
             {
-                SetStatus(status, security
-                    ? L.T("Защита QiAnXin не установлена.",
-                        "QiAnXin protection is not installed.",
-                        "未安装奇安信防护，无需操作。")
-                    : L.T("Службы HONOR не установлены.",
-                        "HONOR services are not installed.",
-                        "未安装荣耀服务，无需操作。"), null);
+                if (actionResult.Kept > 0 || actionResult.External > 0)
+                {
+                    SetStatus(status, FormatLeftStatus(security, actionResult.Kept, actionResult.External), null);
+                }
+                else
+                {
+                    SetStatus(status, security
+                        ? L.T("Защита QiAnXin не установлена.",
+                            "QiAnXin protection is not installed.",
+                            "未安装奇安信防护，无需操作。")
+                        : L.T("Службы HONOR не установлены.",
+                            "HONOR services are not installed.",
+                            "未安装荣耀服务，无需操作。"), null);
+                }
             }
             else
             {
@@ -404,6 +411,38 @@ internal sealed class HonorServicesPage : ControlPanelPage
         return result;
     }
 
+    private static string FormatLeftStatus(bool security, int kept, int external)
+    {
+        var target = security
+            ? L.T("Защита QiAnXin", "QiAnXin protection", "奇安信防护")
+            : L.T("Службы HONOR", "HONOR services", "荣耀服务");
+        return $"{target} · {FormatLeftSummary(kept, external)}";
+    }
+
+    private static string FormatLeftSummary(int kept, int external)
+    {
+        if (kept > 0 && external > 0)
+        {
+            return L.T(
+                $"оставлено отключёнными · {kept} · без изменений · {external}",
+                $"kept disabled · {kept} · left as changed · {external}",
+                $"保持禁用 · {kept} 项 · 保留外部设置 · {external} 项");
+        }
+
+        if (external > 0)
+        {
+            return L.T(
+                $"оставлено без изменений · {external}",
+                $"left as changed · {external}",
+                $"保留外部设置 · {external} 项");
+        }
+
+        return L.T(
+            $"оставлено отключёнными · {kept}",
+            $"kept disabled · {kept}",
+            $"保持禁用 · {kept} 项");
+    }
+
     internal static (string Line, bool IsError) FormatOperationLine(HonorServicesController.HonorServiceActionResult result)
     {
         var localTime = result.Timestamp.Kind == DateTimeKind.Utc
@@ -417,7 +456,7 @@ internal sealed class HonorServicesPage : ControlPanelPage
             : L.T("Службы HONOR", "HONOR services", "荣耀服务");
 
         var hasError = !string.IsNullOrWhiteSpace(result.Error) || result.ProcessesRemaining > 0;
-        if (!hasError && result.Services == 0 && result.ProcessesStopped == 0)
+        if (!hasError && result.Services == 0 && result.ProcessesStopped == 0 && result.Kept == 0 && result.External == 0)
         {
             var notInstalled = result.Target == "security"
                 ? L.T("не установлена, делать нечего", "not installed, nothing to do", "未安装，无需操作")
@@ -430,7 +469,9 @@ internal sealed class HonorServicesPage : ControlPanelPage
         {
             line = result.Enabled
                 ? result.Services == 0
-                    ? $"{time}  {target} · " + L.T("включить не удалось", "could not be re-enabled", "重新启用失败")
+                    ? (result.Kept > 0 || result.External > 0) && !hasError
+                        ? $"{time}  {target} · " + FormatLeftSummary(result.Kept, result.External)
+                        : $"{time}  {target} · " + L.T("включить не удалось", "could not be re-enabled", "重新启用失败")
                     : hasError
                         ? $"{time}  {target} · " + L.T($"включено частично · {result.Services}", $"partially re-enabled · {result.Services}", $"部分已重新启用 · {result.Services} 项")
                         : $"{time}  {target} · " + L.T($"включено · {result.Services}", $"re-enabled · {result.Services}", $"已重新启用 {result.Services} 项")
@@ -443,11 +484,19 @@ internal sealed class HonorServicesPage : ControlPanelPage
         else if (result.Enabled)
         {
             line = result.Services == 0
-                ? string.Format(
-                    L.T("{0}  службы HONOR восстановить не удалось",
-                        "{0}  HONOR services could not be restored",
-                        "{0}  荣耀服务恢复失败"),
-                    time)
+                ? (result.Kept > 0 || result.External > 0) && !hasError
+                    ? result.External == 0
+                        ? string.Format(
+                            L.T("{0}  службы HONOR оставлены отключёнными · {1}",
+                                "{0}  HONOR services kept disabled · {1}",
+                                "{0}  荣耀服务保持禁用 {1} 项"),
+                            time, result.Kept)
+                        : $"{time}  {target} · " + FormatLeftSummary(result.Kept, result.External)
+                    : string.Format(
+                        L.T("{0}  службы HONOR восстановить не удалось",
+                            "{0}  HONOR services could not be restored",
+                            "{0}  荣耀服务恢复失败"),
+                        time)
                 : hasError
                     ? string.Format(
                         L.T("{0}  службы HONOR восстановлены частично · {1}",

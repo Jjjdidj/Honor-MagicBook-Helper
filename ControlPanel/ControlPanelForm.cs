@@ -99,6 +99,7 @@ internal sealed class ControlPanelForm : Form
     private bool _hasAudioNav;
     private int _audioNavInsertIndex;
     private int _audioRefreshPending;
+    private int _touchpadCapabilitiesRefreshPending;
     private bool _fittingRail;
     private readonly float _scale;
 
@@ -267,6 +268,7 @@ internal sealed class ControlPanelForm : Form
             ApplicationUpdateWatcher.Changed -= RequestUpdateLinkRefresh;
             ApplicationUpdateService.ActiveStateChanged -= RequestUpdateLinkRefresh;
             MicrophoneSceneController.BackendResolved -= RequestAudioSupportRefresh;
+            TouchpadVendorLink.CapabilitiesChanged -= RequestTouchpadCapabilitiesRefresh;
             _slideAnimator.Dispose();
             _navTooltip.Dispose();
         };
@@ -276,6 +278,7 @@ internal sealed class ControlPanelForm : Form
         // begins elsewhere has to grey it out here as well.
         ApplicationUpdateService.ActiveStateChanged += RequestUpdateLinkRefresh;
         MicrophoneSceneController.BackendResolved += RequestAudioSupportRefresh;
+        TouchpadVendorLink.CapabilitiesChanged += RequestTouchpadCapabilitiesRefresh;
         // Close the window between AddNavigation() and subscribing above.
         if (!_hasAudioNav && MicrophoneSceneController.CachedBackend != MicrophoneBackendKind.None)
             RequestAudioSupportRefresh();
@@ -650,6 +653,7 @@ internal sealed class ControlPanelForm : Form
         }
 
         DrainPendingAudioSupportRefresh();
+        DrainPendingTouchpadCapabilitiesRefresh();
 
         SlideCompleted?.Invoke(this, EventArgs.Empty);
     }
@@ -713,6 +717,8 @@ internal sealed class ControlPanelForm : Form
         base.OnHandleCreated(eventArgs);
         if (Volatile.Read(ref _audioRefreshPending) != 0)
             QueueAudioSupportDrain();
+        if (Volatile.Read(ref _touchpadCapabilitiesRefreshPending) != 0)
+            QueueTouchpadCapabilitiesDrain();
     }
 
     protected override void OnLoad(EventArgs eventArgs)
@@ -752,6 +758,7 @@ internal sealed class ControlPanelForm : Form
 
         RefreshCurrentAndOverview();
         DrainPendingAudioSupportRefresh();
+        DrainPendingTouchpadCapabilitiesRefresh();
     }
 
     /// <summary>
@@ -1454,6 +1461,48 @@ internal sealed class ControlPanelForm : Form
             return;
 
         ApplyAudioSupportRefresh();
+    }
+
+    private void RequestTouchpadCapabilitiesRefresh()
+    {
+        if (IsDisposed)
+            return;
+
+        // Mark pending before checking IsHandleCreated so a reply racing with handle
+        // creation is picked up by OnHandleCreated, OnShown or FinishSlide.
+        Volatile.Write(ref _touchpadCapabilitiesRefreshPending, 1);
+        if (!IsHandleCreated)
+            return;
+
+        QueueTouchpadCapabilitiesDrain();
+    }
+
+    private void QueueTouchpadCapabilitiesDrain()
+    {
+        if (IsDisposed || !IsHandleCreated)
+            return;
+
+        try
+        {
+            BeginInvoke(DrainPendingTouchpadCapabilitiesRefresh);
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private void DrainPendingTouchpadCapabilitiesRefresh()
+    {
+        if (IsDisposed || _reopenPending || IsSliding)
+            return;
+
+        if (Interlocked.Exchange(ref _touchpadCapabilitiesRefreshPending, 0) == 0)
+            return;
+
+        // Only the touchpad page shows the gated switches; a page that is not on screen
+        // reads the bitmap again in its own RefreshState when selected.
+        if (_selected > 0 && _selected < _pages.Count && _pages[_selected] is TouchpadPage page)
+            page.RefreshState();
     }
 
     private void ApplyAudioSupportRefresh()

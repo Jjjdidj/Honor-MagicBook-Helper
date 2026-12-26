@@ -61,6 +61,8 @@ internal static class HardwareSettings
     private const string HardwareCommandResultValue = "HardwareCommandResult";
     private const string HonorServiceActionResultValue = "HonorServiceActionResult";
     private const string HonorServiceStartStateValue = "HonorServiceStartState";
+    private const string HonorCoreServicesDisabledValue = "HonorCoreServicesDisabled";
+    private const string HonorSecurityServicesDisabledValue = "HonorSecurityServicesDisabled";
     private const string SensorSnapshotValue = "SensorSnapshot";
     private const string ControlPanelBoundsValue = "ControlPanelBounds";
     private const string ControlPanelTopMostValue = "ControlPanelTopMost";
@@ -415,6 +417,27 @@ internal static class HardwareSettings
     {
         get => ReadString(HonorServiceStartStateValue);
         set => WriteString(HonorServiceStartStateValue, value);
+    }
+
+    /// <summary>
+    /// True once "disable HONOR services" has actually disabled a core service and saved its
+    /// start state. Kept separate from QiAnXin protection so disabling one group never causes
+    /// the other group's manually disabled services to be re-enabled on a missing record.
+    /// </summary>
+    internal static bool HonorCoreServicesDisabledByHelper
+    {
+        get => ReadInt(HonorCoreServicesDisabledValue) is { } value && value != 0;
+        set => WriteInt(HonorCoreServicesDisabledValue, value ? 1 : 0);
+    }
+
+    /// <summary>
+    /// True once "disable QiAnXin protection" has actually disabled a security service and
+    /// saved its start state. See <see cref="HonorCoreServicesDisabledByHelper"/>.
+    /// </summary>
+    internal static bool HonorSecurityServicesDisabledByHelper
+    {
+        get => ReadInt(HonorSecurityServicesDisabledValue) is { } value && value != 0;
+        set => WriteInt(HonorSecurityServicesDisabledValue, value ? 1 : 0);
     }
 
     internal static bool BacklightScheduleEnabled

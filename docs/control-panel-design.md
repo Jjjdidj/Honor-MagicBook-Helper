@@ -3536,3 +3536,67 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
 - **改动**：`Hardware/TouchpadVendorLink.cs` 拆出 `InvalidateDevicePath()`，只清 `_cachedDevice`、`_cacheValid` 与 `_nextEnumeration`；`Send()` 的重试改调它。`InvalidateCache()` 语义不变（先调 `InvalidateDevicePath()`，再清 HWID 候选与能力位图），仍只由 `WM_DEVICECHANGE` 路径（`HelperApplicationContext.OnDeviceChangeTimerTick`）调用。真正重连的设备本来就走这条路，随后 `_touchpadService.Restart()` 重启读循环并重查位图，所以重试路径不需要再清。
 - **对抗自审**：`Send()` 可能同时从 UI 线程、页面的 `Task.Run` 与读循环的 `Task.Run` 进入。新方法自己持 `CacheGate`；`InvalidateCache()` 在持锁时调它，依赖 `System.Threading.Lock` 的可重入性，与同文件 `FindDevice()` → `GetCandidateDevices()` 的既有嵌套一致。重试不再重读 `HKLM\SOFTWARE\HONOR\HWID`：一次写失败不改变候选 VID/PID，设备变更那条路径仍会清。
 - **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 31 套通过。`TouchpadVendorLink.Discovery` 新增断言：存入位图后调用 `InvalidateDevicePath()` 仍按位图隐藏，调用 `InvalidateCache()` 才回到默认全部显示。`Send()` 的重试分支本身没有在真机上复现，需要制造一次瞬时写失败。首次查询 `0xF0` 写失败只记日志、不重发的既有行为未改。
+
+## 123. 复核修复：角落关闭分流、手势页重判定与服务/电池边界（2.23.13）
+
+- **背景**：按逆向报告逐行复核（`reverse_work/pcmanager/analysis/10_repo_gap_matrix.md` §7）确认 1 条 P2 与 8 条 P3；`MagicTouchPadPlugin.dll @ 0x180033590` 经静态反汇编确认右上角「关闭」按前台进程名分流。
+- **改动**：
+  - `Features/Touchpad/WindowCornerActions.cs`、`Hardware/NativeMethods.cs`：新增 `CornerCloseAction` 与纯函数 `ClassifyCloseTarget(processName)`（忽略大小写、路径与 `.exe` 后缀）：`msedge` / `chrome` / `goobrowser` → `CloseTab`（`SendInput` 发 Ctrl+W），`qqlive` / `qyclient` → `SystemClose`（`PostMessage(WM_SYSCOMMAND, SC_CLOSE)`），其余及未知进程名 → `CloseWindow`（`WM_CLOSE`，原行为）；`GetWindowThreadProcessId` + `Process.GetProcessById(...).ProcessName` 取前台进程名，读取失败按未知处理；主窗口判定与左上角 `SC_MINIMIZE` 不变。`NativeMethods` 新增 `ScClose`、`VkControl`、`VkW`、`GetWindowThreadProcessId`。
+  - `State/HardwareSensors.cs`：抽 `ParseFanResponse` 纯函数，`02 08` 响应的目标转速（字节 3–4）与实际转速一样过 `NormalizeFanRpm`；`DeviceStateReader` 的 `> 0` 过滤不变。
+  - `App/HelperApplicationContext.cs`：`ToggleControlPanelFromTouchpad` 补 `IsEnabled(ControlCenter)` 守卫，与角按压一致。
+  - `Features/Touchpad/TouchpadPage.cs`：手势分组改为 `RebuildGestureSection()` 按当前位图构建；位图集合变化（或由未知变已知）时在 `RefreshState()` 里移除旧控件、重建规则线、分组标题、开关与状态行。
+  - `State/DeviceStateReader.cs`、`Features/Battery/ProtectionController.cs`：新增 `IsTransitional(0,0)`；快照阈值是 `(0,0)` 时模式返回 `null`（页面显示「未读取到当前模式」并隐藏范围条），不再回退到注册表存的模式；自定义阈值对与未知缺失阈值保持旧行为。
+  - `Features/MediaKeys/MicMuteService.cs`：`UpdateLed` 内部持 `_gate`（`Lock` 可重入）并检查 `_disposed`，音频引擎回调路径与 F7/`Sync` 路径串行。
+  - `Features/HonorServices/ServicesController.cs`：新增纯函数 `CapturedStartType` / `RestoredStartType`；已是 `Disabled` 且没有保存记录的服务按 `Disabled` 记录，重新启用时保持不变且不计入恢复数量；无记录时保留现有非禁用启动类型、读不到才回落 Automatic。
+  - `Features/Touchpad/TouchscreenController.cs`：`CleanupMachineState` 只在存在本程序写入的 `TouchscreenControllerId` 记录时启用控制器，不再用 `DiscoverDisabledControllerId()` 兜底（该函数仍供菜单/页面读取用）。
+  - `Features/Keyboard/WinKeyLockService.cs`：启动钩子安装失败时同步关闭并持久化 Ctrl+Win 开关。
+  - `verify.ps1`：`TouchpadVendorLink.Discovery` 补 `ClassifyCloseTarget` 8 条断言；`HardwareSensors.NormalizeFanRpm` 补 `ParseFanResponse` 3 条；`BatteryProtectionController` 补 `IsTransitional` 3 条；`HonorServices.ParsingAndFormatting` 补 `CapturedStartType` / `RestoredStartType` 7 条（套件数量仍为 31）。
+  - `README.md` / `README.en.md` / `README.ru.md`：触控一行补充浏览器内角落关闭只关当前标签页。
+- **对抗自审**：
+  - `WindowCornerActions.Apply` 仍在 HID 读线程执行，只调用 `PostMessage` / `SendInput` / 进程名查询，不碰 UI 线程；`SendInput` 返回不足时记错误日志。UIPI 挡住（前台为提权窗口）时表现为 `SendInput` 失败并记日志，不抛异常。应用自己的 `WH_KEYBOARD_LL` 钩子只拦截 Windows 键，Ctrl+W 不受影响。
+  - `TouchpadPage.RebuildGestureSection` 在 `RefreshState` 的 `_updating = true` 期间调用：新建开关的 `CheckedChanged` 被 `_updating` 挡住不会触发写入；旧控件先从 `Card.Controls` 移除再 `Dispose`，`VerticalStack` 的 `OnControlRemoved` / `OnControlAdded` 会重新 `Arrange()`；位图在 `SupportedGestures()` 与 `BuildGestureSection` 之间变化的竞态最多导致一次多余重建，下一次 `RefreshState` 自愈。`_busy` 时 `RefreshState` 提前返回，重建延后到该次操作结束后的刷新。
+  - `MicMuteService.UpdateLed` 的锁与 `Dispose` 互斥：先 `Dispose` 则 `UpdateLed` 看到 `_disposed` 直接返回；`Lock` 可重入，`Toggle` / `Sync` 持锁调用不受影响；锁内只做 `MicMuteLedController.TrySet`（`allowElevation: false` 时不弹 UAC）。
+  - 服务恢复：`TryRestoreAutostart` 对「预禁用」返回 `ServiceDisabled` 且不调用 `ChangeServiceConfig`，`EnableAll` 看到后跳过计数与启动；无记录且当前非禁用时保持原值不写注册表（与旧行为一致）。
+- **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 31 套全部通过（新增纯函数断言 21 条）。未在真机上复现的：浏览器前台时的 `SendInput` Ctrl+W 实际效果、`ProcessName` 对提权/受保护进程的读取（异常已兜底）、风扇撕裂目标转速的真实出现、`(0,0)` 双失败路径、麦克风 LED 竞态窗口；对应硬件/时序条件满足时以日志为准。部署运行（`4172dcb` 构建，启动时系统处于锁屏、显示器关闭）：三个读线程与四次手势重放正常，但 `0E F0 00` 无回包也无失败日志（启动路径与 `789cd2d` 相同，`TouchpadBrightnessService.cs` / `TouchpadVendorLink.cs` 未改），推测为锁屏时触控板休眠，解锁后再确认。
+
+## 124. 复核二轮：服务预禁用标记、能力查询重试、LED 重读与 `(0,0)` 归一（2.23.13）
+
+- **背景**：对 `4172dcb` 的二次审阅确认 4 组问题：① 荣耀服务「预禁用保持禁用」只覆盖有保存记录的路径，无记录 + 当前 `Disabled` 仍回落 Automatic；「全部保持禁用」会被显示成「未安装」；已记录为 `Disabled` 的跳过不读当前 Start 值。② `0E F0 00` 无超时、无重发，锁屏启动后位图整个运行期未知；位图到达也不通知已打开的触控板页。③ 麦克风 LED 回调在调度前捕获旧状态，锁内不重读。④ `(0,0)` 阈值只在电池页降级，概览磁贴与托盘 tooltip 仍显示 `0–0`。
+- **改动**：
+  - `State/HardwareSettings.cs`：新增 `HonorServicesDisabledByHelper`（值名 `HonorServicesDisabled`）：本程序执行过「禁用荣耀服务」并保存启动状态后置位，用于区分「用户自己禁用」与「记录丢失」。
+  - `Features/HonorServices/ServicesController.cs`：
+    - `RestoredStartType` 增加 `helperDisabledBefore` 参数：无记录且当前 `Disabled` 时，只有本程序曾禁用过（标记为真）才回落 Automatic，否则返回 `null`（保持禁用）；`TryRestoreAutostart` 总是读取当前 Start，`RestoreOutcome` 区分 Restored / Failed / LeftDisabled，日志按当前值写成「保持禁用」或「被外部改动，保持原状」。
+    - `ActionOutcome` 与 `HonorServiceActionResult` 增加 `Kept`（第 8 个序列化字段，旧记录缺字段读 0）；`EnableAll` 把 LeftDisabled 计入 `Kept`，不计入 `Services`。
+  - `Features/HonorServices/ServicesPage.cs`：`FormatOperationLine` 仅在 `Services == 0 && ProcessesStopped == 0 && Kept == 0` 时显示「未安装，无需操作」；`Kept > 0` 且无错时显示「保持禁用 · N 项」（core 与 security 两条分支）；`RunAsync` 应用后的状态行同样区分「保持禁用」与「未安装」。
+  - `Features/Touchpad/TouchpadBrightnessService.cs`：读取控制集合时在首轮查询后启动 `RetryCapabilityQueryAsync`：每 3 秒检查位图是否仍未知，最多共 3 次发送并记录 `got no reply; retrying (n/3)`；取消时吞 `OperationCanceledException`（`when cancellation.IsCancellationRequested`）。
+  - `Hardware/TouchpadVendorLink.cs`：`TryStoreCapabilities` 存位图后触发 `CapabilitiesChanged`（try/catch 包裹，监听方异常不会带倒读线程）。
+  - `ControlPanel/ControlPanelForm.cs`：按 `RequestAudioSupportRefresh` 的既有模式订阅 `CapabilitiesChanged`（构造订阅、`FormClosed` 退订），`RequestTouchpadCapabilitiesRefresh` 置 pending → `OnHandleCreated` / `OnShown` / `FinishSlide` 与 `BeginInvoke` 排空；仅当选中页是 `TouchpadPage` 时调用其 `RefreshState()`。
+  - `App/HelperApplicationContext.cs`：`ReapplyTouchpadControllers` 里位图仍未知时补发一次 `TryQueryCapabilities()`（唤醒/解锁路径）。
+  - `Features/MediaKeys/MicMuteService.cs`：新增 `RefreshLedFromEndpoint`（持 `_gate` 检查 `_disposed` → `Resolve()` → `GetMute()` → `UpdateLed(force: false, allowElevation: false)`）；`MuteCallback.OnNotify` 只保留 `_ledState` 预检并调度它，不再信任捕获值。
+  - `State/DeviceStateReader.cs`：`(0,0)` 时把 `ChargeStart` / `ChargeEnd` 归一为 `null`（模式为 `null` 的逻辑不变）；概览磁贴退回 `NominalRange(null) ?? (0, 100)`，托盘 tooltip 落到 `?`。
+  - `verify.ps1`：`HonorServices.ParsingAndFormatting` 更新 `RestoredStartType` 断言（新增无标记/有标记与已捕获后外部改动 3 条），新增 Kept 文案 3 条与序列化往返 1 条；`TouchpadVendorLink.Discovery` 新增 `CapabilitiesChanged` 2 条（拒绝不触发、存入触发）。
+- **对抗自审**：
+  - `RetryCapabilityQueryAsync` 是 `Task.Run` 起的一次性协程：`Task.Delay(..., cancellation)` 取消抛出的 `OperationCanceledException` 被 `when (cancellation.IsCancellationRequested)` 捕获，不会留未观察异常；`TryQueryCapabilities` 自带全量兜底。重试任务与读循环并发只做静态缓存读写（`CacheGate`）与设备写（每次新开句柄），与既有首轮查询一致。旧固件永不回包时每次 reader 生命周期最多多写 2 帧；`Restart()`/`Dispose()` 取消后旧任务立即退出。
+  - `CapabilitiesChanged` 在 reader 线程触发；唯一订阅方 `ControlPanelForm` 只在 `Volatile.Write` 之后 `BeginInvoke`，与 `MicrophoneSceneController.BackendResolved` 同一套 pending-flag 机制；`FormClosed` 退订避免静态事件持有窗口。
+  - `RefreshLedFromEndpoint` 持 `_gate` 与 `Toggle`/`Sync`/`Dispose` 串行，`Resolve()`/`GetMute()` 与 `Sync()` 在锁内做的完全相同；`UpdateLed` 可重入。
+  - 服务标记只写不删（卸载时 HKCU 键整体删除）；`TryRestoreAutostart` 读 `CurrentControlSet` 在特权实例中进行，与 `CaptureStartState` 同源。
+- **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 31 套全部通过。部署运行（`21dfd47` 构建，19:10 解锁状态下启动）：`0E F0 00` 立即收到回包 `[3, 4, 5, 6, 15, 16, 18, 20, 27]`（启动首查与唤醒补查各一次，两次都解码并触发 `CapabilitiesChanged`），确认 §123 的锁屏无回包属环境现象；本次未触发 `got no reply; retrying` 重试路径。真机尚未复现：锁屏启动后解锁时的重试/补查是否收到回包、`RefreshLedFromEndpoint` 的竞态窗口、`(0,0)` 双失败路径、服务预禁用直点「重新启用」的页面文案。
+
+## 125. 复核三轮：服务分组标记、触控板页快照一致与麦克风 LED 锁拆分（2.23.13）
+
+- **背景**：对照 `19f6195` 的二次核查确认 3 项真实缺陷：① `HonorServicesDisabledByHelper` 为单一全局标记，禁用一组（核心服务/奇安信防护）后可能误恢复另一组手动禁用的服务，且在 `ChangeServiceConfig` 成功前就已置位；被外部改成非禁用的已记录服务仍计入 `Kept` 并显示「保持禁用」。② `TouchpadPage.RebuildGestureSection` 在快照与 `BuildGestureSection` 间二次读取能力位图，且 `_busy` 期间到来的能力回包在操作失败时漏刷。③ `MicMuteService` 在 `_gate` 锁内执行 COM 读取与最长 10 s 的 ACPI-WMI `TrySet`，音频引擎回调可能阻塞 `Toggle()` 与 `Dispose()`。
+- **改动**：
+  - `State/HardwareSettings.cs`：将单一 `HonorServicesDisabled` 拆分为 `HonorCoreServicesDisabled` 与 `HonorSecurityServicesDisabled`（未发布版本，不兼容读取旧单一值以避免延续串扰）。
+  - `Features/HonorServices/ServicesController.cs`：
+    - `TryDisableAutostart` / `DisableAll` / `EnableAll` / `TryRestoreAutostart` 按 `isSecurity` 读写对应分组标记，且仅在 `TrySetServiceStartType` 成功后置位。
+    - `RestoreOutcome` 新增 `LeftExternal`，新增纯函数 `ClassifySkippedRestore(uint? currentStartType)`：仅 `null` 或 `ServiceDisabled` 计入 `Kept`，其余非禁用值计入第 9 字段 `External`（`HonorServiceActionResult` 向后兼容 5–8 字段记录，缺字段读 `0`）。
+  - `Features/HonorServices/ServicesPage.cs`：新增 `FormatLeftStatus` / `FormatLeftSummary`；仅在 `Kept == 0 && External == 0` 时显示「未安装」，区分「保持禁用 · N 项」与「保留外部设置 · N 项」。
+  - `Features/Touchpad/TouchpadPage.cs`：`BuildGestureSection(card, supported)` 直接复用 `RebuildGestureSection()` 拍下的快照集合；新增 `_refreshPending`，`_busy` 期间调用 `RefreshState()` 时记下并在 `ApplyPressureAsync`/`ApplyHapticsAsync`/`ApplyGestureAsync` 的 `finally` 中即使 `applied == false` 也补刷。
+  - `Features/MediaKeys/MicMuteService.cs`：拆分 `_gate`（仅保护 COM 对象与 `_disposed`）与 `_ledLock`（仅串行 BIOS `TrySet` 与 `_ledState` 写入），严禁嵌套加锁；`_disposed` 改为 `volatile`；新增 `_lastNotifiedMute` 与 `_stateEpoch`（仅在静音状态真正翻转时递增，音量滑块不打断更新）及纯函数 `ShouldApplyLedUpdate`，`Sync()`/`RefreshLedFromEndpoint()`/`Toggle()` 均在 `_gate` 外写入 LED 并以 epoch 丢弃过期更新。
+  - `verify.ps1`：`HonorServices.ParsingAndFormatting` 补充 `ClassifySkippedRestore`、8 字段兼容、9 字段往返、`LeftExternal`/混合文案及 `MicMuteService.ShouldApplyLedUpdate` 断言（套件数仍为 31）。
+  - `RELEASE_NOTES.md`：更新未发布 `2.23.13` 中荣誉服务与麦克风 LED 条目表述。
+- **对抗自审**：
+  - `MicMuteService`：严格无嵌套锁（`_gate` 与 `_ledLock` 永不同时持有），杜绝死锁；`Dispose()` 在 `_gate` 下置 `_disposed = true`（`volatile`）后立即释放 COM 返回，不再等待 10 s ACPI-WMI 调用；`Toggle()` 在 `SetMute` 成功后才置 `_lastNotifiedMute` 并递增 `_stateEpoch`，即使 `OnNotify` 抢先递增，`Toggle()` 的 epoch 仍更新；`Sync()` 与 `RefreshLedFromEndpoint()` 用 `CompareExchange(..., -1)` 初始化 `_lastNotifiedMute`，避免首次音量通知误增 epoch；`ShouldApplyLedUpdate` 在 `_ledLock` 内过滤所有过期 epoch 更新（含 `force: true`）。
+  - `TouchpadPage`：`supported` 快照只读一次，`CreateRule()`、开关集合与 `_builtGestures` 严格一致；`_refreshPending` 在 `RefreshState()` 入口清零、`Apply*Async` 失败时补刷，仅在能力位图实际变化时才重建手势区并重置 `_gestureStatus`。
+  - `HonorServicesController`：按组标记仅在 `TrySetServiceStartType` 返回 `true` 后写入；两类跳过结果分离计数，日志与页面一致。
+- **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 31 套全部通过。未在真机复现的：核心/奇安信交叉预禁用操作、外部改回 Automatic 后点「重新启用」的页面文案、`MicMuteService` 慢 WMI 与 `Dispose()`/`Toggle()` 并发、触控板操作失败期间正好收到 `0E F0 00` 回包的时序。

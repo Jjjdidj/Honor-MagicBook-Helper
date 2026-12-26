@@ -226,6 +226,9 @@ internal static class VerifyMain
         Assert(BatteryProtectionController.FromThresholds(50, 80) is null, "Custom pair returns null mode");
         Assert(BatteryProtectionController.TryParseThresholds("45,85", out var s, out var e) && s == 45 && e == 85, "TryParseThresholds");
         Assert(!BatteryProtectionController.TryParseThresholds("85,45", out _, out _), "Start >= End rejected");
+        Assert(BatteryProtectionController.IsTransitional(0, 0), "(0,0) is the transitional pair");
+        Assert(!BatteryProtectionController.IsTransitional(0, 100), "Disabled mode is not transitional");
+        Assert(!BatteryProtectionController.IsTransitional(null, null), "Missing thresholds are not transitional");
     }
 
     private static void VerifyRefreshRates()
@@ -637,6 +640,90 @@ internal static class VerifyMain
                 L.T("службы HONOR восстановлены частично · 3", "HONOR services partially restored · 3", "部分已恢复 3 个荣耀服务"),
                 StringComparison.Ordinal),
             "Partial core restore uses restored phrasing");
+
+        // A service that was already disabled before capture is recorded as disabled, and a
+        // later re-enable leaves it alone instead of turning it back on.
+        AssertEqual(HonorServicesController.CapturedStartType(false, 2), 4u, "Already-disabled service captured as disabled");
+        AssertEqual(HonorServicesController.CapturedStartType(true, 3), 3u, "Previous capture wins over the disabled state");
+        AssertEqual(HonorServicesController.RestoredStartType(true, 4, null, false), null, "Pre-disabled service is left disabled");
+        AssertEqual(HonorServicesController.RestoredStartType(true, 4, 2, true), null, "Captured-disabled service changed outside is still left alone");
+        AssertEqual(HonorServicesController.RestoredStartType(true, 3, null, false), 3u, "Captured manual start restored");
+        AssertEqual(HonorServicesController.RestoredStartType(false, 4, 3, false), 3u, "Existing manual start preserved");
+        AssertEqual(HonorServicesController.RestoredStartType(false, 4, 4, false), null, "Disabled without capture and never disabled by helper is left disabled");
+        AssertEqual(HonorServicesController.RestoredStartType(false, 4, 4, true), 2u, "Disabled without capture after helper disabled restores automatic");
+        AssertEqual(HonorServicesController.RestoredStartType(false, 4, null, false), 2u, "Unreadable start restores automatic");
+
+        // Services left disabled because they were the person's own choice are not "not installed".
+        var (keptLine, keptError) = HonorServicesPage.FormatOperationLine(
+            new HonorServicesController.HonorServiceActionResult(DateTime.Now, "core", true, 0, 0, 0, null, 2));
+        Assert(!keptError && keptLine.EndsWith(
+                L.T("службы HONOR оставлены отключёнными · 2", "HONOR services kept disabled · 2", "荣耀服务保持禁用 2 项"),
+                StringComparison.Ordinal),
+            "Kept-disabled services use their own phrasing");
+        var (keptSecurityLine, keptSecurityError) = HonorServicesPage.FormatOperationLine(
+            new HonorServicesController.HonorServiceActionResult(DateTime.Now, "security", true, 0, 0, 0, null, 1));
+        Assert(!keptSecurityError && keptSecurityLine.EndsWith(
+                L.T("оставлено отключёнными · 1", "kept disabled · 1", "保持禁用 · 1 项"),
+                StringComparison.Ordinal),
+            "Kept-disabled security services use their own phrasing");
+        var (zeroLine, _) = HonorServicesPage.FormatOperationLine(
+            new HonorServicesController.HonorServiceActionResult(DateTime.Now, "core", true, 0, 0, 0, null));
+        Assert(zeroLine.EndsWith(
+                L.T("не установлены, делать нечего", "not installed, nothing to do", "未安装，无需操作"),
+                StringComparison.Ordinal),
+            "Zero counts without kept services still mean not installed");
+        var keptResult = new HonorServicesController.HonorServiceActionResult(DateTime.Now, "core", true, 1, 0, 0, null, 2);
+        Assert(HonorServicesController.HonorServiceActionResult.TryParse(keptResult.Serialize(), out var keptRoundtrip)
+            && keptRoundtrip.Kept == 2 && keptRoundtrip.Services == 1 && keptRoundtrip.External == 0,
+            "Kept count round-trips through serialization");
+
+        // External changes are distinguished from services truly kept disabled.
+        AssertEqual(HonorServicesController.ClassifySkippedRestore(4), HonorServicesController.RestoreOutcome.LeftDisabled,
+            "Still-disabled service classifies as LeftDisabled");
+        AssertEqual(HonorServicesController.ClassifySkippedRestore(null), HonorServicesController.RestoreOutcome.LeftDisabled,
+            "Unreadable Start classifies as LeftDisabled");
+        AssertEqual(HonorServicesController.ClassifySkippedRestore(2), HonorServicesController.RestoreOutcome.LeftExternal,
+            "Automatic Start classifies as LeftExternal");
+        AssertEqual(HonorServicesController.ClassifySkippedRestore(3), HonorServicesController.RestoreOutcome.LeftExternal,
+            "Manual Start classifies as LeftExternal");
+
+        Assert(HonorServicesController.HonorServiceActionResult.TryParse(
+                "2026-12-26T10:00:00.0000000+08:00|core|1|0|0|0||2", out var legacy8Result)
+            && legacy8Result.Kept == 2 && legacy8Result.External == 0,
+            "Legacy 8-field service action result parses with External == 0");
+
+        var externalResult = new HonorServicesController.HonorServiceActionResult(DateTime.Now, "core", true, 0, 0, 0, null, 1, 2);
+        Assert(HonorServicesController.HonorServiceActionResult.TryParse(externalResult.Serialize(), out var externalRoundtrip)
+            && externalRoundtrip.Kept == 1 && externalRoundtrip.External == 2,
+            "Kept and External counts round-trip through 9-field serialization");
+
+        var (externalLine, externalError) = HonorServicesPage.FormatOperationLine(
+            new HonorServicesController.HonorServiceActionResult(DateTime.Now, "core", true, 0, 0, 0, null, 0, 1));
+        Assert(!externalError && externalLine.EndsWith(
+                L.T("оставлено без изменений · 1", "left as changed · 1", "保留外部设置 · 1 项"),
+                StringComparison.Ordinal),
+            "Externally changed core service does not claim kept disabled");
+
+        var (mixedLine, mixedError) = HonorServicesPage.FormatOperationLine(
+            new HonorServicesController.HonorServiceActionResult(DateTime.Now, "security", true, 0, 0, 0, null, 1, 1));
+        Assert(!mixedError && mixedLine.EndsWith(
+                L.T("оставлено отключёнными · 1 · без изменений · 1",
+                    "kept disabled · 1 · left as changed · 1",
+                    "保持禁用 · 1 项 · 保留外部设置 · 1 项"),
+                StringComparison.Ordinal),
+            "Mixed kept and externally changed counts format distinctly");
+
+        // Mic mute LED epoch guard prevents stale updates from overwriting newer mute transitions.
+        Assert(MicMuteService.ShouldApplyLedUpdate(capturedEpoch: 2, currentEpoch: 2, currentLedState: 0, targetMuted: true, force: false),
+            "Matching epoch with changed mute state applies LED update");
+        Assert(!MicMuteService.ShouldApplyLedUpdate(capturedEpoch: 2, currentEpoch: 2, currentLedState: 1, targetMuted: true, force: false),
+            "Matching epoch with unchanged LED skips duplicate write");
+        Assert(MicMuteService.ShouldApplyLedUpdate(capturedEpoch: 2, currentEpoch: 2, currentLedState: 1, targetMuted: true, force: true),
+            "Matching epoch with force rewrites LED");
+        Assert(!MicMuteService.ShouldApplyLedUpdate(capturedEpoch: 1, currentEpoch: 2, currentLedState: -1, targetMuted: true, force: false),
+            "Stale epoch update is dropped");
+        Assert(!MicMuteService.ShouldApplyLedUpdate(capturedEpoch: 1, currentEpoch: 2, currentLedState: 0, targetMuted: true, force: true),
+            "Stale epoch update is dropped even when force is true");
     }
 
     private static void VerifyAuditFixes()
@@ -957,6 +1044,21 @@ internal static class VerifyMain
         Assert(HardwareSensorController.NormalizeFanRpm(12269) is null, "Torn reading 12269 rejected");
         Assert(HardwareSensorController.NormalizeFanRpm(53645) is null, "Torn reading 53645 rejected");
         Assert(HardwareSensorController.NormalizeFanRpm(-1) is null, "Negative RPM rejected");
+
+        // Response 02 08: actual speed in bytes 1-2, target in 3-4; both take the torn-read
+        // filter because both come from the same EC update.
+        AssertEqual(HardwareSensorController.ParseFanResponse([0x00, 0x40, 0x09, 0x50, 0x0C]),
+            ((int?)0x0940, (int?)0x0C50), "Fan response parses actual and target");
+        AssertEqual(HardwareSensorController.ParseFanResponse([0x00, 0x40, 0x09, 0x01, 0x39]),
+            ((int?)0x0940, (int?)null), "Torn target speed is rejected");
+        AssertEqual(HardwareSensorController.ParseFanResponse([0x00, 0x40, 0x09]),
+            ((int?)0x0940, (int?)null), "Short fan response leaves the target unknown");
+
+        // 0x0902/0x1902/0x100902/0x110902 signed word parsing (HotInterface::GetVoltageUSB*/GetCurrentUSB*).
+        AssertEqual(HardwareSensorController.ParseSignedWord([0x00, 0x00, 0x20, 0x4E]), 20000, "Positive signed word parsed");
+        AssertEqual(HardwareSensorController.ParseSignedWord([0x00, 0x01, 0xE8, 0x03]), -1000, "Negative sign byte negates magnitude");
+        AssertEqual(HardwareSensorController.ParseSignedWord([0x01, 0x00, 0x20, 0x4E]), 0, "Non-zero status returns 0");
+        AssertEqual(HardwareSensorController.ParseSignedWord([0x00, 0x00, 0x20]), 0, "Short buffer returns 0");
     }
 
     private static void VerifyBacklightFallback()
@@ -1234,6 +1336,53 @@ internal static class VerifyMain
         Assert(TouchpadVendorLink.IsGestureSupported(TouchpadEdgeGesture.WindowCorners), "Write retry keeps supported gestures visible");
         TouchpadVendorLink.InvalidateCache();
         Assert(TouchpadVendorLink.IsGestureSupported(TouchpadEdgeGesture.Brightness), "HID device change drops the gesture capabilities");
+
+        // The corner close follows the official CloseWindowsOrder: tabbed browsers get
+        // Ctrl+W (close the tab), the two video players get SC_CLOSE, everything else
+        // WM_CLOSE.
+        AssertEqual(WindowCornerActions.ClassifyCloseTarget("msedge"), CornerCloseAction.CloseTab, "Edge closes the tab");
+        AssertEqual(WindowCornerActions.ClassifyCloseTarget("Chrome.EXE"), CornerCloseAction.CloseTab, "Chrome closes the tab (case/extension ignored)");
+        AssertEqual(WindowCornerActions.ClassifyCloseTarget(@"C:\Program Files\GooBrowser.exe"), CornerCloseAction.CloseTab, "GooBrowser closes the tab");
+        AssertEqual(WindowCornerActions.ClassifyCloseTarget("QQLive"), CornerCloseAction.SystemClose, "QQLive gets SC_CLOSE");
+        AssertEqual(WindowCornerActions.ClassifyCloseTarget("QyClient.exe"), CornerCloseAction.SystemClose, "QyClient gets SC_CLOSE");
+        AssertEqual(WindowCornerActions.ClassifyCloseTarget("firefox"), CornerCloseAction.CloseWindow, "Other apps close the window");
+        AssertEqual(WindowCornerActions.ClassifyCloseTarget("explorer"), CornerCloseAction.CloseWindow, "Explorer closes the window");
+        AssertEqual(WindowCornerActions.ClassifyCloseTarget(null), CornerCloseAction.CloseWindow, "Unknown name closes the window");
+
+        var plainCtrlW = WindowCornerActions.BuildCtrlWInputs(false, false, false, false);
+        AssertEqual(plainCtrlW.Length, 4, "Plain Ctrl+W sends 4 events");
+        AssertEqual(plainCtrlW[0].Union.Ki.WVk, NativeMethods.VkControl, "Ctrl down first");
+        AssertEqual(plainCtrlW[0].Union.Ki.DwFlags, 0u, "Ctrl pressed");
+        AssertEqual(plainCtrlW[1].Union.Ki.WVk, NativeMethods.VkW, "W down second");
+        AssertEqual(plainCtrlW[2].Union.Ki.DwFlags, NativeMethods.KeyEventFKeyUp, "W released third");
+        AssertEqual(plainCtrlW[3].Union.Ki.DwFlags, NativeMethods.KeyEventFKeyUp, "Ctrl released fourth");
+
+        var modCtrlW = WindowCornerActions.BuildCtrlWInputs(true, false, false, true);
+        AssertEqual(modCtrlW.Length, 6, "Held LShift and RAlt emit 2 leading key-up events");
+        AssertEqual(modCtrlW[0].Union.Ki.WVk, NativeMethods.VkLShift, "LShift released first");
+        AssertEqual(modCtrlW[0].Union.Ki.DwFlags, NativeMethods.KeyEventFKeyUp, "LShift is key-up");
+        AssertEqual(modCtrlW[1].Union.Ki.WVk, NativeMethods.VkRMenu, "RAlt released second");
+        AssertEqual(modCtrlW[1].Union.Ki.DwFlags, NativeMethods.KeyEventFKeyUp, "RAlt is key-up");
+        AssertEqual(modCtrlW[2].Union.Ki.WVk, NativeMethods.VkControl, "Ctrl down follows modifier releases");
+        AssertEqual(modCtrlW[5].Union.Ki.WVk, NativeMethods.VkControl, "No trailing modifier re-press after Ctrl up");
+
+        // Storing a bitmap raises the change event the control panel listens to; a rejected
+        // report must not.
+        var capabilityNotifications = 0;
+        Action capabilityHandler = () => capabilityNotifications++;
+        TouchpadVendorLink.CapabilitiesChanged += capabilityHandler;
+        try
+        {
+            Assert(!TouchpadVendorLink.TryStoreCapabilities([0x0E, 0x0E, 0xFF]), "Non-0xF0 report still rejected");
+            AssertEqual(capabilityNotifications, 0, "Rejected report does not raise CapabilitiesChanged");
+            Assert(TouchpadVendorLink.TryStoreCapabilities(zqcpReport), "0xF0 report stored");
+            AssertEqual(capabilityNotifications, 1, "Stored bitmap raises CapabilitiesChanged");
+        }
+        finally
+        {
+            TouchpadVendorLink.CapabilitiesChanged -= capabilityHandler;
+            TouchpadVendorLink.InvalidateCache();
+        }
     }
 
     private static void VerifyForteMediaMicrophoneBackend()

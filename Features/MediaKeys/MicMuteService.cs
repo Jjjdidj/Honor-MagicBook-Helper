@@ -18,6 +18,10 @@ namespace HonorMagicBookHelper;
 internal sealed class MicMuteService : IDisposable
 {
     private readonly Lock _gate = new();
+    // Serializes BIOS LED writes independently from _gate so a slow ACPI-WMI call (up to 10 s)
+    // never blocks Dispose() or delays F7 mute toggling under _gate.
+    // Lock rule: never acquire _gate while holding _ledLock, or _ledLock while holding _gate.
+    private readonly Lock _ledLock = new();
     private CoreAudio.IMMDeviceEnumerator? _enumerator;
     private CoreAudio.IAudioEndpointVolume? _volume;
     private MuteCallback? _callback;
@@ -25,28 +29,37 @@ internal sealed class MicMuteService : IDisposable
     private IntPtr _notificationPointer;
     private string? _endpointId;
     private bool _failureLogged;
-    private bool _disposed;
+    private volatile bool _disposed;
     // What was last written to the indicator: -1 - unknown, 0 - off, 1 - lit.
     // The audio engine notification arrives on every change of the microphone
     // volume as well, but a BIOS call is needed only when the mute flag itself changes.
     private int _ledState = -1;
+    // Last mute state observed from notifications or Toggle() (-1 unknown, 0 unmuted, 1 muted);
+    // _stateEpoch increments only on real mute transitions so volume sliders never cancel a write.
+    private int _lastNotifiedMute = -1;
+    private long _stateEpoch;
 
     /// <summary>Brings the indicator to the current microphone state.</summary>
     internal void Sync()
     {
+        bool muted;
+        long epoch;
         lock (_gate)
         {
             if (_disposed)
                 return;
 
             var volume = Resolve();
-            if (volume is null || volume.GetMute(out var muted) != 0)
+            if (volume is null || volume.GetMute(out muted) != 0)
                 return;
 
-            // The firmware could have turned the indicator off during sleep, so the write is mandatory.
-            // Sync runs on startup and resume without a key press, so it must not trigger UAC.
-            UpdateLed(muted, force: true, allowElevation: false);
+            Interlocked.CompareExchange(ref _lastNotifiedMute, muted ? 1 : 0, -1);
+            epoch = Volatile.Read(ref _stateEpoch);
         }
+
+        // The firmware could have turned the indicator off during sleep, so the write is mandatory.
+        // Sync runs on startup and resume without a key press, so it must not trigger UAC.
+        UpdateLed(muted, force: true, allowElevation: false, epoch);
     }
 
     /// <summary>
@@ -56,6 +69,8 @@ internal sealed class MicMuteService : IDisposable
     /// </summary>
     internal bool? Toggle()
     {
+        bool target;
+        long epoch;
         lock (_gate)
         {
             if (_disposed)
@@ -73,7 +88,7 @@ internal sealed class MicMuteService : IDisposable
                 return null;
             }
 
-            var target = !muted;
+            target = !muted;
             var setStatus = volume.SetMute(target, IntPtr.Zero);
             if (setStatus != 0)
             {
@@ -84,10 +99,13 @@ internal sealed class MicMuteService : IDisposable
                 return null;
             }
 
-            UpdateLed(target, force: false, allowElevation: true);
-            AppLog.Info($"Microphone {(target ? "muted" : "unmuted")} by Fn key");
-            return target;
+            Interlocked.Exchange(ref _lastNotifiedMute, target ? 1 : 0);
+            epoch = Interlocked.Increment(ref _stateEpoch);
         }
+
+        UpdateLed(target, force: false, allowElevation: true, epoch);
+        AppLog.Info($"Microphone {(target ? "muted" : "unmuted")} by Fn key");
+        return target;
     }
 
     public void Dispose()
@@ -242,18 +260,70 @@ internal sealed class MicMuteService : IDisposable
     }
 
     /// <summary>
-    /// Brings the indicator to the microphone state. Without force the write is skipped
-    /// if the indicator is already in the right position: a mute change via the key also
-    /// produces an audio engine notification, and the LED would be written twice.
+    /// Decides whether a captured LED update should still be written once _ledLock is acquired.
+    /// A newer mute transition (epoch mismatch) supersedes this update immediately.
     /// </summary>
-    private void UpdateLed(bool muted, bool force, bool allowElevation)
+    internal static bool ShouldApplyLedUpdate(
+        long capturedEpoch, long currentEpoch, int currentLedState, bool targetMuted, bool force)
     {
-        var state = muted ? 1 : 0;
-        if (Interlocked.Exchange(ref _ledState, state) == state && !force)
-            return;
+        if (capturedEpoch != currentEpoch)
+            return false;
 
-        if (!MicMuteLedController.TrySet(muted, allowElevation))
-            Interlocked.CompareExchange(ref _ledState, -1, state);
+        var targetState = targetMuted ? 1 : 0;
+        return force || currentLedState != targetState;
+    }
+
+    /// <summary>
+    /// Brings the indicator to the microphone state. Serialized under _ledLock (never _gate)
+    /// so ACPI-WMI latency cannot block Dispose() or F7 SetMute(). The epoch check drops any
+    /// queued update superseded by a newer mute transition while waiting for _ledLock.
+    /// </summary>
+    private void UpdateLed(bool muted, bool force, bool allowElevation, long capturedEpoch)
+    {
+        lock (_ledLock)
+        {
+            if (_disposed)
+                return;
+
+            var state = muted ? 1 : 0;
+            if (!ShouldApplyLedUpdate(
+                    capturedEpoch,
+                    Volatile.Read(ref _stateEpoch),
+                    Volatile.Read(ref _ledState),
+                    muted,
+                    force))
+                return;
+
+            Interlocked.Exchange(ref _ledState, state);
+            if (!MicMuteLedController.TrySet(muted, allowElevation))
+                Interlocked.CompareExchange(ref _ledState, -1, state);
+        }
+    }
+
+    /// <summary>
+    /// Applies the current microphone state to the indicator from the audio-engine callback.
+    /// The state and epoch are read under _gate and the LED write runs under _ledLock so a
+    /// slow BIOS call never stalls Dispose() or F7 SetMute(), while a newer mute transition
+    /// cancels any stale pending write.
+    /// </summary>
+    private void RefreshLedFromEndpoint()
+    {
+        bool muted;
+        long epoch;
+        lock (_gate)
+        {
+            if (_disposed)
+                return;
+
+            var volume = Resolve();
+            if (volume is null || volume.GetMute(out muted) != 0)
+                return;
+
+            Interlocked.CompareExchange(ref _lastNotifiedMute, muted ? 1 : 0, -1);
+            epoch = Volatile.Read(ref _stateEpoch);
+        }
+
+        UpdateLed(muted, force: false, allowElevation: false, epoch);
     }
 
     private void LogFailureOnce(string message)
@@ -306,8 +376,9 @@ internal sealed class MicMuteService : IDisposable
     }
 
     /// <summary>
-    /// The notification comes from the audio engine and must not be delayed,
-    /// so the BIOS access goes to the thread pool.
+    /// The notification comes from the audio engine and must not be delayed, so the state is
+    /// re-read and the BIOS access runs on the thread pool. The muted value read here is only
+    /// the cheap pre-check that decides whether a task is worth scheduling.
     /// </summary>
     private sealed class MuteCallback(MicMuteService owner) : CoreAudio.IAudioEndpointVolumeCallback
     {
@@ -317,8 +388,13 @@ internal sealed class MicMuteService : IDisposable
                 return 0;
 
             var muted = Marshal.ReadInt32(notificationData, CoreAudio.MutedOffset) != 0;
-            if (Volatile.Read(ref owner._ledState) != (muted ? 1 : 0))
-                _ = Task.Run(() => owner.UpdateLed(muted, force: false, allowElevation: false));
+            var mutedInt = muted ? 1 : 0;
+            // Advance the epoch only when the mute flag actually flips so volume-slider
+            // notifications never supersede an in-flight LED update.
+            if (Interlocked.Exchange(ref owner._lastNotifiedMute, mutedInt) != mutedInt)
+                Interlocked.Increment(ref owner._stateEpoch);
+            if (Volatile.Read(ref owner._ledState) != mutedInt)
+                _ = Task.Run(owner.RefreshLedFromEndpoint);
             return 0;
         }
     }

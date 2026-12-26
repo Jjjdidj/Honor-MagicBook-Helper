@@ -38,9 +38,13 @@ internal readonly record struct DeviceState(
         var fresh = HardwareSensorSnapshot.TryParse(settings.SensorSnapshot, out var hardware)
             && hardware.IsFresh;
 
+        // (0,0) is the transient pair written while turning the limit off, not a reading:
+        // neither the mode nor the thresholds are reported for it, so the overview meter and
+        // the tray tooltip fall back the same way the battery page does.
+        var transitional = BatteryProtectionController.IsTransitional(hardware.ChargeStart, hardware.ChargeEnd);
         var mode = fresh && hardware.ChargeStart.HasValue && hardware.ChargeEnd.HasValue
             ? BatteryProtectionController.FromThresholds(hardware.ChargeStart, hardware.ChargeEnd)
-                ?? settings.BatteryProtection
+                ?? (transitional ? null : settings.BatteryProtection)
             : settings.BatteryProtection;
 
         var backlight = fresh
@@ -71,8 +75,8 @@ internal readonly record struct DeviceState(
             fresh ? hardware.SampledAt : null,
             backlight,
             mode,
-            fresh ? hardware.ChargeStart : null,
-            fresh ? hardware.ChargeEnd : null,
+            fresh && !transitional ? hardware.ChargeStart : null,
+            fresh && !transitional ? hardware.ChargeEnd : null,
             settings.PerformanceModeActive,
             settings.HunterModeActive,
             fresh ? hardware.CpuTemperature : null,

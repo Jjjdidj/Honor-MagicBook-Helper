@@ -238,15 +238,24 @@ internal static class HardwareSensorController
     internal static int? NormalizeFanRpm(int? rpm)
         => rpm is >= 0 and <= FanPlausibleMaxRpm ? rpm : null;
 
-    // Response 02 08: bytes 1-2 are the actual speed, 3-4 the target the firmware is driving toward.
+    /// <summary>
+    /// Parses a <c>02 08</c> response: bytes 1-2 are the actual speed, 3-4 the target the
+    /// firmware is driving toward. The target comes from the same torn EC update as the
+    /// actual reading and takes the same plausibility filter.
+    /// </summary>
+    internal static (int? Actual, int? Target) ParseFanResponse(ReadOnlySpan<byte> output)
+    {
+        int? actual = output.Length >= 3 ? output[1] | (output[2] << 8) : null;
+        int? target = output.Length >= 5 ? output[3] | (output[4] << 8) : null;
+        return (NormalizeFanRpm(actual), NormalizeFanRpm(target));
+    }
+
     private static (int? Actual, int? Target) ReadFan(HonorWmiSession session, byte index)
     {
         try
         {
             var output = session.Call(FanSpeedGetCommand | ((ulong)index << 16), logFailure: false);
-            int? actual = output.Length >= 3 ? output[1] | (output[2] << 8) : null;
-            return (NormalizeFanRpm(actual),
-                output.Length >= 5 ? output[3] | (output[4] << 8) : null);
+            return ParseFanResponse(output);
         }
         catch (HonorWmiCommandException)
         {
@@ -377,7 +386,8 @@ internal static class HardwareSensorController
                 if (millivolts == 0 && port == 0x01)
                     millivolts = TryReadWord(session, ChargerContractPort1VoltageAltCommand);
                 var milliamps = TryReadWord(session, ChargerContractGetCommand | ((ulong)(port | 0x10) << 16));
-                best = Math.Max(best, (long)millivolts * milliamps);
+                if (millivolts > 0 && milliamps > 0)
+                    best = Math.Max(best, (long)millivolts * milliamps);
             }
             catch (Exception exception)
             {
@@ -388,11 +398,19 @@ internal static class HardwareSensorController
         return ComputeChargerWatts(best);
     }
 
-    private static int ReadWord(HonorWmiSession session, ulong command)
+    // Matches HardwareSdk.dll!HotInterface::GetVoltageUSB*/GetCurrentUSB*: bytes 2-3 hold
+    // the uint16 magnitude and byte 1 == 1 marks a negative reading.
+    internal static int ParseSignedWord(ReadOnlySpan<byte> output)
     {
-        var output = session.Call(command, logFailure: false);
-        return output.Length >= 4 ? output[2] | (output[3] << 8) : 0;
+        if (output.Length < 4 || output[0] != 0x00)
+            return 0;
+
+        var magnitude = output[2] | (output[3] << 8);
+        return output[1] == 1 ? -magnitude : magnitude;
     }
+
+    private static int ReadWord(HonorWmiSession session, ulong command)
+        => ParseSignedWord(session.Call(command, logFailure: false));
 
     private static int TryReadWord(HonorWmiSession session, ulong command)
     {

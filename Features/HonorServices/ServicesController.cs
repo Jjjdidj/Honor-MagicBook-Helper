@@ -37,7 +37,9 @@ internal static partial class HonorServicesController
         int Services,
         int ProcessesStopped,
         int ProcessesRemaining,
-        string? Error)
+        string? Error,
+        int Kept = 0,
+        int External = 0)
     {
         internal string Serialize() => string.Join('|',
             Timestamp.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
@@ -46,7 +48,9 @@ internal static partial class HonorServicesController
             Services,
             ProcessesStopped,
             ProcessesRemaining,
-            Sanitize(Error));
+            Sanitize(Error),
+            Kept,
+            External);
 
         /// <summary>
         /// Older records may lack some fields (for example, the process
@@ -67,7 +71,9 @@ internal static partial class HonorServicesController
                 timestamp, parts[1], parts[2] == "1", services,
                 processesStopped,
                 parts.Length > 5 && int.TryParse(parts[5], out var remaining) ? remaining : -1,
-                parts.Length > 6 && parts[6].Length > 0 ? parts[6] : null);
+                parts.Length > 6 && parts[6].Length > 0 ? parts[6] : null,
+                parts.Length > 7 && int.TryParse(parts[7], out var kept) ? kept : 0,
+                parts.Length > 8 && int.TryParse(parts[8], out var external) ? external : 0);
             return true;
         }
 
@@ -78,7 +84,7 @@ internal static partial class HonorServicesController
     /// <summary>Summary of a single service for verifying the result without administrator rights.</summary>
     internal readonly record struct HonorServiceState(string Name, bool Installed, bool Running, bool AutostartDisabled);
 
-    private readonly record struct ActionOutcome(bool Ok, int Services, int ProcessesStopped, int ProcessesRemaining);
+    private readonly record struct ActionOutcome(bool Ok, int Services, int ProcessesStopped, int ProcessesRemaining, int Kept = 0, int External = 0);
 
     // Order matters when disabling: MBAMainService owns the child
     // MBAProcessWatcher, which restarts killed child processes
@@ -356,7 +362,7 @@ internal static partial class HonorServicesController
         try
         {
             var outcome = enabled
-                ? EnableAll(EnableOrder(SecurityServiceNames).ToArray(), observeComponents: false)
+                ? EnableAll(EnableOrder(SecurityServiceNames).ToArray(), observeComponents: false, isSecurity: true)
                 : DisableSecuritySdk();
             Record("security", enabled, outcome, outcome.Ok ? null : enabled
                 ? L.T("Не удалось включить защиту QiAnXin. Подробности в журнале.",
@@ -441,7 +447,7 @@ internal static partial class HonorServicesController
     private static void Record(string target, bool enabled, ActionOutcome outcome, string? error = null)
         => HardwareSettings.HonorServiceActionResult = new HonorServiceActionResult(
             DateTime.Now, target, enabled, outcome.Services,
-            outcome.ProcessesStopped, outcome.ProcessesRemaining, error).Serialize();
+            outcome.ProcessesStopped, outcome.ProcessesRemaining, error, outcome.Kept, outcome.External).Serialize();
 
     private const uint ServiceStateStartPending = 2;
     private const uint ServiceStateRunning = 4;
@@ -468,7 +474,7 @@ internal static partial class HonorServicesController
         // and immediately blocks SCM failure-recovery restarts or watchdogs from calling StartService.
         var disabledByName = new Dictionary<string, bool>(names.Length, StringComparer.OrdinalIgnoreCase);
         foreach (var name in names)
-            disabledByName[name] = TryDisableAutostart(name);
+            disabledByName[name] = TryDisableAutostart(name, isSecurity: false);
 
         var protectedIds = CollectProtectedProcessIds();
         var killedDuringStop = 0;
@@ -525,7 +531,7 @@ internal static partial class HonorServicesController
         var targetPids = new HashSet<int>();
         foreach (var name in SecurityServiceNames)
         {
-            disabledByName[name] = TryDisableAutostart(name);
+            disabledByName[name] = TryDisableAutostart(name, isSecurity: true);
             var (running, acceptsStop, pid) = QueryServiceRuntime(name);
             if (pid > 0)
                 targetPids.Add(pid);
@@ -900,7 +906,7 @@ internal static partial class HonorServicesController
         }
     }
 
-    private static ActionOutcome EnableAll(string[] names, bool observeComponents = true)
+    private static ActionOutcome EnableAll(string[] names, bool observeComponents = true, bool isSecurity = false)
     {
         var installedCount = 0;
         foreach (var name in names)
@@ -913,6 +919,9 @@ internal static partial class HonorServicesController
 
         var ok = true;
         var handled = 0;
+        var kept = 0;
+        var external = 0;
+        var helperDisabledBefore = IsDisabledByHelper(isSecurity);
         // GuardService starts and immediately exits; waiting for it must not
         // hold back OSD and updates, which are the services the person
         // actually notices. Start it last.
@@ -931,7 +940,25 @@ internal static partial class HonorServicesController
                 continue;
             }
 
-            var restored = TryRestoreAutostart(name, out var restoredStartType);
+            var restore = TryRestoreAutostart(name, helperDisabledBefore, out var restoredStartType);
+            if (restore == RestoreOutcome.LeftDisabled)
+            {
+                // Left disabled because it was already disabled before the helper changed this
+                // group. Counted apart so the page does not call it "not installed".
+                kept++;
+                AppLog.Info($"HONOR service {name} stays disabled: it was disabled before the helper changed it");
+                continue;
+            }
+
+            if (restore == RestoreOutcome.LeftExternal)
+            {
+                // Left untouched because the service is no longer disabled outside the helper.
+                external++;
+                AppLog.Info($"HONOR service {name} is left as set outside the helper (Start={restoredStartType})");
+                continue;
+            }
+
+            var restored = restore == RestoreOutcome.Restored;
             var started = restoredStartType == ServiceAutoStart
                 ? TryStartService(name)
                 : restored;
@@ -947,7 +974,7 @@ internal static partial class HonorServicesController
         if (ok && observeComponents)
             WaitForComponentProcesses();
 
-        return new ActionOutcome(ok, handled, 0, 0);
+        return new ActionOutcome(ok, handled, 0, 0, kept, external);
     }
 
     private static List<string> EnableOrder(string[] names)
@@ -1123,7 +1150,20 @@ internal static partial class HonorServicesController
 
     private readonly record struct StartStateReadResult(StartStateReadStatus Status, ServiceStartState? State);
 
-    private static bool TryDisableAutostart(string name)
+    private static bool IsDisabledByHelper(bool isSecurity)
+        => isSecurity
+            ? HardwareSettings.HonorSecurityServicesDisabledByHelper
+            : HardwareSettings.HonorCoreServicesDisabledByHelper;
+
+    private static void SetDisabledByHelper(bool isSecurity, bool value)
+    {
+        if (isSecurity)
+            HardwareSettings.HonorSecurityServicesDisabledByHelper = value;
+        else
+            HardwareSettings.HonorCoreServicesDisabledByHelper = value;
+    }
+
+    private static bool TryDisableAutostart(string name, bool isSecurity)
     {
         var read = CaptureStartState(name);
         if (read.Status == StartStateReadStatus.Missing)
@@ -1136,37 +1176,81 @@ internal static partial class HonorServicesController
         if (read.Status == StartStateReadStatus.ReadError || read.State is not { } state)
             return false;
 
-        // Save before the change: if the service was already disabled by an
-        // older build and no record exists yet, CaptureStartState supplies the
-        // automatic default so a later enable still has something to restore.
+        // Save before the change: a service that was already disabled with no record
+        // is captured as disabled, so a later re-enable leaves the person's own choice.
         SaveStartState(name, state);
-        return TrySetServiceStartType(name, ServiceDisabled, false);
+        var disabled = TrySetServiceStartType(name, ServiceDisabled, false);
+        // Set the per-group marker only after the SCM write succeeds so a failed disable
+        // cannot later be mistaken for a helper-disabled group whose record was lost.
+        if (disabled)
+            SetDisabledByHelper(isSecurity, true);
+        return disabled;
     }
 
-    private static bool TryRestoreAutostart(string name, out uint restoredStartType)
+    /// <summary>
+    /// Start type a disable records for a service that is already disabled: a previous
+    /// capture wins (it holds the installation's original value), and without one the
+    /// disabled state itself is recorded.
+    /// </summary>
+    internal static uint CapturedStartType(bool hasSavedState, uint savedStartType)
+        => hasSavedState ? savedStartType : ServiceDisabled;
+
+    /// <summary>
+    /// Start type to restore on re-enable. Null means the service is left alone: it was
+    /// already disabled before the helper touched it, or (without a saved record and with
+    /// the helper never having disabled this group) it is the person's own choice. Without a
+    /// capture the current non-disabled value is preserved; a currently disabled service
+    /// goes back to Automatic only when the helper had disabled this group before and the
+    /// saved record is gone; an unreadable current value falls back to Automatic.
+    /// </summary>
+    internal static uint? RestoredStartType(
+        bool hasSavedState, uint savedStartType, uint? currentStartType, bool helperDisabledBefore)
+    {
+        if (hasSavedState)
+            return savedStartType == ServiceDisabled ? null : savedStartType;
+        if (currentStartType is { } current)
+            return current != ServiceDisabled ? current : helperDisabledBefore ? ServiceAutoStart : null;
+        return ServiceAutoStart;
+    }
+
+    internal enum RestoreOutcome
+    {
+        Restored,
+        Failed,
+        LeftDisabled,
+        LeftExternal
+    }
+
+    /// <summary>
+    /// Classifies a skipped restore: still disabled (or unreadable) counts as kept disabled,
+    /// while any non-disabled Start value indicates the service was changed outside the helper.
+    /// </summary>
+    internal static RestoreOutcome ClassifySkippedRestore(uint? currentStartType)
+        => currentStartType is { } actual && actual != ServiceDisabled
+            ? RestoreOutcome.LeftExternal
+            : RestoreOutcome.LeftDisabled;
+
+    private static RestoreOutcome TryRestoreAutostart(string name, bool helperDisabledBefore, out uint restoredStartType)
     {
         var states = ReadSavedStartStates();
-        if (states.TryGetValue(name, out var saved))
+        var hasSaved = states.TryGetValue(name, out var saved);
+        var current = ReadRegistryStartState(name)?.StartType;
+        var target = RestoredStartType(
+            hasSaved, hasSaved ? saved.StartType : ServiceDisabled, current,
+            helperDisabledBefore);
+        if (target is null)
         {
-            // Never restore a service into the Disabled state: a malformed record falls back to Automatic.
-            var state = saved.StartType == ServiceDisabled
-                ? new ServiceStartState(ServiceAutoStart, false)
-                : saved;
-            restoredStartType = state.StartType;
-            return TrySetServiceStartType(name, state.StartType, state.DelayedAutostart);
+            restoredStartType = current ?? ServiceDisabled;
+            return ClassifySkippedRestore(current);
         }
 
-        // Without a saved capture, preserve an existing non-disabled start type (e.g. Manual)
-        // instead of overwriting it with Automatic.
-        var current = ReadRegistryStartState(name);
-        if (current is { } existing && existing.StartType != ServiceDisabled)
-        {
-            restoredStartType = existing.StartType;
-            return true;
-        }
-
-        restoredStartType = ServiceAutoStart;
-        return TrySetServiceStartType(name, ServiceAutoStart, false);
+        restoredStartType = target.Value;
+        var ok = hasSaved
+            ? TrySetServiceStartType(name, target.Value, saved.DelayedAutostart)
+            // The current non-disabled value is already the target: leaving it untouched is
+            // the whole restore.
+            : current == target.Value || TrySetServiceStartType(name, target.Value, false);
+        return ok ? RestoreOutcome.Restored : RestoreOutcome.Failed;
     }
 
     private static ServiceStartState? ReadRegistryStartState(string name)
@@ -1256,7 +1340,8 @@ internal static partial class HonorServicesController
     /// Start state before disabling. Distinguishes a missing service key from a
     /// malformed Start value or read failure so errors are never reported as disabled.
     /// If the service is already Disabled and a previous capture exists, that
-    /// capture wins: it holds the installation's original value, not 4.
+    /// capture wins: it holds the installation's original value, not 4. Without a
+    /// previous capture the disabled state itself is recorded.
     /// </summary>
     private static StartStateReadResult CaptureStartState(string name)
     {
@@ -1280,11 +1365,14 @@ internal static partial class HonorServicesController
             if (start == (int)ServiceDisabled)
             {
                 var saved = ReadSavedStartStates();
+                if (saved.TryGetValue(name, out var state))
+                    return new StartStateReadResult(StartStateReadStatus.Captured, state);
+
+                // Already disabled with no earlier capture: record that state so a later
+                // re-enable keeps the person's own choice instead of turning it on.
                 return new StartStateReadResult(
                     StartStateReadStatus.Captured,
-                    saved.TryGetValue(name, out var state)
-                        ? state
-                        : new ServiceStartState(ServiceAutoStart, false));
+                    new ServiceStartState(CapturedStartType(false, ServiceDisabled), false));
             }
 
             if (start is < 0 or > 4)
