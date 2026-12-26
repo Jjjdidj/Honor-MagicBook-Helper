@@ -203,10 +203,10 @@ Windows 电池报告依赖**诊断策略服务**（Diagnostic Policy Service）�
 - **已测试机型有限**：目前仅在荣耀 MagicBook Pro 14 2026（`ZQC-P`，BIOS 1.12）上完整验证，其他机型的支持度取决于 BIOS。
 - **HUNTER 模式**：MagicBook Pro 16 HUNTER 的 HUNTER 性能模式只能在荣耀电脑管家里切换；HUNTER 开启期间本程序的高性能模式开关不可用。
 - **TurboX 软件侧调度**：停用或卸载电脑管家后，底层 BIOS/EC 与 Intel IPF/DTT 仍正常运行，但上层软件级场景省电策略会停止，详见[常见问题](#常见问题)。
-- **护眼与 HDR**：开启 HDR 或 Windows 自动色彩管理时护眼模式不生效，页面会提示当前实际状态。
+- **护眼与 HDR**：开启 HDR 或 Windows 自动色彩管理时护眼模式不生效，页面会提示当前实际状态。AMD 显卡下护眼模式会优先尝试驱动白点调节（待 AMD 锐龙真机验证），不支持时回退常规色温曲线。
 - **电子书、舒视显示与色彩模式**：需要 Intel 显卡；电子书与舒视显示互斥。色彩模式优先读取荣耀出厂校准文件，缺失时按屏幕 ICC 配置文件近似计算，两者皆无则隐藏（支持在「屏幕与护眼」页尝试从 BIOS 恢复出厂校色文件）；在 Windows 设置里切色彩配置不会改变画面，请在「显示与色彩」页操作。
 - **不包含「好屏养护」与「AI 离焦护眼」**：前者在测试机型上电脑管家本身亦未提供，后者需常驻全屏进程，不符合本程序无常驻后台的定位。
-- **音频限制**：扬声器音效支持 Nahimic、HONOR Histen（联动 Awinic）与独立 Awinic（Histen / Awinic 机型下「动态」显示为「标准」），对部分正在播放的音频需重新开始播放才生效；麦克风拾音支持 Realtek、Senary（Elevoc 本地 RPC / 原生 `IPropertyStore`）与 ForteMedia（`FMAPOService` 本地 RPC），不支持的机型自动隐藏。
+- **音频限制**：扬声器音效支持 Nahimic、HONOR Histen（联动 Awinic）、独立 Awinic 与 DTS:X Ultra（`DtsApo4Service` 本地 RPC，待真机验证；Histen / Awinic 下「动态」显示为「标准」，DTS 下显示为「自动」），对部分正在播放的音频需重新开始播放才生效；麦克风拾音支持 Realtek、Senary（Elevoc 本地 RPC / 原生 `IPropertyStore`）与 ForteMedia（`FMAPOService` 本地 RPC），不支持的机型自动隐藏。
 - **Windows 键禁用边界**：低级键盘钩子运行在普通权限托盘进程中（无内核驱动、无常驻提权服务），因此前台为任务管理器等管理员窗口时不拦截；另外固件层面 `Fn + Win` 不发独立事件，故内置切换键采用 `Ctrl + Win`。
 
 ## 进阶

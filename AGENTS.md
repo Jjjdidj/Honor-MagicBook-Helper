@@ -37,7 +37,7 @@
 
 整个程序靠这几条成立。改动要违反其中任何一条，先停下来问。
 
-1. **需要提权的硬件写入只走 `HardwareCommand.ApplyAsync`**：先交给已注册的特权计划任务（不弹 UAC），失败才回退到 UAC 提权。自己另起一次提权，这个设置以后每次都会弹 UAC。（已知用户态直写例外：一次性授权后的 `HonorAcpiDirect` 亮度/麦克风灯与 `CameraMuteService`、触控板 HID `0E` 报告 `TouchpadVendorLink`，以及显示器 DDC/CI、IGCL LUT 与 Gamma 用户态 API。）
+1. **需要提权的硬件写入只走 `HardwareCommand.ApplyAsync`**：先交给已注册的特权计划任务（不弹 UAC），失败才回退到 UAC 提权。自己另起一次提权，这个设置以后每次都会弹 UAC。（已知用户态直写例外：一次性授权后的 `HonorAcpiDirect` 亮度/麦克风灯与 `CameraMuteService`、触控板 HID `0E` 报告 `TouchpadVendorLink`、`DTS:X Ultra` 本地 RPC `DtsAudioRpc`（仅拒绝访问时提权），以及显示器 DDC/CI、IGCL LUT、AMD ADL 白点 `AmdAdlWhitePoint` 与 Gamma 用户态 API。）
 2. **只有一个命令槽位** `PendingHardwareCommand`：命令带 requestId 和时间戳，托盘启动时清理过期占用。没有时间戳的占用在崩溃后永远清不掉，之后每条命令都报「另一项设置正在应用」。
 3. **exe 的完整路径就是特权任务的身份**：`PrivilegedHardware.AreTasksAvailable()` 比对完整路径，换目录或改名后下一次写入会重新弹 UAC。
 4. **硬件状态只有一个来源** `State/DeviceStateReader.cs`：托盘 tooltip 和面板都读它，新增状态加在这里，不在 Menu/Page 里各自解析。
