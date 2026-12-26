@@ -22,3 +22,6 @@ media_work/
 
 # Local cross-model hardware compatibility RE plan; kept inside the repo folder on request, never committed.
 compatibility-plan.md
+
+# Local third-party installer workspace for clean-room reverse engineering; never committed.
+reverse_work/
