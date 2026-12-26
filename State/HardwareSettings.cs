@@ -63,6 +63,8 @@ internal static class HardwareSettings
     private const string HonorServiceStartStateValue = "HonorServiceStartState";
     private const string HonorCoreServicesDisabledValue = "HonorCoreServicesDisabled";
     private const string HonorSecurityServicesDisabledValue = "HonorSecurityServicesDisabled";
+    private const string HonorCoreServicesChangedValue = "HonorCoreServicesChanged";
+    private const string HonorSecurityServicesChangedValue = "HonorSecurityServicesChanged";
     private const string SensorSnapshotValue = "SensorSnapshot";
     private const string ControlPanelBoundsValue = "ControlPanelBounds";
     private const string ControlPanelTopMostValue = "ControlPanelTopMost";
@@ -438,6 +440,27 @@ internal static class HardwareSettings
     {
         get => ReadInt(HonorSecurityServicesDisabledValue) is { } value && value != 0;
         set => WriteInt(HonorSecurityServicesDisabledValue, value ? 1 : 0);
+    }
+
+    /// <summary>
+    /// Semicolon-separated core service names whose start type the helper actually changed.
+    /// A pre-existing manual disable is not recorded here, so losing the saved start state
+    /// for one service still leaves another manually disabled service alone.
+    /// </summary>
+    internal static string? HonorCoreServicesChangedByHelper
+    {
+        get => ReadString(HonorCoreServicesChangedValue);
+        set => WriteString(HonorCoreServicesChangedValue, value);
+    }
+
+    /// <summary>
+    /// Per-service changed names for QiAnXin protection; see
+    /// <see cref="HonorCoreServicesChangedByHelper"/>.
+    /// </summary>
+    internal static string? HonorSecurityServicesChangedByHelper
+    {
+        get => ReadString(HonorSecurityServicesChangedValue);
+        set => WriteString(HonorSecurityServicesChangedValue, value);
     }
 
     internal static bool BacklightScheduleEnabled

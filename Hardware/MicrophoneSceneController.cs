@@ -25,6 +25,10 @@ internal enum MicrophoneBackendKind
     ForteMediaRpc
 }
 
+internal readonly record struct MicrophoneSelfTestProbe(
+    MicrophoneBackendKind Backend,
+    string Detail);
+
 /// <summary>
 /// Switches microphone pickup zones through whichever backend matches the machine's audio
 /// driver, strictly in this priority order:
@@ -186,13 +190,52 @@ internal static class MicrophoneSceneController
     }
 
     /// <summary>Returns a read-only summary of all four backend probes for the self-test report.</summary>
-    internal static string ProbeDiagnosticsSummary()
+    internal static string ProbeDiagnosticsSummary() => ProbeForSelfTest().Detail;
+
+    /// <summary>
+    /// Fresh synchronous probe for the self-test: ignores the failure cooldown, probes each
+    /// backend once, and returns the classification and detail from that same observation.
+    /// </summary>
+    internal static MicrophoneSelfTestProbe ProbeForSelfTest()
     {
         var realtek = ProbeRealtekSupport();
-        var (_, elevocSummary) = SenaryElevocRpc.ProbeDiagnostics();
-        var (_, propSummary) = SenaryPropertyStore.ProbeDiagnostics();
-        var (_, forteSummary) = ForteMediaRpc.ProbeDiagnostics();
-        return $"realtek={(realtek ? "ok" : "no")}; elevoc=({elevocSummary}); senaryProps=({propSummary}); fortemedia=({forteSummary})";
+        var (elevocSupported, elevocSummary) = SenaryElevocRpc.ProbeDiagnostics();
+        var (propSupported, propSummary) = SenaryPropertyStore.ProbeDiagnostics();
+        var (forteSupported, forteSummary) = ForteMediaRpc.ProbeDiagnostics();
+        var backend = realtek
+            ? MicrophoneBackendKind.RealtekCom
+            : elevocSupported
+                ? MicrophoneBackendKind.SenaryElevocRpc
+                : propSupported
+                    ? MicrophoneBackendKind.SenaryPropertyStore
+                    : forteSupported
+                        ? MicrophoneBackendKind.ForteMediaRpc
+                        : MicrophoneBackendKind.None;
+        var detail = $"realtek={(realtek ? "ok" : "no")}; elevoc=({elevocSummary}); senaryProps=({propSummary}); fortemedia=({forteSummary})";
+
+        if (backend != MicrophoneBackendKind.None)
+        {
+            var newlyResolved = false;
+            lock (Gate)
+            {
+                if (Volatile.Read(ref _cachedBackendRaw) == (int)MicrophoneBackendKind.None)
+                {
+                    Volatile.Write(ref _cachedBackendRaw, (int)backend);
+                    Interlocked.Exchange(ref _lastFalseProbeTick, 0);
+                    AppLog.Info($"Microphone pickup backend selected: {BackendDisplayName(backend)}");
+                    newlyResolved = true;
+                }
+            }
+
+            if (newlyResolved)
+                NotifyBackendResolved();
+        }
+        else
+        {
+            Interlocked.Exchange(ref _lastFalseProbeTick, Environment.TickCount64);
+        }
+
+        return new MicrophoneSelfTestProbe(backend, detail);
     }
 
     /// <summary>The mode reported by the active microphone backend.</summary>
@@ -282,9 +325,27 @@ internal static class MicrophoneSceneController
         }
 
         if (newlyResolved)
-            BackendResolved?.Invoke();
+            NotifyBackendResolved();
 
         return result;
+    }
+
+    private static void NotifyBackendResolved()
+    {
+        if (BackendResolved is not { } handlers)
+            return;
+
+        foreach (var handler in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action)handler)();
+            }
+            catch (Exception exception)
+            {
+                AppLog.Error("Microphone backend availability handler failed", exception);
+            }
+        }
     }
 
     private static MicrophoneBackendKind ProbeBackends()

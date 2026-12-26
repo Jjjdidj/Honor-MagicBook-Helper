@@ -78,8 +78,17 @@ internal static class WindowCornerActions
             case CornerCloseAction.CloseTab:
                 // Synthesised input goes to the focused window, which is the browser the
                 // person is looking at; the tab closes without touching the other tabs.
-                if (!SendCtrlW())
-                    AppLog.Error("Touchpad corner press: could not send Ctrl+W to the foreground browser");
+                switch (SendCtrlW())
+                {
+                    case CtrlWSendResult.SkippedWindowsKeyHeld:
+                        // The injected Ctrl+W would become Win+Ctrl+W, and releasing Win
+                        // would open Start; skipping the close is safer than closing all tabs.
+                        AppLog.Info("Touchpad corner press: skipped Ctrl+W because the Windows key is held");
+                        break;
+                    case CtrlWSendResult.Failed:
+                        AppLog.Error("Touchpad corner press: could not send Ctrl+W to the foreground browser");
+                        break;
+                }
                 return;
             case CornerCloseAction.SystemClose:
                 if (!NativeMethods.PostMessage(window, NativeMethods.WmSysCommand, new IntPtr(NativeMethods.ScClose), IntPtr.Zero))
@@ -90,6 +99,13 @@ internal static class WindowCornerActions
                     AppLog.Error($"Touchpad corner press: could not post message 0x{NativeMethods.WmClose:X} to the foreground window");
                 return;
         }
+    }
+
+    private enum CtrlWSendResult
+    {
+        Sent,
+        SkippedWindowsKeyHeld,
+        Failed
     }
 
     /// <summary>
@@ -141,15 +157,24 @@ internal static class WindowCornerActions
         }
     }
 
-    private static bool SendCtrlW()
+    private static CtrlWSendResult SendCtrlW()
     {
         var inputs = BuildCtrlWInputs(
             lShiftDown: NativeMethods.GetAsyncKeyState(NativeMethods.VkLShift) < 0,
             rShiftDown: NativeMethods.GetAsyncKeyState(NativeMethods.VkRShift) < 0,
             lAltDown: NativeMethods.GetAsyncKeyState(NativeMethods.VkLMenu) < 0,
-            rAltDown: NativeMethods.GetAsyncKeyState(NativeMethods.VkRMenu) < 0);
+            rAltDown: NativeMethods.GetAsyncKeyState(NativeMethods.VkRMenu) < 0,
+            lControlDown: NativeMethods.GetAsyncKeyState(NativeMethods.VkLControl) < 0,
+            rControlDown: NativeMethods.GetAsyncKeyState(NativeMethods.VkRControl) < 0,
+            lWinDown: NativeMethods.GetAsyncKeyState(NativeMethods.VkLWin) < 0,
+            rWinDown: NativeMethods.GetAsyncKeyState(NativeMethods.VkRWin) < 0);
 
-        return NativeMethods.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<NativeMethods.Input>()) == inputs.Length;
+        if (inputs.Length == 0)
+            return CtrlWSendResult.SkippedWindowsKeyHeld;
+
+        return NativeMethods.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<NativeMethods.Input>()) == inputs.Length
+            ? CtrlWSendResult.Sent
+            : CtrlWSendResult.Failed;
     }
 
     /// <summary>
@@ -157,13 +182,25 @@ internal static class WindowCornerActions
     /// released first so a corner press never turns into Ctrl+Shift+W (which closes the
     /// whole browser window) or Ctrl+Alt+W. They are intentionally not pressed back down
     /// afterward to avoid leaving a stuck modifier if focus changes when the tab closes.
+    /// A physically held Windows key skips Ctrl+W entirely (empty sequence): injecting
+    /// Ctrl+W would deliver Win+Ctrl+W, and releasing Win would open Start. A physically
+    /// held Ctrl key keeps its logical state by injecting only W down/up, because an
+    /// injected Ctrl-up would clear the state of the Ctrl key the person still holds.
     /// </summary>
     internal static NativeMethods.Input[] BuildCtrlWInputs(
         bool lShiftDown,
         bool rShiftDown,
         bool lAltDown,
-        bool rAltDown)
+        bool rAltDown,
+        bool lControlDown,
+        bool rControlDown,
+        bool lWinDown,
+        bool rWinDown)
     {
+        if (lWinDown || rWinDown)
+            return [];
+
+        var controlHeld = lControlDown || rControlDown;
         var inputs = new List<NativeMethods.Input>((int)CtrlWInputCount + 4);
         if (lShiftDown)
             inputs.Add(KeyInput(NativeMethods.VkLShift, NativeMethods.KeyEventFKeyUp));
@@ -174,10 +211,12 @@ internal static class WindowCornerActions
         if (rAltDown)
             inputs.Add(KeyInput(NativeMethods.VkRMenu, NativeMethods.KeyEventFKeyUp));
 
-        inputs.Add(KeyInput(NativeMethods.VkControl, 0));
+        if (!controlHeld)
+            inputs.Add(KeyInput(NativeMethods.VkControl, 0));
         inputs.Add(KeyInput(NativeMethods.VkW, 0));
         inputs.Add(KeyInput(NativeMethods.VkW, NativeMethods.KeyEventFKeyUp));
-        inputs.Add(KeyInput(NativeMethods.VkControl, NativeMethods.KeyEventFKeyUp));
+        if (!controlHeld)
+            inputs.Add(KeyInput(NativeMethods.VkControl, NativeMethods.KeyEventFKeyUp));
         return inputs.ToArray();
     }
 

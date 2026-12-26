@@ -82,6 +82,12 @@ internal static class TouchpadVendorLink
     internal const byte CornerEventValue = 0x00;
 
     private const int DefaultReportLength = 9;
+    // Minimum usable capability reply: the 0E F0 header plus three bitmap bytes.
+    // A 3-byte echo (0E F0 00) carries no bitmap at all, and a reply shorter than this
+    // cannot express the edge/corner gesture IDs the panel gates on. Treating either as
+    // a stored empty bitmap would hide every gesture toggle, while unknown capabilities
+    // must keep defaulting to all supported.
+    private const int MinimumCapabilityReportLength = 5;
     private const ushort VendorUsagePage = 0xFF00;
     private const ushort VendorUsage = 0x0001;
 
@@ -105,11 +111,13 @@ internal static class TouchpadVendorLink
     private static (ushort Vendor, ushort Product)[]? _cachedCandidates;
     private static (ushort Vendor, ushort Product)[]? _cachedRegistryDevices;
     private static byte[]? _capabilityReport;
+    private static long _capabilityGeneration;
 
     /// <summary>
-    /// Raised on the reader thread when a <c>0E F0</c> bitmap has been stored: an already
-    /// open control panel has to re-gate its gesture switches. Handlers must not touch the
-    /// UI directly (the reader thread fires this).
+    /// Raised when a <c>0E F0</c> bitmap is stored or cleared (HID device change): an
+    /// already open control panel has to re-gate its gesture switches. It can fire on the
+    /// HID reader thread or on the thread invalidating the cache, so handlers must not
+    /// touch UI controls directly and must marshal to the UI thread.
     /// </summary>
     internal static event Action? CapabilitiesChanged;
     // Enumerating every HID device costs tens of milliseconds, and a persistent
@@ -251,13 +259,48 @@ internal static class TouchpadVendorLink
         return [.. result];
     }
 
-    internal static bool TryStoreCapabilities(ReadOnlySpan<byte> report)
+    /// <summary>
+    /// True when the report is a plausible <c>0E F0</c> capability bitmap: it has at
+    /// least three bitmap bytes and at least one supported bit set. A bare echo of the
+    /// query or an all-zero reply is treated as "unknown" instead of "nothing supported".
+    /// </summary>
+    internal static bool IsPlausibleCapabilityReport(ReadOnlySpan<byte> report)
     {
-        if (report.Length < 3 || report[0] != ReportId || report[1] != GestureSupportQueryCommand)
+        if (report.Length < MinimumCapabilityReportLength
+            || report[0] != ReportId
+            || report[1] != GestureSupportQueryCommand)
+            return false;
+
+        foreach (var value in report[2..])
+        {
+            if (value != 0)
+                return true;
+        }
+
+        return false;
+    }
+
+    internal static bool TryStoreCapabilities(ReadOnlySpan<byte> report)
+        => TryStoreCapabilities(report, CapabilityGeneration);
+
+    internal static bool TryStoreCapabilities(ReadOnlySpan<byte> report, long generation)
+    {
+        if (!IsPlausibleCapabilityReport(report))
             return false;
 
         lock (CacheGate)
+        {
+            if (generation != _capabilityGeneration)
+                return false;
             _capabilityReport = report.ToArray();
+        }
+
+        RaiseCapabilitiesChanged();
+        return true;
+    }
+
+    private static void RaiseCapabilitiesChanged()
+    {
         try
         {
             CapabilitiesChanged?.Invoke();
@@ -267,8 +310,27 @@ internal static class TouchpadVendorLink
             // A listener must never take the reader down with it.
             AppLog.Error("Touchpad capability listener failed", exception);
         }
+    }
 
-        return true;
+    /// <summary>
+    /// The capability generation a reader captures when it starts. Replies read under an
+    /// older generation are rejected after the cache is invalidated or the readers restart,
+    /// so a completing old read cannot overwrite a newer bitmap.
+    /// </summary>
+    internal static long CapabilityGeneration
+    {
+        get
+        {
+            lock (CacheGate)
+                return _capabilityGeneration;
+        }
+    }
+
+    /// <summary>Advances the generation so replies from the previous reader are ignored.</summary>
+    internal static void AdvanceCapabilityGeneration()
+    {
+        lock (CacheGate)
+            _capabilityGeneration++;
     }
 
     /// <summary>
@@ -337,13 +399,19 @@ internal static class TouchpadVendorLink
     /// </summary>
     internal static void InvalidateCache()
     {
+        bool hadCapabilities;
         lock (CacheGate)
         {
+            hadCapabilities = _capabilityReport is not null;
+            _capabilityGeneration++;
             InvalidateDevicePath();
             _cachedCandidates = null;
             _cachedRegistryDevices = null;
             _capabilityReport = null;
         }
+
+        if (hadCapabilities)
+            RaiseCapabilitiesChanged();
     }
 
     /// <summary>

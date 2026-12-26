@@ -2,6 +2,17 @@ using System.Runtime.InteropServices;
 
 namespace HonorMagicBookHelper;
 
+/// <summary>What should happen to a captured microphone LED update.</summary>
+internal enum MicLedUpdateDecision
+{
+    /// <summary>Write the requested LED state.</summary>
+    Apply,
+    /// <summary>The indicator already shows the requested state.</summary>
+    AlreadyCurrent,
+    /// <summary>A newer mute transition superseded this update.</summary>
+    Superseded
+}
+
 /// <summary>
 /// F7 key: muting the microphone together with the indicator on the key itself.
 ///
@@ -18,8 +29,13 @@ namespace HonorMagicBookHelper;
 internal sealed class MicMuteService : IDisposable
 {
     private readonly Lock _gate = new();
+    // Serializes F7 toggles and their LED writes without blocking Dispose(), which only takes
+    // _gate. A second F7 press waits here instead of building a notification for an older state.
+    private readonly Lock _toggleLock = new();
     // Serializes BIOS LED writes independently from _gate so a slow ACPI-WMI call (up to 10 s)
-    // never blocks Dispose() or delays F7 mute toggling under _gate.
+    // never blocks Dispose() or the audio-engine callback (refreshes run on the thread pool).
+    // A second F7 toggle waits for the in-flight write through _toggleLock so toggles and
+    // their notifications stay ordered.
     // Lock rule: never acquire _gate while holding _ledLock, or _ledLock while holding _gate.
     private readonly Lock _ledLock = new();
     private CoreAudio.IMMDeviceEnumerator? _enumerator;
@@ -50,16 +66,15 @@ internal sealed class MicMuteService : IDisposable
                 return;
 
             var volume = Resolve();
-            if (volume is null || volume.GetMute(out muted) != 0)
+            if (volume is null || !TryReadMuteStable(volume, out muted, out epoch))
                 return;
 
             Interlocked.CompareExchange(ref _lastNotifiedMute, muted ? 1 : 0, -1);
-            epoch = Volatile.Read(ref _stateEpoch);
         }
 
         // The firmware could have turned the indicator off during sleep, so the write is mandatory.
         // Sync runs on startup and resume without a key press, so it must not trigger UAC.
-        UpdateLed(muted, force: true, allowElevation: false, epoch);
+        _ = UpdateLed(muted, force: true, allowElevation: false, epoch);
     }
 
     /// <summary>
@@ -69,43 +84,57 @@ internal sealed class MicMuteService : IDisposable
     /// </summary>
     internal bool? Toggle()
     {
-        bool target;
-        long epoch;
-        lock (_gate)
+        lock (_toggleLock)
         {
-            if (_disposed)
-                return null;
-
-            var volume = Resolve();
-            if (volume is null)
-                return null;
-
-            var getStatus = volume.GetMute(out var muted);
-            if (getStatus != 0)
+            bool target;
+            long epoch;
+            lock (_gate)
             {
-                AppLog.Error($"Could not read microphone mute state (0x{getStatus:X8})");
-                Release();
+                if (_disposed)
+                    return null;
+
+                var volume = Resolve();
+                if (volume is null)
+                    return null;
+
+                var getStatus = volume.GetMute(out var muted);
+                if (getStatus != 0)
+                {
+                    AppLog.Error($"Could not read microphone mute state (0x{getStatus:X8})");
+                    Release();
+                    return null;
+                }
+
+                target = !muted;
+                var setStatus = volume.SetMute(target, IntPtr.Zero);
+                if (setStatus != 0)
+                {
+                    // The endpoint could have disappeared together with the device - the next
+                    // call will find it again.
+                    AppLog.Error($"Could not set microphone mute state (0x{setStatus:X8})");
+                    Release();
+                    return null;
+                }
+
+                // Mark the target before advancing the epoch: notifications caused by our own
+                // SetMute see an equal value and do not advance it again, so the epoch captured
+                // here stays the newest one for this transition.
+                Interlocked.Exchange(ref _lastNotifiedMute, target ? 1 : 0);
+                epoch = Interlocked.Increment(ref _stateEpoch);
+            }
+
+            var decision = UpdateLed(target, force: false, allowElevation: true, epoch);
+            if (!ShouldReportToggle(decision))
+            {
+                // Another mute transition raced with ours; do not report a state that may
+                // already be stale. The responsible path updates the LED and notification.
+                AppLog.Info($"Microphone toggle to {(target ? "muted" : "unmuted")} was superseded by a newer state change");
                 return null;
             }
 
-            target = !muted;
-            var setStatus = volume.SetMute(target, IntPtr.Zero);
-            if (setStatus != 0)
-            {
-                // The endpoint could have disappeared together with the device - the next
-                // call will find it again.
-                AppLog.Error($"Could not set microphone mute state (0x{setStatus:X8})");
-                Release();
-                return null;
-            }
-
-            Interlocked.Exchange(ref _lastNotifiedMute, target ? 1 : 0);
-            epoch = Interlocked.Increment(ref _stateEpoch);
+            AppLog.Info($"Microphone {(target ? "muted" : "unmuted")} by Fn key");
+            return target;
         }
-
-        UpdateLed(target, force: false, allowElevation: true, epoch);
-        AppLog.Info($"Microphone {(target ? "muted" : "unmuted")} by Fn key");
-        return target;
     }
 
     public void Dispose()
@@ -260,43 +289,88 @@ internal sealed class MicMuteService : IDisposable
     }
 
     /// <summary>
+    /// A mute read is only usable when no transition raced with it: OnNotify increments the
+    /// epoch outside _gate, so reading it only after GetMute could tag a stale value with a
+    /// newer epoch and let it through the LED guard.
+    /// </summary>
+    private bool TryReadMuteStable(CoreAudio.IAudioEndpointVolume volume, out bool muted, out long epoch)
+    {
+        const int maxAttempts = 4;
+        for (var attempt = 0; attempt < maxAttempts; attempt++)
+        {
+            var before = Volatile.Read(ref _stateEpoch);
+            if (volume.GetMute(out muted) != 0)
+            {
+                epoch = before;
+                return false;
+            }
+
+            var after = Volatile.Read(ref _stateEpoch);
+            if (IsStableEpochSnapshot(before, after))
+            {
+                epoch = after;
+                return true;
+            }
+        }
+
+        muted = false;
+        epoch = Volatile.Read(ref _stateEpoch);
+        return false;
+    }
+
+    internal static bool IsStableEpochSnapshot(long epochBefore, long epochAfter)
+        => epochBefore == epochAfter;
+
+    /// <summary>
     /// Decides whether a captured LED update should still be written once _ledLock is acquired.
     /// A newer mute transition (epoch mismatch) supersedes this update immediately.
     /// </summary>
-    internal static bool ShouldApplyLedUpdate(
+    internal static MicLedUpdateDecision EvaluateLedUpdate(
         long capturedEpoch, long currentEpoch, int currentLedState, bool targetMuted, bool force)
     {
         if (capturedEpoch != currentEpoch)
-            return false;
+            return MicLedUpdateDecision.Superseded;
 
         var targetState = targetMuted ? 1 : 0;
-        return force || currentLedState != targetState;
+        return force || currentLedState != targetState
+            ? MicLedUpdateDecision.Apply
+            : MicLedUpdateDecision.AlreadyCurrent;
     }
+
+    internal static bool ShouldApplyLedUpdate(
+        long capturedEpoch, long currentEpoch, int currentLedState, bool targetMuted, bool force)
+        => EvaluateLedUpdate(capturedEpoch, currentEpoch, currentLedState, targetMuted, force)
+            == MicLedUpdateDecision.Apply;
+
+    internal static bool ShouldReportToggle(MicLedUpdateDecision decision)
+        => decision != MicLedUpdateDecision.Superseded;
 
     /// <summary>
     /// Brings the indicator to the microphone state. Serialized under _ledLock (never _gate)
     /// so ACPI-WMI latency cannot block Dispose() or F7 SetMute(). The epoch check drops any
     /// queued update superseded by a newer mute transition while waiting for _ledLock.
     /// </summary>
-    private void UpdateLed(bool muted, bool force, bool allowElevation, long capturedEpoch)
+    private MicLedUpdateDecision UpdateLed(bool muted, bool force, bool allowElevation, long capturedEpoch)
     {
         lock (_ledLock)
         {
             if (_disposed)
-                return;
+                return MicLedUpdateDecision.Superseded;
 
             var state = muted ? 1 : 0;
-            if (!ShouldApplyLedUpdate(
-                    capturedEpoch,
-                    Volatile.Read(ref _stateEpoch),
-                    Volatile.Read(ref _ledState),
-                    muted,
-                    force))
-                return;
+            var decision = EvaluateLedUpdate(
+                capturedEpoch,
+                Volatile.Read(ref _stateEpoch),
+                Volatile.Read(ref _ledState),
+                muted,
+                force);
+            if (decision != MicLedUpdateDecision.Apply)
+                return decision;
 
             Interlocked.Exchange(ref _ledState, state);
             if (!MicMuteLedController.TrySet(muted, allowElevation))
                 Interlocked.CompareExchange(ref _ledState, -1, state);
+            return MicLedUpdateDecision.Apply;
         }
     }
 
@@ -316,14 +390,13 @@ internal sealed class MicMuteService : IDisposable
                 return;
 
             var volume = Resolve();
-            if (volume is null || volume.GetMute(out muted) != 0)
+            if (volume is null || !TryReadMuteStable(volume, out muted, out epoch))
                 return;
 
             Interlocked.CompareExchange(ref _lastNotifiedMute, muted ? 1 : 0, -1);
-            epoch = Volatile.Read(ref _stateEpoch);
         }
 
-        UpdateLed(muted, force: false, allowElevation: false, epoch);
+        _ = UpdateLed(muted, force: false, allowElevation: false, epoch);
     }
 
     private void LogFailureOnce(string message)

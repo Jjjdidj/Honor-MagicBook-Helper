@@ -32,6 +32,9 @@ internal sealed class HelperApplicationContext : ApplicationContext
     private readonly BacklightScheduleService _backlightSchedule;
     private readonly BatteryProtectionService _batteryProtection;
     private readonly MicMuteService _micMute;
+    // Keeps rapid F7 toggles and their shell notifications in the same order as the mute
+    // transitions, so the last card on screen matches the microphone's final state.
+    private readonly Lock _micToggleNotificationLock = new();
     private readonly CameraMuteService _cameraMute;
     private readonly RefreshRateService _refreshRate;
     private readonly EyeCareService _eyeCare;
@@ -47,6 +50,8 @@ internal sealed class HelperApplicationContext : ApplicationContext
     private readonly Lock _sensorRefreshLock = new();
     private int _sensorRefreshInProgress;
     private int _sensorRefreshQueued;
+    private int _silentModeRefreshPending;
+    private int _silentModeRefreshDraining;
     private int _modeRefreshCheckPending;
     private Task _activeSensorRefresh = Task.CompletedTask;
     // The Fn+P key shows the card only when the mode has been applied, so
@@ -289,12 +294,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
                     else
                         Interlocked.Exchange(ref _modeRefreshCheckPending, 0);
                 },
-                () =>
-                {
-                    if (_disposed || !PrivilegedHardware.AreTasksAvailable())
-                        return;
-                    _ = RefreshSensorsAsync(force: true);
-                });
+                () => RequestSilentModeRefresh());
             events.Start();
             _powerModeEvents = events;
             HardwareSelfTestService.UnknownEventCodesProvider = events.GetObservedUnknownCodes;
@@ -1588,8 +1588,11 @@ internal sealed class HelperApplicationContext : ApplicationContext
 
         _ = Task.Run(() =>
         {
-            if (_micMute.Toggle() is { } muted)
-                ShowMicrophoneNotification(muted);
+            lock (_micToggleNotificationLock)
+            {
+                if (_micMute.Toggle() is { } muted)
+                    ShowMicrophoneNotification(muted);
+            }
         });
     }
 
@@ -1719,10 +1722,10 @@ internal sealed class HelperApplicationContext : ApplicationContext
         if (_disposed || _uiDispatcher.IsDisposed)
             return;
 
-        // The setting is checked here as well: the firmware can keep reporting the swipe
-        // for a moment after the switch was turned off, and the switch is what the menu
-        // and the panel show.
-        if (!TouchpadGesturesController.IsEnabled(TouchpadEdgeGesture.ControlCenter))
+        // The stored switch and firmware capability bitmap are checked here as well: the
+        // firmware can keep reporting the swipe for a moment after the switch was turned
+        // off, and the switch is what the menu and the panel show.
+        if (!TouchpadGesturesController.IsActive(TouchpadEdgeGesture.ControlCenter))
             return;
 
         AppLog.Info("Control panel toggled by touchpad Control Center gesture");
@@ -1739,7 +1742,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
     // (0E 04 01/02). ZQC-P adjusts volume inside firmware and never emits this report.
     private void StepVolumeFromTouchpad(bool up)
     {
-        if (_disposed || !TouchpadGesturesController.IsEnabled(TouchpadEdgeGesture.Volume))
+        if (_disposed || !TouchpadGesturesController.IsActive(TouchpadEdgeGesture.Volume))
             return;
 
         SystemKeys.Press(up ? Keys.VolumeUp : Keys.VolumeDown);
@@ -1753,10 +1756,10 @@ internal sealed class HelperApplicationContext : ApplicationContext
         if (_disposed)
             return;
 
-        // The setting is checked here as well: the firmware can keep reporting the press
-        // for a moment after the switch was turned off, and the switch is what the menu
-        // and the panel show.
-        if (!TouchpadGesturesController.IsEnabled(TouchpadEdgeGesture.WindowCorners))
+        // The stored switch and firmware capability bitmap are checked here as well: the
+        // firmware can keep reporting the press for a moment after the switch was turned
+        // off, and the switch is what the menu and the panel show.
+        if (!TouchpadGesturesController.IsActive(TouchpadEdgeGesture.WindowCorners))
             return;
 
         try
@@ -1963,7 +1966,61 @@ internal sealed class HelperApplicationContext : ApplicationContext
         _notifyIcon.Text = text;
     }
 
-    private Task RefreshSensorsAsync(bool force = false)
+    /// <summary>
+    /// A <c>0x2A8</c> event asks for a silent performance-mode readback without using a
+    /// forced refresh: the shared sensor throttle still applies, and the pending flag
+    /// keeps the request so a mode change arriving inside that window is read afterwards.
+    /// </summary>
+    private void RequestSilentModeRefresh()
+    {
+        if (_disposed || !PrivilegedHardware.AreTasksAvailable())
+            return;
+        Interlocked.Exchange(ref _silentModeRefreshPending, 1);
+        _ = DrainSilentModeRefreshAsync();
+    }
+
+    internal static int SilentModeRefreshDelayMilliseconds(long now, long lastRefresh, int interval)
+        => (int)Math.Clamp(interval - (now - lastRefresh), 0, interval);
+
+    private async Task DrainSilentModeRefreshAsync()
+    {
+        if (Interlocked.CompareExchange(ref _silentModeRefreshDraining, 1, 0) != 0)
+            return;
+
+        try
+        {
+            while (!_disposed && Interlocked.Exchange(ref _silentModeRefreshPending, 0) == 1)
+            {
+                var delay = SilentModeRefreshDelayMilliseconds(
+                    Environment.TickCount64,
+                    Interlocked.Read(ref _lastSensorRefresh),
+                    SensorRefreshIntervalMilliseconds);
+                if (delay > 0)
+                {
+                    await Task.Delay(delay);
+                    if (_disposed)
+                        return;
+                }
+
+                // Requests that arrived during the wait are answered by the read about
+                // to run; only an event arriving after this point needs another pass.
+                Interlocked.Exchange(ref _silentModeRefreshPending, 0);
+                await RefreshSensorsAsync(requeueSilent: true);
+            }
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("Silent performance mode refresh failed", exception);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _silentModeRefreshDraining, 0);
+            if (!_disposed && Volatile.Read(ref _silentModeRefreshPending) == 1)
+                _ = DrainSilentModeRefreshAsync();
+        }
+    }
+
+    private Task RefreshSensorsAsync(bool force = false, bool requeueSilent = false)
     {
         if (_disposed)
             return Task.CompletedTask;
@@ -1974,11 +2031,19 @@ internal sealed class HelperApplicationContext : ApplicationContext
             {
                 if (force)
                     Interlocked.Exchange(ref _sensorRefreshQueued, 1);
+                else if (requeueSilent)
+                    Interlocked.Exchange(ref _silentModeRefreshPending, 1);
                 return _activeSensorRefresh;
             }
 
             if (!force && Environment.TickCount64 - Interlocked.Read(ref _lastSensorRefresh) < SensorRefreshIntervalMilliseconds)
             {
+                if (requeueSilent)
+                {
+                    Interlocked.Exchange(ref _silentModeRefreshPending, 1);
+                    return Task.CompletedTask;
+                }
+
                 // Nothing was read, and a window waiting for a snapshot has to hear that:
                 // otherwise it would keep saying that a read is in progress.
                 NotifySensorsFinished(succeeded: false);

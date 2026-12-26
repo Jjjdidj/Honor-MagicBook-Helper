@@ -1401,6 +1401,9 @@ internal sealed class ControlPanelForm : Form
 
     internal void RebuildForAppearanceChange() => BeginRebuild();
 
+    internal static bool CanRunPendingReopen(bool disposed, bool hiding, bool closeAllowed, bool visible)
+        => !disposed && !hiding && !closeAllowed && visible;
+
     private void BeginRebuild(int? targetIndex = null)
     {
         if (IsDisposed || _reopenPending)
@@ -1415,7 +1418,8 @@ internal sealed class ControlPanelForm : Form
         {
             BeginInvoke(() =>
             {
-                if (IsDisposed)
+                _reopenPending = false;
+                if (!CanRunPendingReopen(IsDisposed, IsHiding, _closeAllowed, Visible))
                     return;
                 _reopen(index, scrollOffset);
             });

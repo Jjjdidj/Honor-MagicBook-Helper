@@ -32,8 +32,9 @@ internal sealed class TouchpadBrightnessService : IDisposable
     private readonly Lock _actionLock = new();
     private readonly Lock _lifecycleLock = new();
     private CancellationTokenSource _cancellation = new();
-    private (byte Type, byte Direction, long Time) _lastGesture;
-    private (byte Type, byte Direction, long Time) _lastCorner;
+    // Repeat suppression is tracked per report type: a volume or Control Center report
+    // between two brightness reports must not reset the brightness suppression window.
+    private readonly Dictionary<byte, (byte Direction, long Time)> _lastGestureByType = new();
     private long _lastUnknownReport;
     private int _loggedTelemetryStatus;
     private readonly Dictionary<byte, long> _lastForeignReport = new();
@@ -133,6 +134,9 @@ internal sealed class TouchpadBrightnessService : IDisposable
             _cancellation.Cancel();
             _cancellation.Dispose();
             _cancellation = new CancellationTokenSource();
+            // Replies still completing on the cancelled readers belong to the previous
+            // generation and must not overwrite the bitmap read after the restart.
+            TouchpadVendorLink.AdvanceCapabilityGeneration();
             if (StartCore(_cancellation.Token))
                 AppLog.Info("Touchpad readers restarted after device change");
         }
@@ -150,8 +154,9 @@ internal sealed class TouchpadBrightnessService : IDisposable
 
             RememberDeviceIds(candidates.Select(device => device.Path));
 
+            var capabilityGeneration = TouchpadVendorLink.CapabilityGeneration;
             foreach (var device in candidates)
-                _ = ReadDevice(device, cancellation);
+                _ = ReadDevice(device, cancellation, capabilityGeneration);
 
             return candidates.Length > 0;
         }
@@ -177,7 +182,7 @@ internal sealed class TouchpadBrightnessService : IDisposable
         }
     }
 
-    private async Task ReadDevice(HidDeviceInfo device, CancellationToken cancellation)
+    private async Task ReadDevice(HidDeviceInfo device, CancellationToken cancellation, long capabilityGeneration)
     {
         using var handle = device.OpenForReading();
         if (handle.IsInvalid)
@@ -215,11 +220,15 @@ internal sealed class TouchpadBrightnessService : IDisposable
                 }
 
                 var count = await readTask.ConfigureAwait(false);
+                // The read can complete after cancellation was requested; do not act on
+                // a report from a reader that has already been replaced or disposed.
+                if (cancellation.IsCancellationRequested)
+                    break;
                 // Zero means end of stream; without breaking out the loop would spin idle.
                 if (count == 0)
                     break;
                 if (count >= 3 && buffer[0] == TouchpadVendorLink.ReportId)
-                    ProcessGesture(buffer, count);
+                    ProcessGesture(buffer, count, capabilityGeneration);
                 else
                     LogForeignReport(buffer, count, device);
             }
@@ -310,7 +319,7 @@ internal sealed class TouchpadBrightnessService : IDisposable
         return TouchpadReportKind.Unknown;
     }
 
-    private void ProcessGesture(byte[] report, int count)
+    private void ProcessGesture(byte[] report, int count, long capabilityGeneration)
     {
         var type = report[1];
         var value = report[2];
@@ -318,7 +327,7 @@ internal sealed class TouchpadBrightnessService : IDisposable
 
         if (kind == TouchpadReportKind.Capabilities)
         {
-            if (TouchpadVendorLink.TryStoreCapabilities(report.AsSpan(0, count)))
+            if (TouchpadVendorLink.TryStoreCapabilities(report.AsSpan(0, count), capabilityGeneration))
             {
                 var ids = TouchpadVendorLink.GetSupportedGestureIds() ?? [];
                 AppLog.Info($"Touchpad gesture capabilities (0xF0): [{string.Join(", ", ids)}]");
@@ -338,7 +347,7 @@ internal sealed class TouchpadBrightnessService : IDisposable
             var corner = kind == TouchpadReportKind.TopLeftCorner
                 ? TouchpadWindowCorner.TopLeft
                 : TouchpadWindowCorner.TopRight;
-            if (IsRepeat(ref _lastCorner, type, value, CornerSuppressMilliseconds))
+            if (IsRepeat(type, value, CornerSuppressMilliseconds))
                 return;
 
             // The firmware only reports the press - the window operation is ours:
@@ -350,7 +359,7 @@ internal sealed class TouchpadBrightnessService : IDisposable
 
         if (kind == TouchpadReportKind.ControlCenter)
         {
-            if (IsRepeat(ref _lastGesture, type, value, RepeatSuppressMilliseconds))
+            if (IsRepeat(type, value, RepeatSuppressMilliseconds))
                 return;
 
             // The firmware flag only opens the event source: PC Manager's own action
@@ -361,7 +370,7 @@ internal sealed class TouchpadBrightnessService : IDisposable
 
         if (kind is TouchpadReportKind.VolumeUp or TouchpadReportKind.VolumeDown)
         {
-            if (IsRepeat(ref _lastGesture, type, value, RepeatSuppressMilliseconds))
+            if (IsRepeat(type, value, RepeatSuppressMilliseconds))
                 return;
 
             _stepVolume?.Invoke(kind == TouchpadReportKind.VolumeUp);
@@ -376,13 +385,16 @@ internal sealed class TouchpadBrightnessService : IDisposable
             return;
         }
 
+        // A report queued before the switch was turned off, or one for a gesture the
+        // firmware bitmap omits, must not change the brightness.
+        if (!TouchpadGesturesController.IsActive(TouchpadEdgeGesture.Brightness))
+            return;
+
         lock (_actionLock)
         {
             var now = Environment.TickCount64;
-            if (_lastGesture.Type == type && _lastGesture.Direction == value
-                && now - _lastGesture.Time < RepeatSuppressMilliseconds)
+            if (IsRepeatReport(_lastGestureByType, type, value, now, RepeatSuppressMilliseconds))
                 return;
-            _lastGesture = (type, value, now);
 
             try
             {
@@ -409,16 +421,30 @@ internal sealed class TouchpadBrightnessService : IDisposable
     /// the timestamp update happen under one lock: the reader has one thread per HID
     /// collection, and two collections can report the same gesture.
     /// </summary>
-    private bool IsRepeat(ref (byte Type, byte Direction, long Time) last, byte type, byte value, int window)
+    private bool IsRepeat(byte type, byte value, int window)
     {
         lock (_actionLock)
-        {
-            var now = Environment.TickCount64;
-            if (last.Type == type && last.Direction == value && now - last.Time < window)
-                return true;
-            last = (type, value, now);
-            return false;
-        }
+            return IsRepeatReport(_lastGestureByType, type, value, Environment.TickCount64, window);
+    }
+
+    /// <summary>
+    /// Pure check-and-update for one report type. Brightness calls this while already
+    /// holding <see cref="_actionLock"/> to keep suppression and the action atomic;
+    /// callers looking at the dictionary must hold the same lock.
+    /// </summary>
+    internal static bool IsRepeatReport(
+        Dictionary<byte, (byte Direction, long Time)> lastByType,
+        byte type,
+        byte value,
+        long now,
+        int window)
+    {
+        if (lastByType.TryGetValue(type, out var last)
+            && last.Direction == value
+            && now - last.Time < window)
+            return true;
+        lastByType[type] = (value, now);
+        return false;
     }
 
     /// <summary>

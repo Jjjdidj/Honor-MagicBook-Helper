@@ -19,6 +19,11 @@ internal enum HistenModeKind
     Spatial
 }
 
+internal readonly record struct SpeakerSelfTestProbe(
+    SpeakerBackendKind Backend,
+    AudioProfile? Profile,
+    string Detail);
+
 /// <summary>
 /// Selects and drives the machine's speaker sound-effect backend in strict priority order:
 /// <list type="number">
@@ -50,6 +55,10 @@ internal static class SpeakerEffectController
 
     internal static SpeakerBackendKind ResolveBackendKind(
         bool hasNahimic, bool hasHisten, bool hasAwinic, bool hasDts = false)
+        => ResolveBackendKind(hasNahimic, hasHisten, hasAwinic, () => hasDts);
+
+    internal static SpeakerBackendKind ResolveBackendKind(
+        bool hasNahimic, bool hasHisten, bool hasAwinic, Func<bool> probeDts)
     {
         if (hasNahimic)
             return SpeakerBackendKind.Nahimic;
@@ -57,9 +66,7 @@ internal static class SpeakerEffectController
             return SpeakerBackendKind.HonorHisten;
         if (hasAwinic)
             return SpeakerBackendKind.Awinic;
-        if (hasDts)
-            return SpeakerBackendKind.DtsXUltra;
-        return SpeakerBackendKind.None;
+        return probeDts() ? SpeakerBackendKind.DtsXUltra : SpeakerBackendKind.None;
     }
 
     internal static bool IsValidHistenMode(int value) => value is >= 0 and <= HistenMaxMode;
@@ -121,7 +128,13 @@ internal static class SpeakerEffectController
         => NahimicAudio.IsAvailable || HasHistenKey() || HasAwinicKey();
 
     internal static SpeakerBackendKind ActiveBackend
-        => ResolveBackendKind(NahimicAudio.IsAvailable, HasHistenKey(), HasAwinicKey(), DtsAudioRpc.IsAvailableCached);
+        => ResolveBackendKind(
+            NahimicAudio.IsAvailable,
+            HasHistenKey(),
+            HasAwinicKey(),
+            // Only ask DTS when no registry backend exists: on registry machines the lazy
+            // DtsAudioRpc.IsAvailableCached call would still schedule a background probe.
+            () => DtsAudioRpc.IsAvailableCached);
 
     internal static bool IsAvailable => ActiveBackend != SpeakerBackendKind.None;
 
@@ -145,13 +158,36 @@ internal static class SpeakerEffectController
     }
 
     internal static string ProbeDiagnosticsSummary()
+        => ProbeForSelfTest().Detail;
+
+    /// <summary>
+    /// Probes the active backend synchronously once and returns the classification together
+    /// with the same observation as detail text, so the self-test cannot say unsupported while
+    /// its own diagnostics report a ready backend.
+    /// </summary>
+    internal static SpeakerSelfTestProbe ProbeForSelfTest()
     {
         var nahimic = NahimicAudio.IsAvailable;
         var histen = HasHistenKey();
         var histenHp = HasHistenHeadphoneKey();
         var awinic = HasAwinicKey();
-        var dts = DtsAudioRpc.ProbeDiagnostics().Summary;
-        return $"nahimic={(nahimic ? "ok" : "no")}; histen={(histen ? "ok" : "no")}; histenHp={(histenHp ? "ok" : "no")}; awinic={(awinic ? "ok" : "no")}; dts={dts}";
+        var registryBackend = ResolveBackendKind(nahimic, histen, awinic, () => false);
+        if (registryBackend != SpeakerBackendKind.None)
+        {
+            return new SpeakerSelfTestProbe(
+                registryBackend,
+                ReadProfileForBackend(registryBackend),
+                $"nahimic={(nahimic ? "ok" : "no")}; histen={(histen ? "ok" : "no")}; histenHp={(histenHp ? "ok" : "no")}; awinic={(awinic ? "ok" : "no")}; dts=skipped (registry backend)");
+        }
+
+        var dts = DtsAudioRpc.ProbeDiagnostics();
+        if (dts.Available)
+            return new SpeakerSelfTestProbe(SpeakerBackendKind.DtsXUltra, dts.Profile, $"dts={dts.Summary}");
+
+        return new SpeakerSelfTestProbe(
+            SpeakerBackendKind.None,
+            null,
+            $"nahimic=no; histen=no; histenHp={(histenHp ? "ok" : "no")}; awinic=no; dts={dts.Summary}");
     }
 
     /// <summary>
@@ -198,9 +234,17 @@ internal static class SpeakerEffectController
     internal static AudioProfile? Current => ActiveBackend switch
     {
         SpeakerBackendKind.Nahimic => NahimicAudio.Current,
+        SpeakerBackendKind.HonorHisten => ReadProfileForBackend(SpeakerBackendKind.HonorHisten),
+        SpeakerBackendKind.Awinic => ReadProfileForBackend(SpeakerBackendKind.Awinic),
+        SpeakerBackendKind.DtsXUltra => DtsAudioRpc.Read(),
+        _ => null
+    };
+
+    private static AudioProfile? ReadProfileForBackend(SpeakerBackendKind backend) => backend switch
+    {
+        SpeakerBackendKind.Nahimic => NahimicAudio.Current,
         SpeakerBackendKind.HonorHisten => ReadDwordProfile(HistenKeyPath, HistenValueName, IsValidHistenMode),
         SpeakerBackendKind.Awinic => ReadDwordProfile(AwinicKeyPath, AwinicValueName, IsValidAwinicMode),
-        SpeakerBackendKind.DtsXUltra => DtsAudioRpc.Read(),
         _ => null
     };
 
@@ -217,7 +261,7 @@ internal static class SpeakerEffectController
     internal static void Write(AudioProfile profile)
     {
         var backend = ResolveBackendKind(NahimicAudio.IsAvailable, HasHistenKey(), HasAwinicKey());
-        if (backend == SpeakerBackendKind.None && DtsAudioRpc.ProbeDiagnostics().Supported)
+        if (backend == SpeakerBackendKind.None && DtsAudioRpc.ProbeDiagnostics().Available)
             backend = SpeakerBackendKind.DtsXUltra;
         switch (backend)
         {

@@ -1219,7 +1219,7 @@ internal sealed class BatteryPage : ControlPanelPage
         if (_busy)
             return;
 
-        var previous = HardwareSettings.BatteryProtection;
+        var previous = DeviceState.Read().BatteryMode;
         _busy = true;
         SetBusy(_status, L.T("Применяется…", "Applying…", "正在应用…"));
         SetButtonsEnabled(false);
@@ -1268,7 +1268,7 @@ internal sealed class BatteryPage : ControlPanelPage
             return;
         }
 
-        var current = HardwareSettings.PreferredBatteryProtection ?? HardwareSettings.BatteryProtection;
+        var current = DeviceState.Read().BatteryMode;
         if (current is not { } restoreMode || restoreMode == BatteryProtectionMode.Disabled)
             return;
 

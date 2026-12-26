@@ -131,18 +131,7 @@ internal static class HardwareSensorController
             KeyboardBacklightTimeout: backlightTimeout);
 
         if (keep is { } cached)
-        {
-            snapshot = snapshot with
-            {
-                KeyboardBacklightMode = cached.KeyboardBacklightMode,
-                KeyboardBacklightTimeout = cached.KeyboardBacklightTimeout,
-                ChargeStart = cached.ChargeStart,
-                ChargeEnd = cached.ChargeEnd,
-                PerformanceMode = cached.PerformanceMode,
-                FnLockMode = cached.FnLockMode,
-                LidOpenPowerOn = cached.LidOpenPowerOn
-            };
-        }
+            snapshot = KeepWrittenSettings(snapshot, cached);
 
         if (patch is not null)
             snapshot = patch(snapshot);
@@ -175,6 +164,24 @@ internal static class HardwareSensorController
         if (LidOpenPowerOnController.FromRaw(lidOpenPowerOn) is { } lidOpen)
             HardwareSettings.LidOpenPowerOn = lidOpen;
     }
+
+    /// <summary>
+    /// Applies the values from a snapshot taken around a write over the freshly read
+    /// snapshot. A cached field that is absent (legacy snapshot or a transient read
+    /// failure) must not erase a fresh reading; keep it only when the cached value exists.
+    /// </summary>
+    internal static HardwareSensorSnapshot KeepWrittenSettings(
+        HardwareSensorSnapshot snapshot, HardwareSensorSnapshot cached)
+        => snapshot with
+        {
+            KeyboardBacklightMode = cached.KeyboardBacklightMode ?? snapshot.KeyboardBacklightMode,
+            KeyboardBacklightTimeout = cached.KeyboardBacklightTimeout ?? snapshot.KeyboardBacklightTimeout,
+            ChargeStart = cached.ChargeStart ?? snapshot.ChargeStart,
+            ChargeEnd = cached.ChargeEnd ?? snapshot.ChargeEnd,
+            PerformanceMode = cached.PerformanceMode ?? snapshot.PerformanceMode,
+            FnLockMode = cached.FnLockMode ?? snapshot.FnLockMode,
+            LidOpenPowerOn = cached.LidOpenPowerOn ?? snapshot.LidOpenPowerOn
+        };
 
     /// <summary>
     /// Rewrites the charge thresholds of the cached snapshot after a write that the task
@@ -482,8 +489,9 @@ internal static class HardwareSensorController
         if (output.Length < 3 || output[0] != 0x00)
             return null;
 
-        var seconds = (ushort)(output[1] | (output[2] << 8));
-        return seconds <= KeyboardBacklightController.MaxTimeoutSeconds ? seconds : null;
+        // Return the full decoded uint16: another tool can set a timeout above the 300 s
+        // value the UI offers, and ClampTimeout owns limiting on write, not reading.
+        return (ushort)(output[1] | (output[2] << 8));
     }
 
     private static int? ReadKeyboardBacklightTimeout(HonorWmiSession session)

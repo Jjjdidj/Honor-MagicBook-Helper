@@ -7,6 +7,10 @@ namespace HonorMagicBookHelper;
 /// </summary>
 internal static class AudioController
 {
+    // RPC_C_OPT_CALL_TIMEOUT is ignored on ncalrpc, so a deadlocked DtsApo4Service can hang
+    // the native call forever; wait only this long for UI responsiveness (the thread stays).
+    private static readonly TimeSpan DtsOperationTimeout = TimeSpan.FromSeconds(5);
+
     /// <summary>
     /// Either half is enough for the page to exist: speaker presets need Nahimic, HONOR Histen,
     /// or Awinic; pickup modes need a supported microphone backend; a machine may have one
@@ -28,12 +32,22 @@ internal static class AudioController
     internal static async Task<(HardwareApplyOutcome Outcome, string? Error)> ApplyAsync(AudioProfile profile)
     {
         AppLog.Info($"Audio profile requested: {profile}");
+        var dtsEscalation = false;
         if (SpeakerEffectController.ActiveBackend == SpeakerBackendKind.DtsXUltra)
         {
             SpeakerWriteStatus status;
             try
             {
-                status = await Task.Run(() => SpeakerEffectController.WriteDirect(profile));
+                status = await Task.Run(() => SpeakerEffectController.WriteDirect(profile))
+                    .WaitAsync(DtsOperationTimeout);
+            }
+            catch (TimeoutException)
+            {
+                AppLog.Error($"DTS:X Ultra profile write timed out: {profile}");
+                return (HardwareApplyOutcome.Failed, L.T(
+                    "Служба DTS:X Ultra не приняла профиль звука.",
+                    "DTS:X Ultra did not accept the audio profile.",
+                    "DTS:X Ultra 没有接受该音效模式。"));
             }
             catch (Exception exception)
             {
@@ -51,6 +65,18 @@ internal static class AudioController
                     "Служба DTS:X Ultra не приняла профиль звука.",
                     "DTS:X Ultra did not accept the audio profile.",
                     "DTS:X Ultra 没有接受该音效模式。"));
+            dtsEscalation = true;
+        }
+
+        if (dtsEscalation)
+        {
+            var result = await HardwareCommand.ApplyInlineAsync(
+                () => PrivilegedHardware.TryRunAudioProfileTaskAsync(profile),
+                "--set-audio-profile",
+                profile.ToString());
+            if (result.Outcome == HardwareApplyOutcome.Applied)
+                DtsAudioRpc.RecordConfirmedProfile(profile);
+            return result;
         }
 
         return await HardwareCommand.ApplyInlineAsync(
@@ -62,12 +88,19 @@ internal static class AudioController
     internal static async Task ApplyFromMenuAsync(AudioProfile profile)
     {
         AppLog.Info($"Audio profile requested from menu: {profile}");
+        var dtsEscalation = false;
         if (SpeakerEffectController.ActiveBackend == SpeakerBackendKind.DtsXUltra)
         {
             SpeakerWriteStatus status;
             try
             {
-                status = await Task.Run(() => SpeakerEffectController.WriteDirect(profile));
+                status = await Task.Run(() => SpeakerEffectController.WriteDirect(profile))
+                    .WaitAsync(DtsOperationTimeout);
+            }
+            catch (TimeoutException)
+            {
+                AppLog.Error($"DTS:X Ultra profile write timed out from menu: {profile}");
+                return;
             }
             catch (Exception exception)
             {
@@ -82,6 +115,26 @@ internal static class AudioController
                 AppLog.Error($"Could not apply DTS:X Ultra profile from menu: {profile} (status={status})");
                 return;
             }
+            dtsEscalation = true;
+        }
+
+        if (dtsEscalation)
+        {
+            await HardwareCommand.ApplyAsync(
+                () => PrivilegedHardware.TryRunAudioProfileTaskAsync(profile),
+                "--set-audio-profile",
+                profile.ToString(),
+                L.T("Не удалось применить звуковой профиль.",
+                    "Could not apply the audio profile.",
+                    "无法应用音效模式。"),
+                () =>
+                {
+                    // The privileged task verified its write, so keep the new value even if
+                    // user-mode Read still fails (for example Proc 0 access denied).
+                    DtsAudioRpc.RecordConfirmedProfile(profile);
+                    _ = Task.Run(DtsAudioRpc.Read);
+                });
+            return;
         }
 
         await HardwareCommand.ApplyAsync(

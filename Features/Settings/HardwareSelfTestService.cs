@@ -177,31 +177,35 @@ internal static class HardwareSelfTestService
 
         // --- Audio ---
         AddSection("Audio");
-        if (SafeCall(() => SpeakerEffectController.IsAvailable, out _))
+        var speakerProbe = SafeCallStruct(SpeakerEffectController.ProbeForSelfTest, out var speakerProbeError);
+        if (speakerProbe is { } speaker && speaker.Backend != SpeakerBackendKind.None)
         {
-            var backend = SpeakerEffectController.BackendDisplayName(SpeakerEffectController.ActiveBackend);
-            var profile = SafeCall(() => SpeakerEffectController.Current, out _);
-            var detail = SafeCall(() => SpeakerEffectController.FormatSelfTestDetail(profile), out _)
-                ?? $"current={profile?.ToString() ?? "default"}";
-            AddOk("Speaker effect presets", $"available ({backend}), {detail}");
+            var dtsDetail = speaker.Backend == SpeakerBackendKind.DtsXUltra
+                ? speaker.Detail
+                : SafeCall(() => SpeakerEffectController.FormatSelfTestDetail(speaker.Profile), out _)
+                    ?? $"current={speaker.Profile?.ToString() ?? "default"}";
+            AddOk(
+                "Speaker effect presets",
+                $"available ({SpeakerEffectController.BackendDisplayName(speaker.Backend)}), {dtsDetail}");
         }
         else
         {
-            var detail = SafeCall(SpeakerEffectController.ProbeDiagnosticsSummary, out var probeErr)
-                ?? $"unavailable ({probeErr})";
+            var detail = speakerProbe?.Detail ?? $"unavailable ({speakerProbeError})";
             AddUnsupported("Speaker effect presets", detail);
         }
 
-        if (SafeCall(() => MicrophoneSceneController.IsAvailable, out _))
+        var microphoneProbe = SafeCallStruct(MicrophoneSceneController.ProbeForSelfTest, out var microphoneProbeError);
+        if (microphoneProbe is { } microphone && microphone.Backend != MicrophoneBackendKind.None)
         {
-            var backend = MicrophoneSceneController.BackendDisplayName(MicrophoneSceneController.ActiveBackend);
+            var backend = MicrophoneSceneController.BackendDisplayName(microphone.Backend);
             var scene = SafeCall(MicrophoneSceneController.Read, out _);
-            AddOk("Microphone pickup scenes", $"available ({backend}), current={scene?.ToString() ?? "unknown"}");
+            AddOk(
+                "Microphone pickup scenes",
+                $"available ({backend}), current={scene?.ToString() ?? "unknown"}, {microphone.Detail}");
         }
         else
         {
-            var detail = SafeCall(MicrophoneSceneController.ProbeDiagnosticsSummary, out var probeErr)
-                ?? $"unavailable ({probeErr})";
+            var detail = microphoneProbe?.Detail ?? $"unavailable ({microphoneProbeError})";
             AddUnsupported("Microphone pickup scenes", detail);
         }
 
@@ -620,15 +624,20 @@ internal static class HardwareSelfTestService
             return;
         }
 
+        addOk("Cached WMI sensor snapshot", FormatCachedSnapshotSummary(snapshot));
+    }
+
+    internal static string FormatCachedSnapshotSummary(HardwareSensorSnapshot snapshot)
+    {
         var age = snapshot.IsFresh ? "fresh" : "stale";
-        addOk("Cached WMI sensor snapshot",
-            $"{age}, cpu={snapshot.CpuTemperature?.ToString() ?? "n/a"} C, bat={snapshot.BatteryTemperature?.ToString() ?? "n/a"} C, "
+        return $"{age}, cpu={snapshot.CpuTemperature?.ToString() ?? "n/a"} C, bat={snapshot.BatteryTemperature?.ToString() ?? "n/a"} C, "
             + $"fan1={snapshot.Fan1Rpm?.ToString() ?? "n/a"}, fan2={snapshot.Fan2Rpm?.ToString() ?? "n/a"}, "
             + $"backlight={snapshot.KeyboardBacklightMode?.ToString() ?? "n/a"}, "
             + $"limits={snapshot.ChargeStart?.ToString() ?? "n/a"}/{snapshot.ChargeEnd?.ToString() ?? "n/a"}, "
             + $"perf={snapshot.PerformanceMode?.ToString() ?? "n/a"}, "
             + $"fnLock={snapshot.FnLockMode?.ToString() ?? "n/a"}, "
-            + $"lidOpen={snapshot.LidOpenPowerOn?.ToString() ?? "n/a"}");
+            + $"lidOpen={snapshot.LidOpenPowerOn?.ToString() ?? "n/a"}, "
+            + $"timeout={snapshot.KeyboardBacklightTimeout?.ToString() ?? "n/a"}";
     }
 
     private static void AppendUnknownEventCodes(
@@ -956,6 +965,20 @@ internal static class HardwareSelfTestService
         {
             error = exception.Message;
             return default;
+        }
+    }
+
+    private static T? SafeCallStruct<T>(Func<T> func, out string? error) where T : struct
+    {
+        try
+        {
+            error = null;
+            return func();
+        }
+        catch (Exception exception)
+        {
+            error = exception.Message;
+            return null;
         }
     }
 }

@@ -483,7 +483,7 @@ internal sealed class KeyboardPage : ControlPanelPage
         foreach (var (level, button) in _levelButtons)
             button.Checked = state.Backlight == level;
 
-        var timeout = state.KeyboardBacklightTimeout ?? HardwareSettings.KeyboardBacklightTimeout;
+        var timeout = DisplayedTimeout(state);
         foreach (var (seconds, button) in _timeoutButtons)
             button.Checked = seconds == timeout;
         _backlightTitleStatus.Text = BacklightName(state.Backlight);
@@ -523,11 +523,11 @@ internal sealed class KeyboardPage : ControlPanelPage
     {
         if (_busy)
         {
-            RestoreLevelSelection(HardwareSettings.KeyboardBacklight);
+            RestoreLevelSelection(DeviceState.Read().Backlight);
             return;
         }
 
-        var previous = HardwareSettings.KeyboardBacklight;
+        var previous = DeviceState.Read().Backlight;
         _busy = true;
         SetBusy(_levelStatus, L.T("Применяется…", "Applying…", "正在应用…"));
         var (outcome, error) = await HardwareCommand.ApplyInlineAsync(
@@ -564,11 +564,11 @@ internal sealed class KeyboardPage : ControlPanelPage
     {
         if (_busy)
         {
-            RestoreTimeoutSelection(HardwareSettings.KeyboardBacklightTimeout);
+            RestoreTimeoutSelection(DisplayedTimeout(DeviceState.Read()));
             return;
         }
 
-        var previous = HardwareSettings.KeyboardBacklightTimeout;
+        var previous = DisplayedTimeout(DeviceState.Read());
         _busy = true;
         SetBusy(_timeoutStatus, L.T("Применяется…", "Applying…", "正在应用…"));
         var (outcome, error) = await HardwareCommand.ApplyInlineAsync(
@@ -602,6 +602,9 @@ internal sealed class KeyboardPage : ControlPanelPage
             button.Checked = previous == value;
         _updating = false;
     }
+
+    internal static ushort DisplayedTimeout(DeviceState state)
+        => state.KeyboardBacklightTimeout ?? HardwareSettings.KeyboardBacklightTimeout;
 
     private void RestoreTimeoutSelection(ushort previous)
     {

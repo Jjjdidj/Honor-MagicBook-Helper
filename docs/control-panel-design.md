@@ -2,7 +2,7 @@
 
 > 这不是预先写好、要求照做的设计规范，是 AI 编码代理每次改动控制面板后自己追加的实现记录：数据来源、显示规则、踩过的坑、为什么这么改，写给改下一版的自己（或接手的另一个代理）当外置记忆用。
 > `§0–§15` 为早期初始规划，现行页面结构与规则以索引表及后续章节为准；`§16` 起按时间顺序追加，旧结论变了就在原节里补一句说明现状，不回头整体改写。章节号只增不重排，对不上时按标题文字定位（见 AGENTS.md）。
-> 当前记录到：v2.24.0（§131）
+> 当前记录到：v2.24.0（§135）
 > §115–§125 原记于未发布的 2.23.13，发布时并入 2.24.0；§126 起为 2.24.0 收尾记录。
 > 适用范围：Windows 10/11，.NET 10 WinForms，便携 exe，无第三方 UI 库
 
@@ -13,16 +13,17 @@
 | 窗口行为、DPI、滑出动效、亚克力通知与顶栏 | `§30–§32`、`§41`、`§44`、`§60`、`§62`、`§66`、`§68`、`§102–§103`、`§108` |
 | 视觉规范、强调色、圆角重绘、图标与单按钮右置 | `§51`、`§56`、`§67`、`§69`、`§77–§79`、`§89`、`§91` |
 | 概览页与传感器读数 | `§40`、`§43`、`§50`、`§52`、`§75`、`§80` |
-| 电池与性能（含开盖开机、TurboX 复查） | `§33`、`§48`、`§63`、`§81`、`§82`、`§86`、`§88`、`§90`、`§104–§106`、`§131` |
-| 键盘（背光、Fn Lock、Win 键、功能键） | `§37`、`§57`、`§59`、`§82`、`§86`、`§91`、`§95` |
-| 触控（压感触控板、手势、触摸屏） | `§18`、`§26`、`§89`、`§92`、`§98`、`§121–§124`、`§128`、`§131` |
+| 电池与性能（含开盖开机、TurboX 复查） | `§33`、`§48`、`§63`、`§81`、`§82`、`§86`、`§88`、`§90`、`§104–§106`、`§131`、`§135` |
+| 键盘（背光、Fn Lock、Win 键、功能键） | `§37`、`§57`、`§59`、`§82`、`§86`、`§91`、`§95`、`§135` |
+| 触控（压感触控板、手势、触摸屏） | `§18`、`§26`、`§89`、`§92`、`§98`、`§121–§124`、`§128`、`§131–§132` |
 | 显示与色彩（刷新率、外接屏、防休眠） | `§47`、`§58`、`§86` |
-| 屏幕与护眼（色温、舒视/电子书、定时） | `§34`、`§84`、`§85`、`§86`、`§89`、`§112`、`§130` |
-| 音频与隐私键 | `§35`、`§36`、`§110–§111`、`§129` |
-| 荣耀服务与奇安信防护 | `§64`、`§87`、`§97` |
+| 屏幕与护眼（色温、舒视/电子书、定时） | `§34`、`§84`、`§85`、`§86`、`§89`、`§112`、`§130`、`§134` |
+| 音频与隐私键 | `§35`、`§36`、`§110–§111`、`§129`、`§133` |
+| 荣耀服务与奇安信防护 | `§64`、`§87`、`§97`、`§123–§125`、`§135` |
 | 设置页、驱动窗口、壁纸、自更新与卸载 | `§29`、`§38`、`§45`、`§49`、`§54`、`§70`、`§72–§74`、`§76`、`§91`、`§92`、`§93–§94`、`§109`、`§126` |
-| 自检报告与 WMI 事件诊断 | `§105`、`§109`、`§113`、`§126`、`§127` |
+| 自检报告与 WMI 事件诊断 | `§105`、`§109`、`§113`、`§126`、`§127`、`§135` |
 | 导航重排、文案规范与后台/并发审计 | `§39`、`§42`、`§46`、`§53`、`§55`、`§61`、`§65`、`§114–§125` |
+| 跨模块复核修复（触控/音频/护眼/服务/状态） | `§132–§135` |
 
 ---
 
@@ -3464,7 +3465,7 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
   - 按 `ULOpermpl::IsSupportCurrentGesture` 位图公式解码（`maxBits=56`）：**支持** `3/4/5/6`（左右边缘亮度/音量）、`15/16`（左上/右上角按压）、`18`（双指左滑控制中心）、`20`（三指拖拽）、`27`（三指轻触 AI 搜索）；**不支持** `1/2`（指关节双击截屏/录屏）、`17`（单指重按）、`26`（双指重按）。与 `ZQC-P` 实际硬件能力完全一致，证实 `0E F0 00` 为真实查询命令（此前 `0E 0E 00` 仅上报遥测）。
 - **改动**：
   - `State/HardwareSensors.cs`：`ReadChargerWatts` 新增 `0x3C06` 200 W 标志前置判断（`out[0]==0 && out[1]!=0` → `200 W`，纯函数 `ParseCharger200WFlag`），并在第二口电压 `0x00010902` 返回 `0` 或被拒绝时回退 `0x00001902`（`HardwareSdk.dll::HotInterface::GetVoltageUSB1`）；`ReadTemperature` 改用纯函数 `ParseSignedTemperature` 处理 `out[1]==1` 负号位。
-  - `Features/Settings/HardwareSelfTestService.cs`：只读探针列表补入 `0x00001902`；`AppendCachedSnapshotSummary` 仅在 `snapshot.ChargerWatts.HasValue` 时输出 `chargerW=`，避免例行轮询不采充电器功率时恒打印 `n/a`。
+  - `Features/Settings/HardwareSelfTestService.cs`：只读探针列表补入 `0x00001902`；`AppendCachedSnapshotSummary` 仅在 `snapshot.ChargerWatts.HasValue` 时输出 `chargerW=`，避免例行轮询不采充电器功率时恒打印 `n/a`（`chargerW=` 拼接已在 §116 移除）。
   - `Hardware/BiosColorCalibration.cs`：`MaxDataBlocks` 放宽为 `127`（`0x7F`），与官方 `BasicDisplayAdapter.dll @ 0x18001FD20` 对齐，并将 `BuildReadBlockRequest` 上界从 `MaxDataBlocks + 1` 收紧为 `MaxDataBlocks`（`0..127`）。
   - `Hardware/SpeakerEffectController.cs` 与 `Hardware/TouchpadVendorLink.cs`：更新过时注释（DTS:X Ultra 标记为已在 Wave 2 解码待真机；触控板 `0x01` 已证实并记录 `0E F0 00` 实测结果）。
   - `HonorMagicBookHelper.csproj` 与 `verify.ps1`：排除 `reverse_work/**`，避免本地逆向反编译 `.cs` 文件导致 `dotnet build` 与回归验证编译失败。
@@ -3510,19 +3511,19 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
   - `App/HelperApplicationContext.cs`：将 `onSilentModeRefreshRequested` 接到 `RefreshSensorsAsync(force: true)`（不置 `_modeRefreshCheckPending`）；`RunSensorRefreshAsync` 读回后若 `HunterModeActive` 为真，跳过 `SyncForPerformanceMode` 与性能模式关闭弹窗并清掉遗留 `_modeRefreshCheckPending`。
   - `RELEASE_NOTES.md`：并入未发布的 `2.23.13` `Fixed:` 条目。
 - **对抗自审**：`0x2A8` 回调从 WMI 监听线程触发，仅检查 `_disposed` / `AreTasksAvailable()` 并调用线程安全的 `RefreshSensorsAsync(force: true)`（内部由 `_sensorRefreshLock` 合并并发）；`isHunterActive` 与 `wasPerformanceActive != isPerformanceActive` 同时判定，避免真 HUNTER 机型切换时误弹「高性能模式已关闭」或覆写电脑管家电源模式。
-- **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 31 套通过；非 HUNTER 误发 `0x2A8` 与真 HUNTER 切入 `0x2A8` 的实际表现待对应机型验证。
+- **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 31 套通过；非 HUNTER 误发 `0x2A8` 与真 HUNTER 切入 `0x2A8` 的实际表现待对应机型验证。补充（§135 复核）：未注册特权任务时 `0x2A8` 回调直接返回，不置位 `HunterModeActive`，在首次管理员设置注册任务前保持不检测。
 
 ## 120. 键盘背光自动熄灭超时 `0x1206` 回读与状态同步（2.23.13）
 
 - **背景**：此前只写 `0x1106`、不读 `0x1206`，导致外部修改超时后托盘菜单、概览磁贴与键盘页不同步，且冷启动恢复无法判断 EC 超时是否实际漂移。逆向核实 `PowerPolicyPlugin.dll!ReportKeyboardBacklightTime @ 0x03DF15..0x03DF33`：`0x00001206` 返回 `out[0] == 0` 且超时秒数为小端 `uint16(out[1] | (out[2] << 8))`。
 - **改动**：
-  - `State/HardwareSensors.cs`：`HardwareSensorSnapshot` 末尾新增 `int? KeyboardBacklightTimeout = null`（`TryParse` 同时兼容 `9/12/13/14/15/16` 字段）；新增纯函数 `ParseKeyboardBacklightTimeout`（校验 `Length >= 3`、`out[0] == 0`、`<= MaxTimeoutSeconds`）、`ReadKeyboardBacklightTimeout`（不支持时静默返回 `null`）与 `NoteWrittenBacklightTimeout`；`ReadAndStore` 读取并保留 `keep.KeyboardBacklightTimeout`，**不**覆写用户偏好 `HardwareSettings.KeyboardBacklightTimeout`。
+  - `State/HardwareSensors.cs`：`HardwareSensorSnapshot` 末尾新增 `int? KeyboardBacklightTimeout = null`（`TryParse` 同时兼容 `9/12/13/14/15/16` 字段）；新增纯函数 `ParseKeyboardBacklightTimeout`（校验 `Length >= 3`、`out[0] == 0`、`<= MaxTimeoutSeconds`）、`ReadKeyboardBacklightTimeout`（不支持时静默返回 `null`）与 `NoteWrittenBacklightTimeout`；`ReadAndStore` 读取并保留 `keep.KeyboardBacklightTimeout`，**不**覆写用户偏好 `HardwareSettings.KeyboardBacklightTimeout`（§135 复核将解析放宽为返回完整 `uint16`，`MaxTimeoutSeconds` 仅用于写入钳制）。
   - `State/DeviceStateReader.cs`、`Features/Keyboard/{KeyboardPage,KeyboardBacklightMenu,KeyboardBacklightController}.cs`、`ControlPanel/OverviewPage.cs`、`Privileged/PrivilegedHardware.cs`：`DeviceState` 暴露 `KeyboardBacklightTimeout`（新鲜快照优先、否则回落注册表）；写入与 `SnapshotPatchFor` 同步更新快照，避免写入后 UI 回弹。
   - `Features/Keyboard/BacklightScheduleService.cs` & `App/HelperApplicationContext.cs`：`ShouldRestoreBacklightAtStartup` 新增可选 `snapshotBacklightTimeout` / `storedTimeout`——若 `0x1206` 已可读且与存储值一致则跳过冗余补写；若不可读则维持保守补写。
   - `Features/Settings/HardwareSelfTestService.cs`：只读探针列表新增 `0x00001206`。
   - `verify.ps1`：补充 16 字段往返、15 字段向后兼容、`ParseKeyboardBacklightTimeout`、`SnapshotPatchFor("--apply-keyboard-backlight-timeout")` 与 `ShouldRestoreBacklightAtStartup` 断言。
   - `RELEASE_NOTES.md`：并入未发布的 `2.23.13` `Fixed:` 条目。
-- **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 31 套通过；部署新版 exe 后需在 `ZQC-P` 通过特权任务或自检核实 `0x1206` 实测返回值（尤其是常亮 `0` 的响应格式）。
+- **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 31 套通过；部署新版 exe 后需在 `ZQC-P` 通过特权任务或自检核实 `0x1206` 实测返回值（尤其是常亮 `0` 的响应格式）。补充（§135 复核）：本地 `ZQC-P` 真机回读 `0x1206` 返回 `0`（常亮）；非零超时值的回显与自检探针行仍待验证。
 
 ## 121. 接入触控板 `0E F0 00` 手势能力位图查询与门控（2.23.13）
 
@@ -3642,7 +3643,7 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
 - **背景**：逆向确认 Histen 外放/耳机存在双模与空间音频值，DTS:X Ultra 通过 `DtsApo4Service` 本地 RPC 控制；此前 DTS 暂缓、Histen 只识别 1–5。
 - **改动**：
   - `Hardware/SpeakerEffectController.cs`：新增 `HistenModeKind` 与 `ClassifyHistenSpeakerMode`（1–5 Preset、8 Stereo、11 Spatial）；新增 `HonorHpAPO\HonorAlgoMode` 探测与 `RemapHistenHeadphoneMode`（10–13 → 1–4、5 Spatial、越界 -1）；`ResolveBackendKind` 增加 `DtsXUltra` 第 4 优先级；`Name` 对 DTS 的 `Smart` 显示「自动」；`WriteDirect` 用户态写 DTS，`Write` 特权路径在无注册表后端时探测 DTS。
-  - `Hardware/DtsAudioRpc.cs`（新增）：实现 `DtsApo4Service` / `DtsApoControllerRpcEndpoint` / UUID `ebfbd919-9b6f-4f03-a7a7-b6357f2f2d7c` v1.10 的 `Proc 0/1/3/4`（Connect/Disconnect/SetOperatingMode/GetOperatingMode），20 字节上下文句柄，NDR 2.0 经 `LocalRpcClient`；`Read()` 同步读取、`Write()` 写入后回读校验；`ModeFor`/`ProfileFromMode` 映射（`Smart` ↔ 自动/8）；不启动或重启 `DtsApo4Service`；`IsAvailableCached` 未探测时返回 false，`ProbeDiagnostics` 对服务不存在永久缓存、瞬时失败 30 秒冷却重试；后台单飞预热并触发 `BackendResolved`。
+  - `Hardware/DtsAudioRpc.cs`（新增）：实现 `DtsApo4Service` / `DtsApoControllerRpcEndpoint` / UUID `ebfbd919-9b6f-4f03-a7a7-b6357f2f2d7c` v1.10 的 `Proc 0/1/3/4`（Connect/Disconnect/SetOperatingMode/GetOperatingMode），20 字节上下文句柄，NDR 2.0 经 `LocalRpcClient`；`Read()` 同步读取、`Write()` 写入后回读校验；`ModeFor`/`ProfileFromMode` 映射（`Smart` ↔ 自动/8）；不启动或重启 `DtsApo4Service`；`IsAvailableCached` 未探测时返回 false，`ProbeDiagnostics` 对服务不存在永久缓存、瞬时失败 60 秒冷却重试（可用模式 0–8，9+ 视为未就绪）；后台单飞预热并触发 `BackendResolved`。
   - `Features/Audio/AudioController.cs`、`AudioMenu.cs`、`AudioPage.cs`、`ControlPanel/ControlPanelForm.cs`、`App/HelperApplicationContext.cs`、`Features/Settings/HardwareSelfTestService.cs`：DTS 用户态优先、仅拒绝访问时走特权任务；`AudioMenu.Build` 使用 `CachedProfile` 并异步刷新 `DtsAudioRpc.Read`；面板在 DTS 探测完成后补建音频导航或扬声器卡片；自检输出 DTS 探测摘要。
 - **对抗自审**：DTS RPC 调用移出 UI 线程（`Task.Run`），菜单读取缓存；`BackendResolved` 订阅在 `FormClosed` 退订，经 pending 标志回 UI 线程；写入后回读校验；不重启服务避免打断音频。
 - **验证边界**：`verify.ps1` 覆盖 Histen 分类/重映射、DTS 模式映射、NDR 帧与后台探测重试守卫；DTS 真机切换与听感待 DTS 机型验证。
@@ -3666,3 +3667,84 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
   - `verify.ps1`：补充 `BuildCtrlWInputs`、`ParseSignedWord` 与充电器正值过滤断言。
 - **对抗自审**：释放修饰键避免粘滞；不重新按下避免焦点切换后卡键；`ParseSignedWord` 校验状态字节；负值过滤防止乘积为正。
 - **验证边界**：`verify.ps1` 覆盖纯函数断言；浏览器前台 Ctrl+W 与负值读数真机场景待验证。
+
+## 132. 复核修复：触控板能力位图校验、代际隔离、按类型重复抑制与角落修饰键（2.24.0）
+
+- **背景**：对未发布 `2.24.0` 触控板改动的审阅确认：① `0E F0 00` 查询回显（3 字节 `0E F0 00`）或 9 字节全零位图被当作有效位图保存，所有手势开关随之隐藏；② `InvalidateCache()` 清位图不触发 `CapabilitiesChanged`，已打开的触控板页保留旧门控；③ 旧 reader 在 `Restart()` 后完成读取仍可回写旧位图，覆盖新代际结果；④ 亮度手势路径未检查开关/能力位图，`Reapply()` 与运行时回调只按存储开关判断；⑤ 亮度/音量/控制中心共用 `_lastGesture`，交替报告可击穿 150 ms 重复抑制；⑥ 角落 Ctrl+W 未处理按住 Win/Ctrl，Win 会变成 Win+Ctrl+W、Ctrl 被注入的 Ctrl-up 清掉逻辑状态；⑦ 类注释仍称音量手势只能由固件处理。
+- **改动**：
+  - `Hardware/TouchpadVendorLink.cs`：新增 `IsPlausibleCapabilityReport`（至少 5 字节 = `0E F0` + 3 字节以上位图，且位图至少一位非零）；`TryStoreCapabilities` 拒绝回显与全零位图并保持“未知=全部支持”，不再隐藏全部手势。新增能力位图代际 `CapabilityGeneration` / `AdvanceCapabilityGeneration()`，`TryStoreCapabilities(report, generation)` 在 `CacheGate` 内拒绝过期代际。`InvalidateCache()` 持锁清位图并递增代际，清除前确实存有位图时在锁外触发 `CapabilitiesChanged`（try/catch 包裹）；事件 XML 注释说明可由 HID 读线程或清缓存线程触发，处理方必须自行切回 UI 线程。
+  - `Features/Touchpad/TouchpadBrightnessService.cs`：`StartCore` 捕获启动时的 `CapabilityGeneration`，经 `ReadDevice` → `ProcessGesture` 传给 `TryStoreCapabilities`；`Restart()` 取消旧 token 后调用 `AdvanceCapabilityGeneration()` 再启动新 reader；`await readTask` 后立即检查 `cancellation.IsCancellationRequested`。重复抑制改为按报告类型的 `_lastGestureByType` 字典与纯函数 `IsRepeatReport`：亮度路径在 `_actionLock` 内原子完成抑制与执行，控制中心/音量/角落经 `IsRepeat` 加锁调用。亮度分支在取 `_actionLock` 前先检查 `TouchpadGesturesController.IsActive(Brightness)`。
+  - `Features/Touchpad/TouchpadGesturesController.cs`：新增 `IsActive(gesture)`（存储开关 + 能力位图，位图未知时仍为 true）与纯函数 `ShouldHandleGesture(enabled, supported)`；`Reapply()` 跳过位图明确不支持的手势，不调用 `SetEnabled` 也不持久化默认值。类注释把“音量手势完全由固件处理”限定为已验证的机型/固件，并注明委托主机的型号以 `0E 04 01/02` 上报、由 `TouchpadBrightnessService` 转给 `StepVolumeFromTouchpad`，该路径尚未真机验证。
+  - `App/HelperApplicationContext.cs`：Control Center、音量、角落三个运行时回调改用 `TouchpadGesturesController.IsActive`，与亮度路径一致。
+  - `Features/Touchpad/WindowCornerActions.cs`、`Hardware/NativeMethods.cs`：新增 `VkLWin`/`VkRWin`/`VkLControl`/`VkRControl` 常量；`BuildCtrlWInputs` 增加左右 Win/Ctrl 检测：Win 按下返回空序列，`SendCtrlW` 返回跳过状态，由 `Apply` 记录日志且不注入任何键（不退回 `WM_CLOSE`，避免关闭整个浏览器窗口）；Ctrl 按下只注入 W down/up，不注入 Ctrl down/up 以保留物理 Ctrl 状态；Shift/Alt 仍先释放且不重按。
+  - `verify.ps1`：`TouchpadVendorLink.Discovery` 新增 42 条断言：3 字节回显/全零位图拒绝且保持默认可支持（7）、缓存失效与重启代际的旧回包拒绝及当前代际接受（6）、`InvalidateCache` 清除已存位图触发事件而无位图不触发（3）、交替亮度/音量/控制中心的按类型重复抑制（10）、`ShouldHandleGesture` 真值表（4）、`BuildCtrlWInputs` 按住左右 Ctrl/Win 与 Shift 组合（12）；套件数仍为 31。
+  - `RELEASE_NOTES.md`：上述修复并入未发布 `2.24.0` 既有触控板条目，不新增重复的 Fixed 条目。
+- **对抗自审**：
+  - 能力位图：`TryStoreCapabilities` 在 `CacheGate` 内比对并写入，代际读写同锁；旧 reader 即使 `ReadAsync` 已完成也会被代际拒绝，取消后完成的结果在取消检查处退出。`InvalidateCache()` 的 `CapabilitiesChanged` 在锁外触发，`ControlPanelForm.RequestTouchpadCapabilitiesRefresh` 只置 pending 并 `BeginInvoke`，无锁内重入或静态事件死锁。
+  - 重复抑制：亮度路径的抑制检查与亮度写入同在 `_actionLock` 内，控制中心/音量/角落经 `IsRepeat` 同锁；`_lastGestureByType` 只在该锁下访问；每种报告类型独立时间戳，交替报告不会重置抑制窗口；被抑制的报告不更新时间，窗口不延长。
+  - 能力门控：`IsActive` 在读线程只读存储开关与静态位图；`Reapply()` 仅跳过位图明确不支持的手势；位图未知（启动或设备变更后尚未收到 `0E F0` 回包）时 `IsGestureSupported` 仍返回 true，按旧行为写入并持久化全部手势，不等待查询结果、不阻塞启动。
+  - 角落关闭：Win 按下时不注入任何键，避免 Win+Ctrl+W 或释放 Win 触发开始菜单；Ctrl 按下时不注入 Ctrl-up，物理 Ctrl 状态保持；Shift/Alt 先释放且不重按，避免焦点切换后卡键。
+- **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 31 套全部通过（新增状态/纯函数断言 42 条）。未在真机复现：HID 变更后已打开触控板页的刷新时序、旧 reader 与重启 reader 回包的竞争、按住 Win/Ctrl 时浏览器角落 Ctrl+W 的实际输入结果、`0E 04` 主机音量手势与 `IsActive` 拒绝亮度/控制中心报告的实际路径；能力位图在无回包老固件上保持“未知=全部支持”仅由纯函数与状态断言覆盖。启动顺序注意：能力位图通常在首个 `0E F0` 回包前保持未知，此时 `Reapply()` 仍写入全部手势并保存默认值；这是有意保留的兼容行为，不在启动时等待位图。
+
+## 133. 复核修复：麦克风 LED 代际、DTS 可用性状态机与超时隔离（2.24.0）
+
+- **背景**：对未发布 `2.24.0` 音频/麦克风/DTS 改动的复核确认：① `Sync()` / `RefreshLedFromEndpoint()` 在 `GetMute()` 之后才读 `_stateEpoch`，并发 `OnNotify()` 可让旧静音状态带上新 epoch 通过守卫；② `Toggle()` 释放 `_gate` 后才写 LED，连续 F7 可能发出过期通知；③ DTS 探测把 `RpcAccessDenied`（Connect 或 GetOperatingMode）当瞬时失败，导致 `NeedsElevation` 分支不可达；④ 探测把 mode > 8 当受支持；⑤ 重叠后台探测可让旧失败覆盖新成功；⑥ 自检先用缓存 `IsAvailable` 再同步 `ProbeDiagnosticsSummary()`，可能报不支持但详情 `dts=ready`，麦克风受 5 秒冷却影响同理；⑦ DTS 托盘提权回调为空，缓存 profile 停在旧值；⑧ `Read()` / `Write()` 仅在 `service=absent` 时清理缓存，`Stopped` 等状态会让 `_cachedSupported` 永久为真；⑨ `ActiveBackend` 在注册表后端机型上也求值 `DtsAudioRpc.IsAvailableCached`；⑩ `SenaryPropertyStore` 写到一半返回 `NeedsElevation` 不记录部分提交；⑪ 设计文档 §129 写 30 秒冷却而代码是 60 秒；⑫ 发布说明把同轮自引入又修掉的条目重复列在 Fixed；⑬ `RPC_C_OPT_CALL_TIMEOUT` 对 `ncalrpc` 无效，死锁的 `DtsApo4Service` 可让面板永久忙碌；⑭ `AudioPage.ApplyProfileAsync` 缺 `try/finally` 释放 `_busy`；⑮ `Read()` / `Write()` 对 `_cachedProfile` 的竞争可让旧读取覆盖新写入；⑯ `ProbeSummaryCached` 与 `_hasCachedProbe` / `_cachedSummary` 为死代码；⑰ 瞬时失败无条件覆盖 `_cachedSupported`；⑱ `BackendResolved` 在探测 `try` 内触发，订阅方异常会污染成功结果；⑳ `BeginRebuild` 的待执行回调只检查 `IsDisposed`，滑出关闭中的面板可被重新打开。A19（`ObjectDisposedException` 属于 `InvalidOperationException`）与 S16（零长度 `I_RpcGetBuffer`）经复核不成立，不改动。
+- **改动**：
+  - `Features/MediaKeys/MicMuteService.cs`：新增 `TryReadMuteStable()`，在 `GetMute()` 前后各读一次 `_stateEpoch` 并最多重试 4 次（纯函数 `IsStableEpochSnapshot`），`Sync()` 与 `RefreshLedFromEndpoint()` 共用；新增 `_toggleLock` 串行化整个 `Toggle()`（含 LED 更新），`Dispose()` 仍只取 `_gate`；`UpdateLed()` 返回 `MicLedUpdateDecision`（`EvaluateLedUpdate` 纯函数），epoch 过期返回 `Superseded`，`Toggle()` 返回 `null` 不再发过期通知；`ShouldReportToggle` 供回归断言。`App/HelperApplicationContext.cs` 新增 `_micToggleNotificationLock`，将 `Toggle()` 与 `ShowMicrophoneNotification()` 放在同一串行段内，保证连续 F7 的通知顺序与最终状态一致。
+  - `Hardware/DtsAudioRpc.cs`：新增 `DtsProbeOutcome`、`DtsProbeResult`、`DtsAvailabilityState` 与纯函数 `ApplyProbeOutcome` / `IsSupportedMode`：mode 0–8（含 8 自动）受支持，9+ 为 `NotReady` 并清空可用性与 profile；`RPC_E_ACCESSDENIED`（Connect/GetOperatingMode）进入 `NeedsElevation` 可用态（`Available=true`，`IsConfirmedAvailable` / `IsAvailableCached` 为真，UI 显示扬声器卡片与菜单，`WriteDirect` 返回 `NeedsElevation` 触发提权）；服务不存在永久 `ServiceAbsent`，其它非运行状态 `ServiceStopped` 清理可用性与 profile 并进入 60 秒冷却；瞬时 RPC/异常 `TransientFailure` 保留上次确认的可用性与 profile；`Read()` / `Write()` 对任何非运行状态调用 `StoreProbe`，服务查询异常也记录瞬时失败。`Read()` 捕获 `TryOpenSession` / `TryGetMode` 的 RPC 状态：`RpcAccessDenied` 时不改缓存、直接返回 `CachedProfile`（`ShouldFallbackToCachedProfile`），使 NeedsElevation 下的面板仍选中已确认或缓存的模式；成功读取 mode 0–8 走 `StoreReadObservation` 写回 Ready 与 profile，读取 mode 9+ 则按同一 profile 代际守卫写入 `NotReady` 并返回 `null`，模式 7 等合法无预设值返回 `null` 并清掉旧缓存，避免陈旧模式残留。后台探测携带 `probeId`，`StoreProbe` 忽略非活跃探测结果；直接 `ProbeDiagnostics()`、成功 `Read()`、非运行状态与成功 `Write` 等直接观测递增 `_activeProbeId` 覆盖旧后台结果。`StoreProbe` / `StoreReadObservation` / 成功 `Write` 递增 `_profileGeneration`，`Read()` 捕获代际并在写回缓存前用 `ShouldStoreCachedProfile` 校验，防止过期读取覆盖新写入；`Read()` 用 `_readInFlight` 单飞（重入返回 `CachedProfile`）避免挂死服务累积线程；`RecordConfirmedProfile()` 供提权成功后写入已确认 profile。删除 `ProbeSummaryCached()` 与 `_hasCachedProbe` / `_cachedSummary`；`BackendResolved` 在探测 `try/catch` 之后由 `RaiseBackendResolved()` 逐订阅方 `try/catch` 调用，单个订阅方异常不再破坏成功探测。
+  - `Hardware/SpeakerEffectController.cs`：`ResolveBackendKind` 增加 `Func<bool>` 重载，`ActiveBackend` 仅在没有注册表后端时调用 `DtsAudioRpc.IsAvailableCached`；新增 `ProbeForSelfTest()`，先判注册表后端（有则跳过 DTS），否则同步探测一次 DTS 并用同一结果返回分类与详情；`ProbeDiagnosticsSummary()` 改为委托该方法；特权 `Write` 用 `ProbeDiagnostics().Available`。
+  - `Hardware/MicrophoneSceneController.cs`：新增 `ProbeForSelfTest()`，绕过 5 秒失败冷却，本次各探测一次 Realtek/Elevoc/IPropertyStore/ForteMedia，同一份结果同时决定后端分类与详情字符串，并在命中时写入缓存、清理失败时间；`BackendResolved` 也改为逐订阅方 `try/catch`。
+  - `Features/Settings/HardwareSelfTestService.cs`：音频自检改用 `SpeakerEffectController.ProbeForSelfTest()` 与 `MicrophoneSceneController.ProbeForSelfTest()`，不再先用缓存 `IsAvailable` 再二次同步探测；详情与分类来自同一次探测，麦克风命中后 `Read()` 只走已缓存后端。
+  - `Features/Audio/AudioController.cs`：DTS 用户态写入在 `Task.Run(...).WaitAsync(5 秒)` 上等待，`TimeoutException` 映射为面板 `Failed` 并记录日志（菜单路径记录后返回）；读取不额外套 `WaitAsync`，由 `DtsAudioRpc.Read()` 的单飞约束避免累积挂起线程，UI 调用方已在后台线程执行；面板路径提权成功后调用 `DtsAudioRpc.RecordConfirmedProfile(profile)`；菜单提权 `onApplied` 记录已确认 profile 并异步 `DtsAudioRpc.Read()` 刷新缓存。
+  - `Features/Audio/AudioPage.cs`：`ApplyProfileAsync` 补 `try/catch/finally`，异常转为失败状态，`finally` 释放 `_busy`，与 `ApplyMicrophoneAsync` 一致。
+  - `Hardware/SenaryPropertyStore.cs`：`writtenTargets` / `activeDeviceId` 提到外层作用域；可选键读取、`SetValue`、`Commit` 返回 `E_ACCESSDENIED` 时先 `LogPartialCommit` 再返回 `NeedsElevation`；`UnauthorizedAccessException` 捕获分支同样补记部分提交。
+  - `ControlPanel/ControlPanelForm.cs`：新增纯函数 `CanRunPendingReopen(disposed, hiding, closeAllowed, visible)`；`BeginRebuild` 的 `BeginInvoke` 回调先重置 `_reopenPending`，再按 `IsDisposed || IsHiding || _closeAllowed || !Visible` 拦截，滑出关闭中的面板不会被重新打开。
+  - `docs/control-panel-design.md`：§129 的 DTS 冷却时间改为 60 秒并注明可用模式 0–8。
+  - `verify.ps1`：补充 epoch 快照/`MicLedUpdateDecision`/`ShouldReportToggle`、DTS 模式 8/9 边界与 60 秒冷却边界、`ApplyProbeOutcome` 全部转移（Ready/NeedsElevation/Stopped/NotReady/Absent/TransientFailure）、探测代际与 profile 代际、`ResolveBackendKind(Func)` 短路、`RecordConfirmedProfile`、`CanRunPendingReopen` 断言。
+  - `RELEASE_NOTES.md`：`Dts/Histen/自检` 等本轮修复并入未发布 `2.24.0` 的既有 Added 条目，两条重叠的麦克风 LED Fixed 条目合并为一条，剩余同轮触控板能力条目并入既有 Added 条目，不新增重复 Fixed。
+- **对抗自审**：
+  - 麦克风：锁序固定为 `_toggleLock` → `_gate` / `_ledLock`，Dispose 只取 `_gate` 且不等待 `_toggleLock`，慢 BIOS 写入不会阻塞退出；`TryReadMuteStable` 在同一 `_gate` 临界区内用前后 epoch 判定，`OnNotify` 在锁外递增 epoch 会被识别并丢弃/重试；`Toggle()` 串行后自身与通知顺序一致，只有真正被外部更新覆盖时才返回 `null`（`Superseded`）；`ShowNotification` 仅 `BeginInvoke` 不阻塞，通知锁内无 UI 等待；连续 F7 会经 `_toggleLock` 等待前一次 BIOS LED 写入完成以保持通知与最终状态有序，Dispose 与音频引擎回调不受影响。
+  - DTS：所有缓存字段在 `CacheGate` 内读写；活跃探测代际与后台任务清理代际分开（`_activeProbeId` / `_inFlightProbeId`），直接探测递增代际不会让后台 finally 无法清标志；`ApplyProbeOutcome` 纯函数无锁外状态，`BackendResolved` 在锁外且逐订阅方捕获异常；`Read` 单飞标志由 `finally` 复位，`WaitAsync` 只解除 UI 等待而不取消 native 调用（注释说明）；profile 写回先比较代际，`RecordConfirmedProfile` 同样递增代际；不修改任何 RPC 协议常量或服务启停行为。
+  - 自检：扬声器与麦克风各自只做一次同步探测，结果同时用于分类与详情；注册表后端存在时不触发 DTS 懒探测，避免后台探测重复与卡顿；麦克风自检绕过冷却不影响后续后台探测缓存。
+  - 面板与写入：`AudioPage` 异常路径经 `finally` 恢复 `_busy`；提权成功回调先写确认 profile 再异步读取，即使 user-mode `Proc 0` 被拒绝读取失败也保留已确认值；`SenaryPropertyStore` 部分提交日志覆盖 `NeedsElevation` 与异常分支；`BeginRebuild` 在 UI 线程一次性重置 pending 并检查真实窗口状态。
+- **验证边界**：`dotnet build` 0 警告 0 错误；`verify.ps1` 31 套全部通过（本轮新增纯函数/状态断言，覆盖上述边界与转移）。未在真机复现：真实 DTS 设备的 `RpcAccessDenied` 提权与 mode 9+ 行为（含 NeedsElevation 下 `Read()` 回退缓存、读取 mode 9+ 清理可用性）、挂死 `DtsApo4Service` 下 5 秒写入超时/单飞读取的实际恢复、连续 F7 物理按键的通知顺序与 LED 最终状态、Senary 多端点写入中途 `E_ACCESSDENIED` 的部分提交日志、自检在真实机型上的扬声器/麦克风一致性、以及滑出动画中触发重建的窗口竞争。
+
+## 134. 复核修复：AMD ADL 探测隔离、回读校验、崩溃备份与状态恢复（2.24.0）
+
+- **背景**：对未发布 `2.24.0` 的 AMD ADL 白点护眼与 BIOS 校色写入复核确认：① `ProbeDiagnostics()` 无条件调用 `ProbeLocked()`，会在真机护眼生效时因自检的瞬时失败把已确认缓存降级并对后续 `Sync` 回退 GDI；② 后端切换与 HDR 路径忽略 `RestoreAmdAdlLocked` 失败，新后端成功还会清掉恢复错误；③ `SyncAmdAdlLocked` 的早退只看 `_adlApplied` 与温度，失败后仍报告已应用且不重试，关闭分支也会留下陈旧 `_applied`；④ `GamutSet` 返回 `ADL_OK` 就直接计为已应用，没有按不变量 7 回读校验，失配时可能留下已染色却无恢复路径的屏幕；⑤ 原始 `ADLGamutData` 仅存在内存，进程崩溃/被杀后丢失，下次启动会把染色状态当原始值备份；⑥ 断开显示器的旧备份永远恢复失败，显示索引复用还会把旧显示器数据写到新显示器；⑦ 枚举摘要记录最后一个 `GamutCaps` 成功者（包括不支持机型）而非第一台支持显示器；⑧ 缺少 ADL 导出被当作瞬时失败每 30 秒重试，与缺少 DLL 不一致；⑨ `BiosColorCalibration.WriteAtomicallyWithVerify` 在 `File.Replace` 返回后才置 `replacedExisting`，若替换中途抛错（原文件已移入 `.bak`、目标缺失）不会回滚；⑩ 空枚举/瞬时枚举失败与真正不支持都映射成「此屏幕不支持」，且 `Failed` 与 `Unavailable` 无区分。复审进一步确认：⑪ `EnsureOriginalBackupLocked` / `FindSavedKeyForDisplayLocked` 对同索引条目直接复用，未检查身份相容，未清理的异屏条目会被当前显示器冒用并在失配回滚/退出时写错原始值；⑫ HDR 分支丢弃恢复失败结果并只报 HDR 文案；⑬ 空身份保存条目在当前身份不可靠时也会被当作陈旧清理；⑭ `Apply` 打开 ADL 会话失败返回 `Unavailable`，被映射成「不支持」而不是驱动失败。此前 §130 所写「切后端与退出路径检查 `Restore()` 返回值」与当时实现不符，以本节修复后的行为为准。
+- **改动**：
+  - `Hardware/AmdAdlWhitePoint.cs`：
+    - 探测：新增非缓存 `ProbeFresh()` 供 `ProbeDiagnostics()` 使用，只打开独立会话枚举并返回摘要，不改 `_available` / `_probedPermanently` / `_lastTransientProbeTick`；`ProbeLocked()` 仍用同一结果更新缓存。新增结构化 `OpenFailure`（`LibraryAbsent` / `ExportsMissing` / `InitializationFailed`），缺 DLL 与缺导出均永久缓存，`ADL_Main_Control_Create` 失败和初始化异常保持瞬时 30 秒重试，不再比较错误字符串。
+    - 枚举与摘要：新增 `CapsAccumulator` 记录首个可支持显示器的 caps（`FirstCapable`）以及首个观测 caps（`FirstObserved`），摘要优先报告首个支持显示器，无支持显示器时只报首个观测值；枚举返回全部映射显示器、`Complete`（所有适配器枚举调用成功且存在映射显示器）与 `CapabilityKnown`（所有 `GamutCaps` 查询成功），用于区分无支持显示器、无显示器/枚举失败与能力未知。
+    - 回读与回滚：`GamutSet` 成功后调用 `GamutGet(..., GamutRefSource)`，仅当 `MatchesWhitePoint`（`Feature` / `PredefinedGamut` 精确相等，`WhitePointX/Y` 允许 `WhitePointReadbackTolerance = 2` 量化误差）通过才计入 `Applied`；失配或回读失败时立即按保存的原始值恢复该显示器，恢复成功才从备份移除，失败则保留备份等待下次恢复。`Apply` 打开 ADL 会话失败记录原因并返回 `Failed`，不再与真正不支持的 `Unavailable` 混用。
+    - 崩溃安全备份：在 `%LocalAppData%\HonorMagicBookHelper\amd-adl-whitepoint.bin` 持久化每个显示器的原始 `ADLGamutData`，写入格式带 `ADLWP001` 魔数、条目数、适配器/显示器索引、显示身份字符串与 44 字节原始数据；`WriteBackupAtomically` 先写同目录临时文件、`Flush(flushToDisk: true)` 后 `File.Move(overwrite: true)` 覆盖，序列化/反序列化限制条目数、身份长度并拒绝坏魔数、截断、尾随字节、重复索引与非法 UTF-8。`Apply` 在每次 `GamutSet` 前先落盘原始值（落盘失败跳过该显示器写入），`EnsureBackupLoadedLocked` 启动按需加载；`EyeCareService.Start` 在读取设置前调用 `Restore()`（护眼关闭也会恢复），`Apply` 写新值前也先恢复遗留备份；恢复成功移除条目，全部清空删除备份文件。
+    - 身份匹配与陈旧清理：显示身份由适配器 PNP 字符串（回退适配器名）与 `ADLDisplayInfo` 的显示器名、厂商名、连接器编号组成（`ADLAdapterInfo` / `ADLDisplayInfo` 字段偏移按 AMD SDK 结构布局，适配器结构 0x624、显示器结构 0x228 与既有字段对账）；名字均为空时身份为空并回退索引匹配。`MatchBackupDisplays` 先匹配相同索引且身份相容的条目，再按非空身份匹配重编号后的显示器，重复型号优先精确索引并保证一对一；只有 `Complete` 且当前显示器身份都可靠时才把未匹配条目判为 `Stale` 移除（空枚举、`DisplayInfoGet` 失败、身份缺失都保留为 `Unknown` 等待重试，空身份保存条目同样要求当前身份全部可靠才清理）。`EnsureOriginalBackupLocked` 与 `FindSavedKeyForDisplay` 复用同索引条目时也要求 `IdentityCompatible`；同索引已有身份不相容的未清理条目时记录错误并跳过该显示器写入，不覆盖备份也不调用 `GamutSet`。跨索引重映射只允许移动未被任何当前枚举显示器占用的旧键（`SelectRemapKeyForDisplay` 接收 `currentDisplayKeys`），否则同身份重复显示器会互相夺走本轮刚写入的备份，另一台屏幕最终无原始值可恢复；无法重映射时按当前索引采集自己的原始值。恢复按当前匹配索引写入，因 `GamutSet` 失败保留的条目在后续 `Apply` 时按身份重映射索引并持久化。新增 `HasPendingOriginals` 供 `EyeCareService` 在退出和状态判断时感知尚未恢复的备份。
+  - `Features/EyeCare/EyeCareService.cs`：`Start()` 在 `SyncLocked` 前调用 `AmdAdlWhitePoint.Restore()`，`Dispose()` 在 `_adlApplied` 或 `HasPendingOriginals` 时尝试恢复。两处后端切换（切回 Intel 1D LUT 与回退 GDI）检查 `RestoreAmdAdlLocked` 返回值，失败时设置本地化恢复失败文案、`_applied = false` 并直接返回 `EyeCareOutcome(false, ...)`，不继续应用新后端并保留 `_adlApplied`；成功时清除旧错误。`RestoreAmdAdlLocked` 恢复成功清 `_adlApplied` 与 `_applied`，失败保持 `_adlApplied = true`、`_applied = false`。`SyncAmdAdlLocked` 的复用判断抽为纯函数 `CanReuseAmdAdlState(force, adlApplied, applied, gammaError, savedTemperature, temperature)`，要求非强制、`_adlApplied`、`_applied`、`_gammaError is null` 且温度一致；`!wantEyeCare` 分支在无待恢复状态时清 `_applied`，有 `HasPendingOriginals` 时也尝试恢复；失败后若仍有待恢复备份则保持 `_adlApplied` 为真；HDR 分支同样检查 `RestoreAmdAdlLocked` 返回值，恢复失败时返回恢复失败文案并保留待恢复状态，而不是只报 HDR 文案；其余错误文案按 `HdrActive` / `NoDisplay` / `Failed`（驱动未应用）/ 其它（不支持）区分，新增「Экран не найден. / No display was found. / 未找到可用的显示器。」、「Не удалось применить настройку оттенка экрана. / Could not apply the screen tint adjustment. / 无法应用屏幕护眼调节。」与恢复失败文案。顺带为 `SyncOneDLutLocked` 复用判断补 `_gammaError is null` 与 `(!wantEyeCare || _applied)`，避免失败后假报已应用，同时保留仅舒视显示（`wantEyeCare=false`）时 `_applied=false` 的正常行为。
+  - `Hardware/BiosColorCalibration.cs`：`WriteAtomicallyWithVerify` 在调用 `File.Replace` 前先置 `replacedExisting = true`，回滚由 `!verified && File.Exists(backupPath)` 守卫，`File.Replace` 在移动原文件后抛错也会经 `restoreBackup` 把 `.bak` 移回目标（默认 `File.Move(backup, target, overwrite: true)`）并清理临时文件；新增可选 `replaceFile` 回调仅供回归模拟部分替换失败。
+  - `verify.ps1`：`HardwareSelfTestService.SanitizedIds` 套件补充回读容差/字段失配、结构化打开失败分类、caps 摘要取首个支持显示器、身份字符串与固定 ANSI 读取、`ProbeDiagnostics` 经反射核对不修改缓存字段、`CanReuseAmdAdlState` 真值表、备份序列化往返与坏魔数/截断/尾随字节/超限计数/负长度拒绝、原子写入与覆盖无残留临时文件、`MatchBackupDisplays` 重编号身份匹配/陈旧判定/不完整与空枚举不清理/身份缺失不清理/索引回退/重复型号匹配/断开清理等断言，同索引身份不相容时 `IsSameIndexBackupCompatible` 与 `FindSavedKeyForDisplay` 拒绝复用且不落入陈旧清理的断言，以及 `SelectRemapKeyForDisplay` 对两台同身份当前显示器不得互夺备份、空置旧键仍可身份重映射、当前显示器占用键不得重映射的断言；`BiosColorCalibration` 套件新增第 7 项，模拟 `File.Replace` 已把原文件移入 `.bak` 后抛错并断言原文件恢复、无 `.bak` 与 `.tmp` 残留。
+  - `RELEASE_NOTES.md`：本轮修复并入未发布 `2.24.0` 既有 AMD ADL Added 条目与 `BiosColorCalibration.WriteAtomicallyWithVerify` Fixed 条目，不新增重复条目；`docs/control-panel-design.md` 追加本节，并在此说明 §130 关于后端切换检查恢复返回值的旧表述已由本轮修复对齐，不回头改写旧章节。
+- **对抗自审**：
+  - 探测：`ProbeDiagnostics` 仅调用 `ProbeFresh()`，不触碰任何静态缓存字段，不改变 `_probedPermanently` 与瞬时冷却时间戳；`Gate` 仍串行化所有 ADL 会话创建/销毁；缺失 DLL 与缺失导出均永久缓存，初始化失败与异常保持瞬时重试。反射断言在自检无 AMD 库时也能验证诊断调用前后缓存字段一致。
+  - 备份与匹配：所有 `SavedOriginals` 读写都在 `Gate` 内，`EyeCareService._gate` 为外层锁且 `AmdAdlWhitePoint` 从不回调 `EyeCareService`，锁序固定无死锁；每次 `GamutSet` 前先持久化原始值，持久化失败绝不写入；恢复/失配回滚只有在 `GamutSet` 返回 `ADL_OK` 后才移除条目，陈旧条目仅在枚举完整且当前身份可靠时移除，空枚举/失败枚举/身份缺失保留为 `Unknown` 并返回 `false`，不会静默丢弃原始值；同索引存在身份不相容的旧条目时 `EnsureOriginalBackupLocked` 跳过写入且不覆盖备份，`FindSavedKeyForDisplay` 同样拒绝复用，防止失配回滚/退出把旧屏数据写到新屏；同身份重复显示器仅按空闲旧键重映射已有备份，属于任一当前枚举显示器的键（包括本轮刚采集的键）不会被另一台按身份夺走，确保每台被写入的显示器都有自己的原始值；`Apply` 继承 `_adlApplied` 或 `_adlApplied` 与待恢复标志联动，使失败后的禁用与退出仍重试恢复；启动先恢复再同步，崩溃后重启不会把染色值当原始值。
+  - 回读：只有 `GamutGet` 成功且 `MatchesWhitePoint` 通过才计入 `Applied`；失配立即用保存的原始值恢复该显示器，恢复成功清备份、失败保留备份并让 `EyeCareService` 通过 `HasPendingOriginals` 维持重试；部分显示器成功时返回实际成功数，全部失配且恢复成功时返回 `Failed` 且无遗留备份；`MatchesWhitePoint` 用 `long` 差避免整数溢出。
+  - 护眼状态：后端切换恢复失败直接返回错误，不触碰新后端，保留 `_adlApplied` 与备份供下次重试；HDR 路径若旧白点恢复失败返回恢复失败文案并保留 `_adlApplied`/待恢复备份，只有恢复成功或无需恢复时才显示 HDR 文案；`RestoreAmdAdlLocked` 失败不再留下 `_applied=true`；复用守卫同时检查 `_adlApplied`、`_applied`、`_gammaError`、温度和 `force`，失败后下一次非强制同步会真正重试；`SyncOneDLutLocked` 守卫在仅舒视显示时不会因 `_applied=false` 反复重写。`Start` 的恢复调用在 `_gate` 内且 `Restore()` 无待恢复文件时快速返回，不访问 ADL 库。
+  - 原子写入：回滚在 `File.Replace` 调用前布防、以 `.bak` 实际存在为条件，部分替换失败可恢复原文件；回滚失败保留 `.bak` 且不删除；仅在校验成功或回滚成功时清理 `.bak`，临时文件始终在 `finally` 清理。
+- **验证边界**：`dotnet build` 0 警告 0 错误；`verify.ps1` 31 套全部通过（新增上述纯函数、状态、序列化/原子文件、同索引身份冲突匹配与模拟部分替换断言）。未在真机 AMD 锐龙硬件验证：真实 `GamutGet` 回读值与 2 单位容差是否足够、`ADLDisplayInfo`/`ADLAdapterInfo` 名称与连接器偏移在不同驱动/机型下是否稳定、跨重启或扩展坞切换后的身份匹配与陈旧清理实际效果、同索引冲突条目在真机拓扑切换下的跳过行为、同身份重复显示器在真实 ADL 枚举中的逐屏备份与恢复（当前由 `SelectRemapKeyForDisplay` 纯函数断言覆盖）、进程被杀后备份文件在真实驱动上的恢复、真实 `File.Replace` 报 `ERROR_UNABLE_TO_MOVE_REPLACEMENT_2` 的路径（当前由回调模拟覆盖）、以及各失败路径的用户界面提示文案；完整枚举与 `GamutCaps` 能力位仍待 AMD 真机验证。后端切换失败、HDR 恢复失败与关闭路径 `_applied` 清理由纯函数守卫断言与代码路径审查覆盖，未在真机上注入 ADL 恢复失败验证界面状态转换。
+
+## 135. 复核修复：服务状态与归属清理、超时回读放宽、0x2A8 回读合并与电池/键盘状态一致（2.24.0）
+
+- **背景**：对未发布 `2.24.0` 的服务、传感器、事件、键盘与电池路径做缺陷复核，确认服务混合恢复计数未展示、预禁用服务被误记为助手禁用、组标记与保存的启动状态在成功恢复后未清理、`0x2A8` 每 500 ms 触发强制传感器回读、`0x1206` 读取被 300 s 上限截断、安全服务仅结束进程却显示禁用失败、键盘超时回滚读注册表旧值、电池 `(0,0)` 过渡态在托盘菜单/页面回滚仍读存储模式，以及自检缓存快照漏掉超时字段等问题。§132–§134 的触控板、音频/DTS 与 AMD ADL 改动保持不变并回归通过。
+- **改动**：
+  - `Features/HonorServices/ServicesPage.cs`：`FormatOperationLine` 在核心服务 `Services > 0` 且 `Kept > 0 || External > 0` 时把 `FormatLeftSummary` 追加到「已恢复 / 部分已恢复」行（核心与安全分支都覆盖）；安全服务禁用时先按 `hasError` 判定，`Services == 0` 但 `ProcessesStopped > 0` 的成功操作改为显示「已结束进程」，仅 `hasError && ProcessesStopped == 0` 保留「禁用失败」；`RunAsync` 在应用成功后若结果带 `Kept/External` 则用 `FormatLeftStatus` 显示状态行，不再只显示 `SetApplied`。
+  - `State/HardwareSensors.cs`：抽出 `KeepWrittenSettings`，`keep` 缓存中所有可空字段（背光模式、超时、充放电阈值、性能模式、Fn Lock、开盖开机）在缓存缺失（旧 9/12/13/15 字段快照或瞬时读取失败）时改用刚读到的值，不再用 `null` 覆盖新鲜读数；`ParseKeyboardBacklightTimeout` 只校验长度与状态字节并返回完整 `uint16`，`KeyboardBacklightController.MaxTimeoutSeconds` 仅用于 `ClampTimeout` 写入钳制，外部工具设置的 600 s/65535 s 能正确显示与恢复（`TimeoutName` 的默认分支支持任意数值）。`KeyboardBacklightController` 更新常量注释。
+  - `Features/HonorServices/ServicesController.cs` 与 `State/HardwareSettings.cs`：新增按服务记录的 `HonorCoreServicesChangedByHelper` / `HonorSecurityServicesChangedByHelper` 名称列表，归属判定只认显式按服务名称（旧版只有组标记时用 `SelectLegacyHelperChangedNames` 惰性迁移：仅当组内全部已安装服务当前都处于 `Disabled` 时才把保存的非禁用启动值视为未完成的分组禁用并迁移，否则写入空名称列表，陈旧记录按用户自行禁用处理）；`TryDisableAutostart` / `CaptureStartState` 在实际当前启动类型为 `Disabled` 且服务不在按服务归属列表内时记录 `Disabled` 并覆盖陈旧的 2/3 保存值，`ShouldMarkHelperChanged` 不再把这类预禁用服务标记为助手归属；`RestoredStartType` 仅对归属服务信任保存值，未归属服务即使有陈旧非禁用记录也保持禁用或保留当前非禁用值，`TryRestoreAutostart` 同样只在归属时使用保存的延迟自启动标志；`EnableAll` 追踪各服务恢复结果，成功/跳过（含未安装、二进制缺失、保持禁用、外部改动）后从名称列表和 `HonorServiceStartState` 移除对应项，全部成功（无 `Failed`）时清除组标记与名称列表；失败项保留记录与标记以便重试。新增纯函数 `CapturedStartType`、`RestoredStartType`、`ShouldMarkHelperChanged`、`SelectLegacyHelperChangedNames`、`ContainsHelperChangedName`、`AddHelperChangedName`、`RemoveHelperChangedNames`、`RemoveSavedStartStates` 供回归断言。
+  - `App/HelperApplicationContext.cs`：新增 `RequestSilentModeRefresh` / `DrainSilentModeRefreshAsync`，`0x2A8` 静默回读改走非强制 `RefreshSensorsAsync`，按现有 5 秒传感器节流窗口延迟执行而非强制插队；窗口内重复事件合并为一次待执行回读，窗口结束时仍覆盖最新状态以保留 HUNTER 检测，忙碌或节流时保留 pending 标记（无特权任务时仍直接返回，不置位 `HunterModeActive`，见 §119 补充）。新增纯函数 `SilentModeRefreshDelayMilliseconds`。
+  - `Features/Keyboard/KeyboardPage.cs`：新增 `DisplayedTimeout(DeviceState)`，键盘背光超时的忙碌恢复、失败/拒绝回滚与 `previous` 捕获改用 `DeviceState.Read()` 的显示值，不再直接读可能过期的 `HardwareSettings`；`ApplyLevelAsync` 的忙碌恢复与 `previous` 同样改用 `DeviceState.Read().Backlight` 保持一致。
+  - `State/DeviceStateReader.cs`、`Features/Battery/{ProtectionMenu,Page,PowerAlertService}.cs`：抽出纯函数 `ResolveBatteryMode(fresh, start, end, stored)`（新鲜 `(0,0)` 返回 `null`，未知阈值对回落存储模式，旧行为保持）；托盘充电限制子菜单的勾选与「临时充满一次」资格、电池页 `ApplyAsync` 的 `previous` 和 `ToggleOneTimeFullChargeAsync` 的当前模式统一读取 `DeviceState.Read().BatteryMode`，不再绕过过渡态直接读存储模式；`PowerAlertService` 新增纯函数 `ChargerAlertCeiling(oneTimeFullChargeActive, mode)`，低电量充电器告警上限在非临时充满分支改用 `DeviceState.Read().BatteryMode`，未知/过渡态回落 100%，临时充满仍固定按 100% 处理。
+  - `Features/Settings/HardwareSelfTestService.cs`：抽出 `FormatCachedSnapshotSummary` 并在末尾追加 `timeout=<秒>`（缺失输出 `timeout=n/a`），`AppendCachedSnapshotSummary` 使用该格式化结果。
+  - `verify.ps1`：`HardwareSensorSnapshot` 套件更新并扩充 `0x1206` 与 `KeepWrittenSettings` 断言（600→600、65535→65535、写入钳制 600/65535→300、旧缓存/缺失可空字段保留全部新鲜读数：背光模式、阈值、性能模式、Fn Lock、开盖开机与超时）、缓存摘要 `timeout=60`/`timeout=n/a`、`KeyboardPage.DisplayedTimeout` 与 `SilentModeRefreshDelayMilliseconds` 3 项；`HonorServices.ParsingAndFormatting` 套件新增核心/安全混合恢复计数、部分恢复追加、安全禁用仅结束进程/错误分支、按服务归属捕获/恢复、陈旧记录与旧迁移判定（含 saved=2 + current=4 + 无归属名称→捕获为 Disabled 且不标记）以及服务归属/名称列表/保存状态清理断言；`BatteryProtectionController` 套件新增 `ResolveBatteryMode` 5 项断言，`HardwareSensorSnapshot` 套件补充 `PowerAlertService.ChargerAlertCeiling` 4 项断言。
+- **文档记录与边界**：
+  - §115 行内注明 `chargerW=` 拼接已在 §116 移除；§120 行内注明解析已放宽为完整 `uint16`，并记录本地 `ZQC-P` 真机回读 `0x1206` 返回 `0`（常亮），非零超时值回显与自检探针行仍待验证；§119 行内补充无特权任务时 `0x2A8` 不检测。
+  - `Privileged/PrivilegedHardware.cs` 的 120 秒结果超时覆盖最多 127 个 BIOS 校色块读取，属于既有设计边界：固件逐块耗时未在真机全量测量，若每块耗时偏高可能触及上限，本轮不改协议与超时常量，仅记录待真机测量。
+  - `Features/Settings/HardwareSelfTestService.cs` 将非零 WMI 返回状态标为 `unsupported (code N)` 属既有设计（该状态也可能来自 BIOS 拒绝而非机型不支持），文案示例不够精确，本轮不改代码，仅在文档记录。
+  - `verify.ps1` 与 `dotnet build` 的验证边界：上述纯函数、状态与文案断言已覆盖；未真机复现的包括服务混合组（预禁用 + 成功禁用）且保存记录丢失后的恢复、成功恢复后再次手动禁用的时钟窗口、旧版组标记迁移时「组内全部已安装服务当前已禁用」对所有服务都曾被用户手动禁用的误判可能（该启发式已在文档注明，正常完成恢复后仍有服务运行时不会误迁移）、0x2A8 周期事件与 5 秒节流/异步读取重叠时的实际节流、外部工具设置 >300 s 超时后键盘页按钮选中态（页面只提供 0/15/30/60/300 选项，概览显示实际值）、电池 `(0,0)` 过渡态在托盘菜单展开瞬间的竞态，以及 127 块 BIOS 校色全量读取的实际耗时。

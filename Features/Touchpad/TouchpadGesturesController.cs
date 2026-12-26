@@ -31,7 +31,7 @@ internal enum TouchpadEdgeGesture : byte
 /// like haptics, is reset when the device reconnects and after sleep,
 /// so it has to be reapplied.
 ///
-/// Verified on a live device (Goodix HID\TOPS010, COL07) for brightness and volume:
+/// Verified on one live device (Goodix HID\TOPS010, COL07):
 ///
 /// - Brightness gesture enabled (0E 07 01) - the firmware sends input reports
 ///   0E 03 &lt;direction&gt;, which <see cref="TouchpadBrightnessService"/> handles.
@@ -39,11 +39,13 @@ internal enum TouchpadEdgeGesture : byte
 /// - Brightness gesture disabled (0E 07 00) - there are no reports at all, the handler stays silent.
 ///   No action duplication occurs: the flag merely opens and closes the
 ///   event source, and only our code decides whether to change the brightness.
-/// - The volume gesture (0E 08) works entirely inside the firmware: when swiping along
-///   the right edge the volume changes, but on none of the collections available from user
-///   mode (col02 Consumer Control, col04, col05, col06, col07) does any
-///   input report appear. Handling it in HonorMagicBookHelper
-///   is unnecessary and, apparently, impossible - it is enough to enable and disable the flag.
+/// - On that unit and firmware, the volume gesture (0E 08) also works entirely inside
+///   the firmware: when swiping along the right edge the volume changes, but on none of
+///   the collections available from user mode (col02 Consumer Control, col04, col05,
+///   col06, col07) does any input report appear. Models that delegate volume to the host
+///   instead report 0E 04 01/02, which <see cref="TouchpadBrightnessService"/> forwards
+///   to the host volume step and the volume gesture switch gates. That host-side path
+///   has not been verified on live hardware.
 ///
 /// Control Center (0E 09) and the corner press (0E 0A) are two output subcommands, and their
 /// incoming reports differ. A two-finger swipe from the right edge arrives as 0E 0A 03, but
@@ -79,6 +81,18 @@ internal static class TouchpadGesturesController
     internal static bool IsEnabled(TouchpadEdgeGesture gesture)
         => HardwareSettings.GetTouchpadEdgeGesture(gesture) ?? true;
 
+    /// <summary>
+    /// True when the gesture is switched on and supported by the firmware capability
+    /// bitmap (or the bitmap is still unknown). Runtime report handlers use this instead
+    /// of the stored switch alone so a report for a gesture the firmware does not
+    /// support cannot trigger an action.
+    /// </summary>
+    internal static bool IsActive(TouchpadEdgeGesture gesture)
+        => ShouldHandleGesture(IsEnabled(gesture), TouchpadVendorLink.IsGestureSupported(gesture));
+
+    internal static bool ShouldHandleGesture(bool enabled, bool supported)
+        => enabled && supported;
+
     internal static void Apply(TouchpadEdgeGesture gesture, bool enabled)
     {
         SetEnabled(gesture, enabled);
@@ -93,6 +107,12 @@ internal static class TouchpadGesturesController
     {
         foreach (var gesture in All)
         {
+            // Do not write or persist a gesture the firmware bitmap says is unsupported.
+            // While the bitmap is still unknown IsGestureSupported returns true, so older
+            // firmware without 0E F0 replies and startup before the reply are unchanged.
+            if (!TouchpadVendorLink.IsGestureSupported(gesture))
+                continue;
+
             var stored = HardwareSettings.GetTouchpadEdgeGesture(gesture);
             var enabled = stored ?? true;
             try

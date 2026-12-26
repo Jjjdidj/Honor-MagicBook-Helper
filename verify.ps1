@@ -119,6 +119,17 @@ internal static class VerifyMain
         Assert(!ControlPanelForm.TryResolvePageShortcut(Keys.Alt | Keys.D9, 0, 8, out _), "Out-of-range page index must not match");
         Assert(!ControlPanelForm.TryResolvePageShortcut(Keys.Control | Keys.Tab, 0, 0, out _), "Zero pages must not match");
         Assert(!ControlPanelForm.TryResolvePageShortcut(Keys.Control | Keys.Shift | Keys.D2, 0, 9, out _), "Ctrl+Shift+digit is not bound");
+
+        Assert(ControlPanelForm.CanRunPendingReopen(disposed: false, hiding: false, closeAllowed: false, visible: true),
+            "Pending rebuild reopens a visible live panel");
+        Assert(!ControlPanelForm.CanRunPendingReopen(disposed: true, hiding: false, closeAllowed: false, visible: true),
+            "Pending rebuild skips a disposed panel");
+        Assert(!ControlPanelForm.CanRunPendingReopen(disposed: false, hiding: true, closeAllowed: false, visible: true),
+            "Pending rebuild skips a panel sliding out");
+        Assert(!ControlPanelForm.CanRunPendingReopen(disposed: false, hiding: false, closeAllowed: true, visible: true),
+            "Pending rebuild skips a panel already closing");
+        Assert(!ControlPanelForm.CanRunPendingReopen(disposed: false, hiding: false, closeAllowed: false, visible: false),
+            "Pending rebuild skips a hidden panel");
     }
 
     private static void VerifyControlAccessibility()
@@ -229,6 +240,15 @@ internal static class VerifyMain
         Assert(BatteryProtectionController.IsTransitional(0, 0), "(0,0) is the transitional pair");
         Assert(!BatteryProtectionController.IsTransitional(0, 100), "Disabled mode is not transitional");
         Assert(!BatteryProtectionController.IsTransitional(null, null), "Missing thresholds are not transitional");
+        AssertEqual(DeviceState.ResolveBatteryMode(true, 40, 70, null), BatteryProtectionMode.Home, "Fresh thresholds resolve to their mode");
+        AssertEqual(DeviceState.ResolveBatteryMode(true, 40, 70, BatteryProtectionMode.Office), BatteryProtectionMode.Home,
+            "Fresh thresholds win over the stored mode");
+        AssertEqual(DeviceState.ResolveBatteryMode(true, 0, 0, BatteryProtectionMode.Home), null,
+            "Fresh transitional (0,0) thresholds resolve to unknown");
+        AssertEqual(DeviceState.ResolveBatteryMode(false, 0, 0, BatteryProtectionMode.Home), BatteryProtectionMode.Home,
+            "Stale (0,0) thresholds fall back to the stored mode");
+        AssertEqual(DeviceState.ResolveBatteryMode(true, 10, 20, BatteryProtectionMode.Office), BatteryProtectionMode.Office,
+            "Unknown fresh thresholds fall back to the stored mode");
     }
 
     private static void VerifyRefreshRates()
@@ -275,9 +295,72 @@ internal static class VerifyMain
         AssertEqual(HardwareSensorController.ParseKeyboardBacklightTimeout(new byte[] { 0x00, 0x00, 0x00 }), (ushort)0, "0x1206 never timeout");
         AssertEqual(HardwareSensorController.ParseKeyboardBacklightTimeout(new byte[] { 0x00, 0x3C, 0x00 }), (ushort)60, "0x1206 60s timeout");
         AssertEqual(HardwareSensorController.ParseKeyboardBacklightTimeout(new byte[] { 0x00, 0x2C, 0x01 }), (ushort)300, "0x1206 300s LE uint16 timeout");
-        Assert(HardwareSensorController.ParseKeyboardBacklightTimeout(new byte[] { 0x00, 0x2D, 0x01 }) is null, "0x1206 >300s rejected");
+        AssertEqual(HardwareSensorController.ParseKeyboardBacklightTimeout(new byte[] { 0x00, 0x58, 0x02 }), (ushort)600, "0x1206 accepts values above the UI 300s offer");
+        AssertEqual(HardwareSensorController.ParseKeyboardBacklightTimeout(new byte[] { 0x00, 0xFF, 0xFF }), (ushort)65535, "0x1206 accepts the full uint16 boundary");
+        AssertEqual(KeyboardBacklightController.ClampTimeout(600), (ushort)300, "Write timeout clamps values above 300s");
+        AssertEqual(KeyboardBacklightController.ClampTimeout(65535), (ushort)300, "Write timeout clamps the uint16 boundary");
+        AssertEqual(KeyboardBacklightController.ClampTimeout(0), (ushort)0, "Write timeout keeps never");
         Assert(HardwareSensorController.ParseKeyboardBacklightTimeout(new byte[] { 0x01, 0x3C, 0x00 }) is null, "0x1206 non-zero status rejected");
         Assert(HardwareSensorController.ParseKeyboardBacklightTimeout(new byte[] { 0x00, 0x3C }) is null, "0x1206 short response rejected");
+
+        var cachedLegacy = new HardwareSensorSnapshot(now, 2100, 2200, 48, 32, 1, 70, 90, 2000, 2000, 0, 1, 1, 100);
+        var freshlyRead = cachedLegacy with { KeyboardBacklightTimeout = 60 };
+        AssertEqual(HardwareSensorController.KeepWrittenSettings(freshlyRead, cachedLegacy).KeyboardBacklightTimeout, 60,
+            "Keep with a legacy snapshot without timeout preserves the fresh 0x1206 reading");
+        var cachedTimeout = cachedLegacy with { KeyboardBacklightTimeout = 30 };
+        AssertEqual(HardwareSensorController.KeepWrittenSettings(freshlyRead, cachedTimeout).KeyboardBacklightTimeout, 30,
+            "Keep uses the cached timeout when it has one");
+        AssertEqual(HardwareSensorController.KeepWrittenSettings(cachedLegacy, cachedTimeout).KeyboardBacklightTimeout, 30,
+            "Keep still fills a missing fresh timeout from the cache");
+
+        var legacyMissingGated = cachedLegacy with
+        {
+            KeyboardBacklightMode = null,
+            ChargeStart = null,
+            ChargeEnd = null,
+            PerformanceMode = null,
+            FnLockMode = null,
+            LidOpenPowerOn = null,
+            KeyboardBacklightTimeout = null
+        };
+        var freshGated = freshlyRead with
+        {
+            KeyboardBacklightMode = 4,
+            ChargeStart = 40,
+            ChargeEnd = 70,
+            PerformanceMode = 1,
+            FnLockMode = 2,
+            LidOpenPowerOn = 1,
+            KeyboardBacklightTimeout = 60
+        };
+        var keptLegacyGated = HardwareSensorController.KeepWrittenSettings(freshGated, legacyMissingGated);
+        AssertEqual(keptLegacyGated.KeyboardBacklightMode, 4, "Keep legacy snapshot preserves fresh backlight mode");
+        AssertEqual(keptLegacyGated.ChargeStart, 40, "Keep legacy snapshot preserves fresh charge start");
+        AssertEqual(keptLegacyGated.ChargeEnd, 70, "Keep legacy snapshot preserves fresh charge end");
+        AssertEqual(keptLegacyGated.PerformanceMode, 1, "Keep legacy snapshot preserves fresh performance mode");
+        AssertEqual(keptLegacyGated.FnLockMode, 2, "Keep legacy snapshot preserves fresh Fn Lock mode");
+        AssertEqual(keptLegacyGated.LidOpenPowerOn, 1, "Keep legacy snapshot preserves fresh lid-open power-on");
+        AssertEqual(keptLegacyGated.KeyboardBacklightTimeout, 60, "Keep legacy snapshot preserves fresh timeout");
+
+        var summaryWithTimeout = HardwareSelfTestService.FormatCachedSnapshotSummary(freshlyRead);
+        Assert(summaryWithTimeout.Contains("timeout=60", StringComparison.Ordinal),
+            "Self-test cached snapshot summary includes the timeout");
+        Assert(HardwareSelfTestService.FormatCachedSnapshotSummary(cachedLegacy).Contains("timeout=n/a", StringComparison.Ordinal),
+            "Self-test cached snapshot summary reports missing timeout as n/a");
+
+        var timeoutState = new DeviceState(false, null, null, null, null, null, false, false, null, null, null, null, null, null, null, null, 30);
+        AssertEqual(KeyboardPage.DisplayedTimeout(timeoutState), (ushort)30, "Keyboard page uses displayed hardware timeout");
+        var timeoutNameMethod = typeof(ControlPanelPage).GetMethod("TimeoutName",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        Assert(timeoutNameMethod is not null, "TimeoutName helper exists");
+        var arbitraryTimeoutName = (string?)timeoutNameMethod!.Invoke(null, new object?[] { (ushort)600 }) ?? string.Empty;
+        Assert(arbitraryTimeoutName.Contains("600", StringComparison.Ordinal), "TimeoutName handles arbitrary values");
+        AssertEqual(HelperApplicationContext.SilentModeRefreshDelayMilliseconds(10000, 7000, 5000), 2000,
+            "Silent mode refresh waits the remainder of the 5s throttle");
+        AssertEqual(HelperApplicationContext.SilentModeRefreshDelayMilliseconds(12000, 7000, 5000), 0,
+            "Silent mode refresh runs immediately after the throttle elapsed");
+        AssertEqual(HelperApplicationContext.SilentModeRefreshDelayMilliseconds(5000, 9000, 5000), 5000,
+            "Silent mode refresh delay is capped by the interval");
 
         Assert(HardwareSensorController.NormalizeCpuTemperature(0) is null, "0 C CPU temperature treated as unknown");
         Assert(HardwareSensorController.NormalizeCpuTemperature(-1) is null, "Negative CPU temperature treated as unknown");
@@ -303,6 +386,14 @@ internal static class VerifyMain
         Assert(!PowerAlertService.IsLowPowerCharger(65), "65 W charger does not trigger alert");
         Assert(!PowerAlertService.IsLowPowerCharger(100), "100 W charger does not trigger alert");
         Assert(!PowerAlertService.IsLowPowerCharger(null), "Unknown wattage does not trigger alert");
+        AssertEqual(PowerAlertService.ChargerAlertCeiling(false, null), 100,
+            "Unknown or transitional battery mode uses a 100% charger alert ceiling");
+        AssertEqual(PowerAlertService.ChargerAlertCeiling(false, BatteryProtectionMode.Home), 70,
+            "Home charge limit uses its 70% ceiling");
+        AssertEqual(PowerAlertService.ChargerAlertCeiling(false, BatteryProtectionMode.Office), 90,
+            "Office charge limit uses its 90% ceiling");
+        AssertEqual(PowerAlertService.ChargerAlertCeiling(true, BatteryProtectionMode.Home), 100,
+            "One-time full charge overrides the stored limit with a 100% ceiling");
         Assert(PowerAlertService.ShouldCheckChargerOnPowerChange(PowerLineStatus.Offline, PowerLineStatus.Online), "Offline->Online triggers one-shot charger check");
         Assert(!PowerAlertService.ShouldCheckChargerOnPowerChange(PowerLineStatus.Online, PowerLineStatus.Online), "Online->Online does not re-check charger");
         Assert(!PowerAlertService.ShouldCheckChargerOnPowerChange(PowerLineStatus.Online, PowerLineStatus.Offline), "Online->Offline does not check charger");
@@ -643,15 +734,50 @@ internal static class VerifyMain
 
         // A service that was already disabled before capture is recorded as disabled, and a
         // later re-enable leaves it alone instead of turning it back on.
-        AssertEqual(HonorServicesController.CapturedStartType(false, 2), 4u, "Already-disabled service captured as disabled");
-        AssertEqual(HonorServicesController.CapturedStartType(true, 3), 3u, "Previous capture wins over the disabled state");
+        AssertEqual(HonorServicesController.CapturedStartType(4, false, false, 4), 4u, "Already-disabled service captured as disabled");
+        AssertEqual(HonorServicesController.CapturedStartType(2, false, false, 4), 2u, "Current automatic state captured when disabling");
+        AssertEqual(HonorServicesController.CapturedStartType(4, false, true, 2), 4u,
+            "Stale saved automatic state is ignored for an unowned disabled service");
+        AssertEqual(HonorServicesController.CapturedStartType(4, true, true, 3), 3u,
+            "Owned service keeps its previous capture");
+        AssertEqual(HonorServicesController.CapturedStartType(3, false, true, 2), 3u,
+            "Current non-disabled state wins over a stale saved record");
+        Assert(!HonorServicesController.ShouldMarkHelperChanged(HonorServicesController.CapturedStartType(4, false, true, 2)),
+            "Saved=2 + current=4 without ownership is captured as Disabled and not marked");
         AssertEqual(HonorServicesController.RestoredStartType(true, 4, null, false), null, "Pre-disabled service is left disabled");
         AssertEqual(HonorServicesController.RestoredStartType(true, 4, 2, true), null, "Captured-disabled service changed outside is still left alone");
-        AssertEqual(HonorServicesController.RestoredStartType(true, 3, null, false), 3u, "Captured manual start restored");
+        AssertEqual(HonorServicesController.RestoredStartType(true, 3, 4, false), null,
+            "Stale saved manual state is not restored without ownership");
+        AssertEqual(HonorServicesController.RestoredStartType(true, 2, 4, false), null,
+            "Stale saved automatic state is not restored without ownership");
+        AssertEqual(HonorServicesController.RestoredStartType(true, 3, 4, true), 3u, "Owned manual capture restored");
+        AssertEqual(HonorServicesController.RestoredStartType(true, 2, 4, true), 2u, "Owned automatic capture restored");
         AssertEqual(HonorServicesController.RestoredStartType(false, 4, 3, false), 3u, "Existing manual start preserved");
         AssertEqual(HonorServicesController.RestoredStartType(false, 4, 4, false), null, "Disabled without capture and never disabled by helper is left disabled");
         AssertEqual(HonorServicesController.RestoredStartType(false, 4, 4, true), 2u, "Disabled without capture after helper disabled restores automatic");
         AssertEqual(HonorServicesController.RestoredStartType(false, 4, null, false), 2u, "Unreadable start restores automatic");
+
+        var legacyInstalled = new[] { "MBAMainService", "GuardService" };
+        var legacyAllDisabled = new Dictionary<string, uint?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["MBAMainService"] = 4u,
+            ["GuardService"] = 4u
+        };
+        AssertEqual(HonorServicesController.SelectLegacyHelperChangedNames(
+                ["MBAMainService"], legacyInstalled, legacyAllDisabled),
+            "MBAMainService", "Legacy migration keeps saved state when all installed group services are disabled");
+        var legacyPartiallyRunning = new Dictionary<string, uint?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["MBAMainService"] = 4u,
+            ["GuardService"] = 2u
+        };
+        AssertEqual(HonorServicesController.SelectLegacyHelperChangedNames(
+                ["MBAMainService"], legacyInstalled, legacyPartiallyRunning),
+            string.Empty,
+            "Legacy migration drops stale saved state after a completed group restore");
+        AssertEqual(HonorServicesController.SelectLegacyHelperChangedNames(
+                ["MBAMainService", "OtherService"], legacyInstalled, legacyAllDisabled),
+            "MBAMainService", "Legacy migration excludes saved records of uninstalled services");
 
         // Services left disabled because they were the person's own choice are not "not installed".
         var (keptLine, keptError) = HonorServicesPage.FormatOperationLine(
@@ -713,6 +839,77 @@ internal static class VerifyMain
                 StringComparison.Ordinal),
             "Mixed kept and externally changed counts format distinctly");
 
+        // Restored services plus kept/external ones must report both parts of the outcome.
+        var (restoredKeptLine, restoredKeptError) = HonorServicesPage.FormatOperationLine(
+            new HonorServicesController.HonorServiceActionResult(DateTime.Now, "core", true, 4, 0, 0, null, 1));
+        Assert(!restoredKeptError && restoredKeptLine.EndsWith(
+                L.T("службы HONOR восстановлены · 4 · оставлено отключёнными · 1",
+                    "HONOR services restored · 4 · kept disabled · 1",
+                    "已恢复 4 个荣耀服务 · 保持禁用 · 1 项"),
+                StringComparison.Ordinal),
+            "Restored core services also report kept-disabled services");
+        var (restoredExternalLine, restoredExternalError) = HonorServicesPage.FormatOperationLine(
+            new HonorServicesController.HonorServiceActionResult(DateTime.Now, "core", true, 4, 0, 0, null, 0, 1));
+        Assert(!restoredExternalError && restoredExternalLine.EndsWith(
+                L.T("службы HONOR восстановлены · 4 · оставлено без изменений · 1",
+                    "HONOR services restored · 4 · left as changed · 1",
+                    "已恢复 4 个荣耀服务 · 保留外部设置 · 1 项"),
+                StringComparison.Ordinal),
+            "Restored core services also report externally changed services");
+        var (restoredSecurityKeptLine, restoredSecurityKeptError) = HonorServicesPage.FormatOperationLine(
+            new HonorServicesController.HonorServiceActionResult(DateTime.Now, "security", true, 4, 0, 0, null, 1));
+        Assert(!restoredSecurityKeptError && restoredSecurityKeptLine.EndsWith(
+                L.T("включено · 4 · оставлено отключёнными · 1",
+                    "re-enabled · 4 · kept disabled · 1",
+                    "已重新启用 4 项 · 保持禁用 · 1 项"),
+                StringComparison.Ordinal),
+            "Re-enabled security services also report kept-disabled services");
+        var (partialRestoredKeptLine, partialRestoredKeptError) = HonorServicesPage.FormatOperationLine(
+            new HonorServicesController.HonorServiceActionResult(DateTime.Now, "core", true, 4, 0, 0, "部分荣耀服务未能恢复，详情见日志。", 1));
+        Assert(partialRestoredKeptError && partialRestoredKeptLine.EndsWith(
+                L.T("службы HONOR восстановлены частично · 4 · оставлено отключёнными · 1",
+                    "HONOR services partially restored · 4 · kept disabled · 1",
+                    "部分已恢复 4 个荣耀服务 · 保持禁用 · 1 项"),
+                StringComparison.Ordinal),
+            "Partially restored core services also report kept-disabled services");
+
+        // Ending leftover processes succeeded even when no security service remained installed.
+        var (securityProcessesLine, securityProcessesError) = HonorServicesPage.FormatOperationLine(
+            new HonorServicesController.HonorServiceActionResult(DateTime.Now, "security", false, 0, 2, 0, null));
+        Assert(!securityProcessesError && securityProcessesLine.EndsWith(
+                L.T("завершено процессов · 2", "processes ended · 2", "已结束 2 个进程"),
+                StringComparison.Ordinal),
+            "Security disable ending processes without installed services reports success");
+        var (securityFailedLine, securityFailedError) = HonorServicesPage.FormatOperationLine(
+            new HonorServicesController.HonorServiceActionResult(DateTime.Now, "security", false, 0, 0, 0, "error"));
+        Assert(securityFailedError && securityFailedLine.EndsWith(
+                L.T("отключить не удалось", "could not be disabled", "禁用失败"),
+                StringComparison.Ordinal),
+            "Security disable with an error and no services still reports failure");
+
+        // Only services whose state was not already disabled belong to the helper.
+        Assert(HonorServicesController.ShouldMarkHelperChanged(2), "Disabling an automatic service marks helper ownership");
+        Assert(HonorServicesController.ShouldMarkHelperChanged(3), "Disabling a manual service marks helper ownership");
+        Assert(!HonorServicesController.ShouldMarkHelperChanged(4), "A pre-disabled service is not marked as helper-disabled");
+        AssertEqual(HonorServicesController.AddHelperChangedName(null, "MBAMainService"), "MBAMainService",
+            "Changed-name list starts with the first service");
+        AssertEqual(HonorServicesController.AddHelperChangedName("MBAMainService", "mbamainservice"), "MBAMainService",
+            "Changed-name list is case-insensitive and deduplicated");
+        Assert(HonorServicesController.ContainsHelperChangedName("MBAMainService;GuardService", "guardservice"),
+            "Changed-name lookup is case-insensitive");
+        Assert(!HonorServicesController.ContainsHelperChangedName(null, "GuardService"),
+            "Absent changed-name list contains nothing");
+        AssertEqual(HonorServicesController.RemoveHelperChangedNames("MBAMainService;GuardService;OSDServer", ["GuardService"]),
+            "MBAMainService;OSDServer", "Removing a changed name preserves the rest");
+        AssertEqual(HonorServicesController.RemoveHelperChangedNames("GuardService", ["GuardService"]), string.Empty,
+            "Removing the last changed name leaves an explicit empty list");
+        AssertEqual(HonorServicesController.RemoveSavedStartStates("MBAMainService=2,0;GuardService=4,0;OSDServer=3,1", ["GuardService", "OSDServer"]),
+            "MBAMainService=2,0", "Successful re-enable removes restored and skipped saved start states");
+        Assert(HonorServicesController.RemoveSavedStartStates("GuardService=4,0", ["GuardService"]) is null,
+            "Removing every saved start state clears the value");
+        AssertEqual(HonorServicesController.RemoveSavedStartStates("MBAMainService=2,0;GuardService=4,0", ["MBAMainService"]),
+            "GuardService=4,0", "Failed restore keeps its saved start state");
+
         // Mic mute LED epoch guard prevents stale updates from overwriting newer mute transitions.
         Assert(MicMuteService.ShouldApplyLedUpdate(capturedEpoch: 2, currentEpoch: 2, currentLedState: 0, targetMuted: true, force: false),
             "Matching epoch with changed mute state applies LED update");
@@ -724,6 +921,19 @@ internal static class VerifyMain
             "Stale epoch update is dropped");
         Assert(!MicMuteService.ShouldApplyLedUpdate(capturedEpoch: 1, currentEpoch: 2, currentLedState: 0, targetMuted: true, force: true),
             "Stale epoch update is dropped even when force is true");
+        Assert(MicMuteService.IsStableEpochSnapshot(7, 7), "Equal epoch before/after mute read is stable");
+        Assert(!MicMuteService.IsStableEpochSnapshot(7, 8), "Epoch advancing during mute read is rejected");
+        AssertEqual(MicMuteService.EvaluateLedUpdate(capturedEpoch: 2, currentEpoch: 2, currentLedState: 0, targetMuted: true, force: false),
+            MicLedUpdateDecision.Apply, "Matching epoch and changed state applies");
+        AssertEqual(MicMuteService.EvaluateLedUpdate(capturedEpoch: 2, currentEpoch: 2, currentLedState: 1, targetMuted: true, force: false),
+            MicLedUpdateDecision.AlreadyCurrent, "Matching epoch and same state is already current");
+        AssertEqual(MicMuteService.EvaluateLedUpdate(capturedEpoch: 1, currentEpoch: 2, currentLedState: 1, targetMuted: true, force: true),
+            MicLedUpdateDecision.Superseded, "Stale epoch reports supersession");
+        Assert(!MicMuteService.ShouldReportToggle(MicLedUpdateDecision.Superseded),
+            "Superseded toggle suppresses stale notification");
+        Assert(MicMuteService.ShouldReportToggle(MicLedUpdateDecision.Apply)
+            && MicMuteService.ShouldReportToggle(MicLedUpdateDecision.AlreadyCurrent),
+            "Applied and already-current toggles still notify");
     }
 
     private static void VerifyAuditFixes()
@@ -1169,6 +1379,315 @@ internal static class VerifyMain
         AssertEqual(gamut.PredefinedGamut, AmdAdlWhitePoint.GamutSpaceCustom, "Gamut space = CUSTOM (8)");
         AssertEqual(gamut.WhitePointX, warmWp.X, "Gamut white-point X stored");
         AssertEqual(gamut.WhitePointY, warmWp.Y, "Gamut white-point Y stored");
+
+        // E4/E8/E10 helpers: readback tolerance, structured open failures, enumeration summary.
+        var expectedGamut = AmdAdlWhitePoint.BuildWhitePointGamutData(3127, 3290);
+        var matchingGamut = expectedGamut;
+        Assert(AmdAdlWhitePoint.MatchesWhitePoint(expectedGamut, matchingGamut),
+            "Readback exact match accepted");
+        var nearGamut = expectedGamut;
+        nearGamut.WhitePointX += AmdAdlWhitePoint.WhitePointReadbackTolerance;
+        nearGamut.WhitePointY -= AmdAdlWhitePoint.WhitePointReadbackTolerance;
+        Assert(AmdAdlWhitePoint.MatchesWhitePoint(expectedGamut, nearGamut),
+            "Readback within driver quantization tolerance accepted");
+        var offGamut = expectedGamut;
+        offGamut.WhitePointX += AmdAdlWhitePoint.WhitePointReadbackTolerance + 1;
+        Assert(!AmdAdlWhitePoint.MatchesWhitePoint(expectedGamut, offGamut),
+            "Readback outside tolerance rejected");
+        var wrongFeature = matchingGamut;
+        wrongFeature.Feature = 0;
+        Assert(!AmdAdlWhitePoint.MatchesWhitePoint(expectedGamut, wrongFeature),
+            "Readback Feature mismatch rejected");
+        var wrongGamut = matchingGamut;
+        wrongGamut.PredefinedGamut = 7;
+        Assert(!AmdAdlWhitePoint.MatchesWhitePoint(expectedGamut, wrongGamut),
+            "Readback PredefinedGamut mismatch rejected");
+
+        Assert(AmdAdlWhitePoint.IsPermanentOpenFailure(AmdAdlWhitePoint.OpenFailure.LibraryAbsent),
+            "Absent ADL library is a permanent probe failure");
+        Assert(AmdAdlWhitePoint.IsPermanentOpenFailure(AmdAdlWhitePoint.OpenFailure.ExportsMissing),
+            "Missing ADL exports are a permanent probe failure");
+        Assert(!AmdAdlWhitePoint.IsPermanentOpenFailure(AmdAdlWhitePoint.OpenFailure.InitializationFailed),
+            "ADL init failure stays transient");
+        Assert(!AmdAdlWhitePoint.IsPermanentOpenFailure(AmdAdlWhitePoint.OpenFailure.None),
+            "Successful open is not a failure");
+
+        var capsAccumulator = new AmdAdlWhitePoint.CapsAccumulator();
+        capsAccumulator.Record(new AmdAdlWhitePoint.AdlGamutInfo { SupportedGamutSpace = 0x07, SupportedWhitePoint = 0x10 });
+        capsAccumulator.Record(new AmdAdlWhitePoint.AdlGamutInfo { SupportedGamutSpace = 0x08, SupportedWhitePoint = 0x10 });
+        capsAccumulator.Record(new AmdAdlWhitePoint.AdlGamutInfo { SupportedGamutSpace = 0x09, SupportedWhitePoint = 0x11 });
+        AssertEqual(capsAccumulator.Summary, "space=0x8, wp=0x10",
+            "Probe summary reports first capable display caps, not last display caps");
+        AssertEqual(capsAccumulator.FirstObserved, "space=0x7, wp=0x10",
+            "First observed caps retained for diagnostics");
+        var noCapableCaps = new AmdAdlWhitePoint.CapsAccumulator();
+        noCapableCaps.Record(new AmdAdlWhitePoint.AdlGamutInfo { SupportedGamutSpace = 0x07, SupportedWhitePoint = 0x10 });
+        noCapableCaps.Record(new AmdAdlWhitePoint.AdlGamutInfo { SupportedGamutSpace = 0x09, SupportedWhitePoint = 0x0F });
+        AssertEqual(noCapableCaps.Summary, "space=0x7, wp=0x10",
+            "Without capable display summary keeps first observed caps");
+        var qualifyingCaps = new AmdAdlWhitePoint.CapsAccumulator();
+        qualifyingCaps.Record(new AmdAdlWhitePoint.AdlGamutInfo { SupportedGamutSpace = 0x07, SupportedWhitePoint = 0x10 });
+        qualifyingCaps.Record(new AmdAdlWhitePoint.AdlGamutInfo { SupportedGamutSpace = 0x0A, SupportedWhitePoint = 0x11 });
+        qualifyingCaps.Record(new AmdAdlWhitePoint.AdlGamutInfo { SupportedGamutSpace = 0x0C, SupportedWhitePoint = 0x12 });
+        AssertEqual(qualifyingCaps.Summary, "space=0xA, wp=0x11",
+            "First capable display caps are kept when a later capable display differs");
+
+        // Display identity helpers for crash-safe ADL backup matching.
+        AssertEqual(AmdAdlWhitePoint.BuildDisplayIdentity(" PCI\\VEN_1002 ", " BOE CQ ", " BOE ", 3),
+            "PCI\\VEN_1002|BOE CQ|BOE|c3", "Display identity trims and includes connector");
+        AssertEqual(AmdAdlWhitePoint.BuildDisplayIdentity("adapter", " ", " ", 3), string.Empty,
+            "Display identity stays empty without display names so index fallback applies");
+        var identityBuffer = new byte[12];
+        System.Text.Encoding.ASCII.GetBytes("BOE CQ").CopyTo(identityBuffer, 0);
+        AssertEqual(AmdAdlWhitePoint.ReadFixedAnsiString(identityBuffer, 0, 12), "BOE CQ",
+            "Fixed ADL string stops at NUL and trims");
+        AssertEqual(AmdAdlWhitePoint.ReadFixedAnsiString(new byte[] { 1, 2, 3 }, 0, 3), string.Empty,
+            "Non-printable fixed string falls back to empty");
+        AssertEqual(AmdAdlWhitePoint.ReadFixedAnsiString(identityBuffer, 8, 12), string.Empty,
+            "Out-of-range fixed string read is empty");
+
+        // E1: self-test diagnostics must not mutate the cached probe state.
+        var probePermanentField = typeof(AmdAdlWhitePoint).GetField(
+            "_probedPermanently", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        var probeTickField = typeof(AmdAdlWhitePoint).GetField(
+            "_lastTransientProbeTick", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        Assert(probePermanentField is not null && probeTickField is not null, "Probe cache fields discoverable");
+        var beforePermanent = (bool)probePermanentField!.GetValue(null)!;
+        var beforeTick = (long)probeTickField!.GetValue(null)!;
+        _ = AmdAdlWhitePoint.ProbeDiagnostics();
+        AssertEqual((bool)probePermanentField.GetValue(null)!, beforePermanent,
+            "ProbeDiagnostics leaves permanent probe cache unchanged");
+        AssertEqual((long)probeTickField.GetValue(null)!, beforeTick,
+            "ProbeDiagnostics leaves transient probe retry timestamp unchanged");
+
+        // E3 guard for ADL state reuse.
+        Assert(EyeCareService.CanReuseAmdAdlState(false, true, true, null, EyeCareTemperature.Warm, EyeCareTemperature.Warm),
+            "Confirmed applied ADL state can be reused");
+        Assert(!EyeCareService.CanReuseAmdAdlState(true, true, true, null, EyeCareTemperature.Warm, EyeCareTemperature.Warm),
+            "Forced ADL apply is never skipped");
+        Assert(!EyeCareService.CanReuseAmdAdlState(false, false, true, null, EyeCareTemperature.Warm, EyeCareTemperature.Warm),
+            "Reuse requires ADL applied flag");
+        Assert(!EyeCareService.CanReuseAmdAdlState(false, true, false, null, EyeCareTemperature.Warm, EyeCareTemperature.Warm),
+            "Reuse requires confirmed applied state");
+        Assert(!EyeCareService.CanReuseAmdAdlState(false, true, true, "failed", EyeCareTemperature.Warm, EyeCareTemperature.Warm),
+            "Reuse is blocked while an error is pending");
+        Assert(!EyeCareService.CanReuseAmdAdlState(false, true, true, null, EyeCareTemperature.Cool, EyeCareTemperature.Warm),
+            "Reuse requires the same temperature");
+
+        // E5/E6 backup serialization and matching helpers.
+        var backupEntries = new List<AmdAdlWhitePoint.SavedDisplay>
+        {
+            new(1, 2, "PCI\\VEN_1002|BOE CQ|BOE|c3", new AmdAdlWhitePoint.AdlGamutData
+            {
+                Feature = 1, PredefinedGamut = 8, PredefinedWhitePoint = 0,
+                WhitePointX = 3127, WhitePointY = 3290,
+                RedX = 111, RedY = 222, GreenX = 333, GreenY = 444, BlueX = 555, BlueY = 666
+            }),
+            new(0, 1, string.Empty, new AmdAdlWhitePoint.AdlGamutData
+            {
+                Feature = 3, PredefinedGamut = 4, PredefinedWhitePoint = 5,
+                WhitePointX = 6, WhitePointY = 7,
+                RedX = 8, RedY = 9, GreenX = 10, GreenY = 11, BlueX = 12, BlueY = 13
+            })
+        };
+        var serializedBackup = AmdAdlWhitePoint.SerializeBackup(backupEntries);
+        Assert(AmdAdlWhitePoint.TryDeserializeBackup(serializedBackup, out var parsedBackup) && parsedBackup.Count == 2,
+            "ADL white-point backup round-trips");
+        AssertEqual(parsedBackup[0].AdapterIndex, 1, "Backup adapter index round-trips");
+        AssertEqual(parsedBackup[0].DisplayIndex, 2, "Backup display index round-trips");
+        AssertEqual(parsedBackup[0].Identity, "PCI\\VEN_1002|BOE CQ|BOE|c3", "Backup identity round-trips");
+        AssertEqual(parsedBackup[0].Original.WhitePointX, 3127, "Backup white-point X round-trips");
+        AssertEqual(parsedBackup[0].Original.BlueY, 666, "Backup RGBCMY fields round-trip");
+        AssertEqual(parsedBackup[1].Identity, string.Empty, "Empty backup identity round-trips");
+        AssertEqual(parsedBackup[1].Original.PredefinedWhitePoint, 5, "Backup all gamut words round-trip");
+
+        var corruptMagic = (byte[])serializedBackup.Clone();
+        corruptMagic[0] ^= 0xFF;
+        Assert(!AmdAdlWhitePoint.TryDeserializeBackup(corruptMagic, out _), "Backup with bad magic rejected");
+        Assert(!AmdAdlWhitePoint.TryDeserializeBackup(serializedBackup.AsSpan(0, serializedBackup.Length - 1), out _),
+            "Truncated backup rejected");
+        Assert(!AmdAdlWhitePoint.TryDeserializeBackup(serializedBackup.Concat(new byte[] { 0 }).ToArray(), out _),
+            "Backup with trailing bytes rejected");
+        var oversizedCount = (byte[])serializedBackup.Clone();
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(oversizedCount.AsSpan(8, 4), 1000);
+        Assert(!AmdAdlWhitePoint.TryDeserializeBackup(oversizedCount, out _), "Backup with excessive entry count rejected");
+        var negativeIdentity = (byte[])serializedBackup.Clone();
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(negativeIdentity.AsSpan(20, 4), -1);
+        Assert(!AmdAdlWhitePoint.TryDeserializeBackup(negativeIdentity, out _), "Backup with negative identity length rejected");
+        Assert(!AmdAdlWhitePoint.TryDeserializeBackup(new byte[] { 1, 2, 3 }, out _),
+            "Short backup rejected");
+
+        var atomicBackupDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "HonorAdlBackupTest_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            System.IO.Directory.CreateDirectory(atomicBackupDir);
+            var backupPath = System.IO.Path.Combine(atomicBackupDir, "amd-adl-whitepoint.bin");
+            AmdAdlWhitePoint.WriteBackupAtomically(backupPath, backupEntries);
+            Assert(System.IO.File.ReadAllBytes(backupPath).SequenceEqual(serializedBackup),
+                "Atomic ADL backup writes serialized bytes");
+            Assert(System.IO.Directory.GetFiles(atomicBackupDir, "*.tmp").Length == 0,
+                "Atomic ADL backup leaves no temp file");
+            AmdAdlWhitePoint.WriteBackupAtomically(backupPath, [backupEntries[0]]);
+            Assert(AmdAdlWhitePoint.TryDeserializeBackup(System.IO.File.ReadAllBytes(backupPath), out var overwritten)
+                && overwritten.Count == 1 && overwritten[0].AdapterIndex == 1,
+                "Atomic ADL backup overwrites atomically with new contents");
+            Assert(System.IO.Directory.GetFiles(atomicBackupDir, "*.tmp").Length == 0,
+                "Atomic ADL overwrite leaves no temp file");
+        }
+        finally
+        {
+            try { System.IO.Directory.Delete(atomicBackupDir, recursive: true); } catch { }
+        }
+
+        // E6/E5 matching: reindexed identity matches, stale displays prune only on complete enumeration.
+        static AmdAdlWhitePoint.SavedDisplay SavedAdl(string identity, int adapter, int display)
+            => new(adapter, display, identity,
+                new AmdAdlWhitePoint.AdlGamutData { Feature = 1, PredefinedGamut = 8, WhitePointX = 10, WhitePointY = 20 });
+        static AmdAdlWhitePoint.DisplayRef CurrentAdl(string identity, int adapter, int display)
+            => new(adapter, display, identity);
+
+        var matchReindex = AmdAdlWhitePoint.MatchBackupDisplays(
+            [SavedAdl("A", 0, 1)],
+            [CurrentAdl("A", 0, 3)],
+            enumerationComplete: true);
+        AssertEqual(matchReindex[0].Kind, AmdAdlWhitePoint.BackupMatchKind.Matched,
+            "Reindexed display matches saved backup by identity");
+        AssertEqual(matchReindex[0].Current.DisplayIndex, 3, "Matched backup restores using current display index");
+
+        var matchStale = AmdAdlWhitePoint.MatchBackupDisplays(
+            [SavedAdl("A", 0, 1)],
+            [CurrentAdl("B", 0, 1)],
+            enumerationComplete: true);
+        AssertEqual(matchStale[0].Kind, AmdAdlWhitePoint.BackupMatchKind.Stale,
+            "Saved display now replaced by different identity is stale on complete enumeration");
+
+        var matchIncomplete = AmdAdlWhitePoint.MatchBackupDisplays(
+            [SavedAdl("A", 0, 1)],
+            [CurrentAdl("B", 0, 1)],
+            enumerationComplete: false);
+        AssertEqual(matchIncomplete[0].Kind, AmdAdlWhitePoint.BackupMatchKind.Unknown,
+            "Incomplete enumeration never prunes saved backup");
+
+        var matchEmpty = AmdAdlWhitePoint.MatchBackupDisplays(
+            [SavedAdl("A", 0, 1)],
+            [],
+            enumerationComplete: true);
+        AssertEqual(matchEmpty[0].Kind, AmdAdlWhitePoint.BackupMatchKind.Unknown,
+            "Empty display enumeration never prunes saved backup");
+
+        var matchUnreliable = AmdAdlWhitePoint.MatchBackupDisplays(
+            [SavedAdl("A", 0, 1)],
+            [CurrentAdl(string.Empty, 0, 3)],
+            enumerationComplete: true);
+        AssertEqual(matchUnreliable[0].Kind, AmdAdlWhitePoint.BackupMatchKind.Unknown,
+            "Missing current identities prevent pruning a saved backup");
+
+        var matchEmptyIdentitySameIndex = AmdAdlWhitePoint.MatchBackupDisplays(
+            [SavedAdl(string.Empty, 0, 1)],
+            [CurrentAdl("A", 0, 1)],
+            enumerationComplete: true);
+        AssertEqual(matchEmptyIdentitySameIndex[0].Kind, AmdAdlWhitePoint.BackupMatchKind.Matched,
+            "Index fallback matches saved backup without identity");
+
+        var matchEmptyIdentityMoved = AmdAdlWhitePoint.MatchBackupDisplays(
+            [SavedAdl(string.Empty, 0, 1)],
+            [CurrentAdl("A", 0, 2)],
+            enumerationComplete: true);
+        AssertEqual(matchEmptyIdentityMoved[0].Kind, AmdAdlWhitePoint.BackupMatchKind.Stale,
+            "Missing saved identity with changed index is stale on complete enumeration");
+
+        var matchDuplicate = AmdAdlWhitePoint.MatchBackupDisplays(
+            [SavedAdl("A", 0, 1), SavedAdl("A", 0, 2)],
+            [CurrentAdl("A", 0, 2), CurrentAdl("A", 0, 1)],
+            enumerationComplete: true);
+        AssertEqual(matchDuplicate[0].Current.DisplayIndex, 1, "Duplicate identical monitors prefer exact saved index");
+        AssertEqual(matchDuplicate[1].Current.DisplayIndex, 2, "Duplicate identical monitors keep distinct matches");
+
+        var matchDuplicateOneGone = AmdAdlWhitePoint.MatchBackupDisplays(
+            [SavedAdl("A", 0, 1), SavedAdl("A", 0, 2)],
+            [CurrentAdl("A", 0, 1)],
+            enumerationComplete: true);
+        AssertEqual(matchDuplicateOneGone[0].Kind, AmdAdlWhitePoint.BackupMatchKind.Matched,
+            "Remaining duplicate monitor matches");
+        AssertEqual(matchDuplicateOneGone[1].Kind, AmdAdlWhitePoint.BackupMatchKind.Stale,
+            "Disconnected duplicate monitor backup is stale");
+
+        var matchEmptySavedIdentityToMissing = AmdAdlWhitePoint.MatchBackupDisplays(
+            [SavedAdl(string.Empty, 0, 1)],
+            [CurrentAdl("A", 0, 2), CurrentAdl(string.Empty, 0, 3)],
+            enumerationComplete: true);
+        AssertEqual(matchEmptySavedIdentityToMissing[0].Kind, AmdAdlWhitePoint.BackupMatchKind.Unknown,
+            "Unreliable current identities prevent pruning an identityless saved backup");
+
+        var matchEmptySavedIdentityMissingReliable = AmdAdlWhitePoint.MatchBackupDisplays(
+            [SavedAdl(string.Empty, 0, 1)],
+            [CurrentAdl("A", 0, 2)],
+            enumerationComplete: true);
+        AssertEqual(matchEmptySavedIdentityMissingReliable[0].Kind, AmdAdlWhitePoint.BackupMatchKind.Stale,
+            "Reliable complete enumeration prunes an identityless missing saved backup");
+
+        var matchConflictingSameIndexIncomplete = AmdAdlWhitePoint.MatchBackupDisplays(
+            [SavedAdl("A", 0, 1)],
+            [CurrentAdl("B", 0, 1), CurrentAdl(string.Empty, 0, 2)],
+            enumerationComplete: false);
+        AssertEqual(matchConflictingSameIndexIncomplete[0].Kind, AmdAdlWhitePoint.BackupMatchKind.Unknown,
+            "Conflicting same-index backup stays Unknown on incomplete enumeration");
+
+        var matchConflictingSameIndexUnreliable = AmdAdlWhitePoint.MatchBackupDisplays(
+            [SavedAdl("A", 0, 1)],
+            [CurrentAdl("B", 0, 1), CurrentAdl(string.Empty, 0, 2)],
+            enumerationComplete: true);
+        AssertEqual(matchConflictingSameIndexUnreliable[0].Kind, AmdAdlWhitePoint.BackupMatchKind.Unknown,
+            "Conflicting same-index backup stays Unknown when another current identity is missing");
+
+        var savedLookup = new Dictionary<(int AdapterIndex, int DisplayIndex), AmdAdlWhitePoint.SavedDisplay>
+        {
+            [(0, 1)] = SavedAdl("A", 0, 1),
+            [(0, 4)] = SavedAdl("B", 0, 4)
+        };
+        var displayA = new AmdAdlWhitePoint.EnumeratedDisplay(0, 1, "A", true);
+        var displayBAtAIndex = new AmdAdlWhitePoint.EnumeratedDisplay(0, 1, "B", true);
+        var displayEmptyAtAIndex = new AmdAdlWhitePoint.EnumeratedDisplay(0, 1, string.Empty, true);
+        var displayBAtOwnIndex = new AmdAdlWhitePoint.EnumeratedDisplay(0, 4, "B", true);
+        Assert(AmdAdlWhitePoint.IsSameIndexBackupCompatible(savedLookup[(0, 1)], displayA),
+            "Same-index backup compatible when identities match");
+        Assert(!AmdAdlWhitePoint.IsSameIndexBackupCompatible(savedLookup[(0, 1)], displayBAtAIndex),
+            "Same-index backup incompatible when identities differ");
+        Assert(AmdAdlWhitePoint.IsSameIndexBackupCompatible(savedLookup[(0, 1)], displayEmptyAtAIndex),
+            "Same-index backup compatible when current identity is unavailable");
+        AssertEqual(AmdAdlWhitePoint.FindSavedKeyForDisplay(savedLookup, displayA), ((int, int)?)(0, 1),
+            "Matching same-index backup key found");
+        Assert(AmdAdlWhitePoint.FindSavedKeyForDisplay(savedLookup, displayBAtAIndex) is null,
+            "Incompatible same-index backup key rejected even if another entry shares its identity");
+        AssertEqual(AmdAdlWhitePoint.FindSavedKeyForDisplay(savedLookup, displayEmptyAtAIndex), ((int, int)?)(0, 1),
+            "Index fallback finds same-index backup when current identity is unavailable");
+        AssertEqual(AmdAdlWhitePoint.FindSavedKeyForDisplay(savedLookup, displayBAtOwnIndex), ((int, int)?)(0, 4),
+            "Matching same-index entry with own identity found");
+
+        // Two current duplicate-identity displays must each capture their own original.
+        var duplicateCurrentKeys = new HashSet<(int AdapterIndex, int DisplayIndex)> { (0, 1), (0, 2) };
+        var duplicateSaved = new Dictionary<(int AdapterIndex, int DisplayIndex), AmdAdlWhitePoint.SavedDisplay>();
+        var duplicateFirst = new AmdAdlWhitePoint.EnumeratedDisplay(0, 2, "A", true);
+        var duplicateSecond = new AmdAdlWhitePoint.EnumeratedDisplay(0, 1, "A", true);
+        Assert(AmdAdlWhitePoint.SelectRemapKeyForDisplay(duplicateSaved, duplicateFirst, duplicateCurrentKeys) is null,
+            "Fresh duplicate-identity display captures its own backup first");
+        duplicateSaved[(0, 2)] = SavedAdl("A", 0, 2);
+        Assert(AmdAdlWhitePoint.SelectRemapKeyForDisplay(duplicateSaved, duplicateSecond, duplicateCurrentKeys) is null,
+            "Second duplicate-identity display does not steal a backup at another current display's key");
+        duplicateSaved[(0, 1)] = SavedAdl("A", 0, 1);
+        AssertEqual(duplicateSaved.Count, 2, "Duplicate-identity displays keep one backup each");
+
+        var staleKeySaved = new Dictionary<(int AdapterIndex, int DisplayIndex), AmdAdlWhitePoint.SavedDisplay>
+        {
+            [(0, 5)] = SavedAdl("A", 0, 5)
+        };
+        AssertEqual(
+            AmdAdlWhitePoint.SelectRemapKeyForDisplay(staleKeySaved, duplicateSecond, duplicateCurrentKeys),
+            ((int, int)?)(0, 5),
+            "Unoccupied renumbered backup key can still be remapped by identity");
+        var occupiedKeys = new HashSet<(int AdapterIndex, int DisplayIndex)> { (0, 1), (0, 2), (0, 5) };
+        Assert(AmdAdlWhitePoint.SelectRemapKeyForDisplay(staleKeySaved, duplicateSecond, occupiedKeys) is null,
+            "Backup key occupied by a current display is never remapped away");
     }
 
     private static void VerifyShouldSaveBounds()
@@ -1370,6 +1889,14 @@ internal static class VerifyMain
         Assert(!TouchpadVendorLink.IsGestureIdSupported([0x0E, 0xF0], 0), "Truncated 2-byte report rejected");
         Assert(!TouchpadVendorLink.IsGestureIdSupported(zqcpReport, -1), "Negative gesture ID rejected");
         Assert(!TouchpadVendorLink.TryStoreCapabilities([0x0E, 0x0E, 0xFF]), "TryStoreCapabilities rejects non-0xF0 report");
+        byte[] allZeroCapabilities = [0x0E, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+        Assert(!TouchpadVendorLink.IsPlausibleCapabilityReport([0x0E, 0xF0, 0x00]), "3-byte 0xF0 echo rejected as implausible");
+        Assert(!TouchpadVendorLink.TryStoreCapabilities([0x0E, 0xF0, 0x00]), "3-byte 0xF0 echo is not stored");
+        Assert(TouchpadVendorLink.IsGestureSupported(TouchpadEdgeGesture.Brightness), "Rejected echo keeps gestures supported");
+        Assert(!TouchpadVendorLink.IsPlausibleCapabilityReport(allZeroCapabilities), "All-zero capability bitmap rejected");
+        Assert(!TouchpadVendorLink.TryStoreCapabilities(allZeroCapabilities), "All-zero capability bitmap is not stored");
+        Assert(TouchpadVendorLink.IsGestureSupported(TouchpadEdgeGesture.WindowCorners), "Rejected all-zero bitmap keeps gestures supported");
+        Assert(TouchpadVendorLink.IsPlausibleCapabilityReport(cornersOnly), "5-byte cornersOnly bitmap remains plausible");
 
         // A write that is retried with a fresh enumeration must not drop the bitmap: the
         // reader asks the firmware for it once per run, so it would stay missing until the
@@ -1381,6 +1908,21 @@ internal static class VerifyMain
         Assert(TouchpadVendorLink.IsGestureSupported(TouchpadEdgeGesture.WindowCorners), "Write retry keeps supported gestures visible");
         TouchpadVendorLink.InvalidateCache();
         Assert(TouchpadVendorLink.IsGestureSupported(TouchpadEdgeGesture.Brightness), "HID device change drops the gesture capabilities");
+
+        // A reply that was read before an invalidation or reader restart must not overwrite
+        // the newer capability state.
+        var staleGeneration = TouchpadVendorLink.CapabilityGeneration;
+        TouchpadVendorLink.InvalidateCache();
+        Assert(!TouchpadVendorLink.TryStoreCapabilities(cornersOnly, staleGeneration), "Reply from before a cache invalidation is rejected");
+        Assert(TouchpadVendorLink.IsGestureSupported(TouchpadEdgeGesture.Brightness), "Stale reply does not gate gestures");
+        var restartedGeneration = TouchpadVendorLink.CapabilityGeneration;
+        TouchpadVendorLink.AdvanceCapabilityGeneration();
+        Assert(!TouchpadVendorLink.TryStoreCapabilities(cornersOnly, restartedGeneration), "Reply from before a reader restart is rejected");
+        var currentGeneration = TouchpadVendorLink.CapabilityGeneration;
+        Assert(TouchpadVendorLink.TryStoreCapabilities(cornersOnly, currentGeneration), "Current-generation capability reply is stored");
+        Assert(!TouchpadVendorLink.IsGestureSupported(TouchpadEdgeGesture.Brightness), "Current-generation bitmap gates gestures");
+        TouchpadVendorLink.InvalidateCache();
+        Assert(TouchpadVendorLink.IsGestureSupported(TouchpadEdgeGesture.Brightness), "Invalidation clears the current-generation bitmap");
 
         // The corner close follows the official CloseWindowsOrder: tabbed browsers get
         // Ctrl+W (close the tab), the two video players get SC_CLOSE, everything else
@@ -1406,7 +1948,27 @@ internal static class VerifyMain
         AssertEqual(TouchpadBrightnessService.ClassifyReport(0x04, 0x00), TouchpadBrightnessService.TouchpadReportKind.Unknown, "0x04 0x00 stays Unknown");
         AssertEqual(TouchpadBrightnessService.ClassifyReport(0x0A, 0x01), TouchpadBrightnessService.TouchpadReportKind.Unknown, "0x0A 0x01 stays Unknown");
 
-        var plainCtrlW = WindowCornerActions.BuildCtrlWInputs(false, false, false, false);
+        // Repeat suppression is tracked per report type, so an interleaved volume or
+        // Control Center report cannot let a duplicate brightness report through.
+        var repeatState = new Dictionary<byte, (byte Direction, long Time)>();
+        Assert(!TouchpadBrightnessService.IsRepeatReport(repeatState, 0x03, 0x01, 1_000, 150), "First brightness report accepted");
+        Assert(TouchpadBrightnessService.IsRepeatReport(repeatState, 0x03, 0x01, 1_100, 150), "Repeated brightness within 150 ms suppressed");
+        Assert(!TouchpadBrightnessService.IsRepeatReport(repeatState, 0x04, 0x01, 1_110, 150), "Interleaved volume report accepted");
+        Assert(TouchpadBrightnessService.IsRepeatReport(repeatState, 0x03, 0x01, 1_120, 150), "Brightness repeat stays suppressed after interleaved volume report");
+        Assert(!TouchpadBrightnessService.IsRepeatReport(repeatState, 0x03, 0x02, 1_130, 150), "Opposite brightness direction accepted");
+        Assert(!TouchpadBrightnessService.IsRepeatReport(repeatState, 0x0A, 0x03, 1_140, 150), "First Control Center report accepted");
+        Assert(!TouchpadBrightnessService.IsRepeatReport(repeatState, 0x03, 0x01, 1_150, 150), "Interleaved brightness direction accepted");
+        Assert(TouchpadBrightnessService.IsRepeatReport(repeatState, 0x0A, 0x03, 1_160, 150), "Control Center repeat stays suppressed after interleaved brightness");
+        Assert(TouchpadBrightnessService.IsRepeatReport(repeatState, 0x03, 0x01, 1_290, 150), "Brightness repeat within window stays suppressed");
+        Assert(!TouchpadBrightnessService.IsRepeatReport(repeatState, 0x03, 0x01, 1_301, 150), "Brightness after suppression window accepted");
+
+        // Runtime handlers require both the stored switch and the capability bitmap.
+        Assert(!TouchpadGesturesController.ShouldHandleGesture(false, true), "Disabled gesture is inactive even when supported");
+        Assert(!TouchpadGesturesController.ShouldHandleGesture(true, false), "Unsupported gesture is inactive even when enabled");
+        Assert(TouchpadGesturesController.ShouldHandleGesture(true, true), "Enabled supported gesture is active");
+        Assert(!TouchpadGesturesController.ShouldHandleGesture(false, false), "Disabled unsupported gesture is inactive");
+
+        var plainCtrlW = WindowCornerActions.BuildCtrlWInputs(false, false, false, false, false, false, false, false);
         AssertEqual(plainCtrlW.Length, 4, "Plain Ctrl+W sends 4 events");
         AssertEqual(plainCtrlW[0].Union.Ki.WVk, NativeMethods.VkControl, "Ctrl down first");
         AssertEqual(plainCtrlW[0].Union.Ki.DwFlags, 0u, "Ctrl pressed");
@@ -1414,7 +1976,7 @@ internal static class VerifyMain
         AssertEqual(plainCtrlW[2].Union.Ki.DwFlags, NativeMethods.KeyEventFKeyUp, "W released third");
         AssertEqual(plainCtrlW[3].Union.Ki.DwFlags, NativeMethods.KeyEventFKeyUp, "Ctrl released fourth");
 
-        var modCtrlW = WindowCornerActions.BuildCtrlWInputs(true, false, false, true);
+        var modCtrlW = WindowCornerActions.BuildCtrlWInputs(true, false, false, true, false, false, false, false);
         AssertEqual(modCtrlW.Length, 6, "Held LShift and RAlt emit 2 leading key-up events");
         AssertEqual(modCtrlW[0].Union.Ki.WVk, NativeMethods.VkLShift, "LShift released first");
         AssertEqual(modCtrlW[0].Union.Ki.DwFlags, NativeMethods.KeyEventFKeyUp, "LShift is key-up");
@@ -1422,6 +1984,24 @@ internal static class VerifyMain
         AssertEqual(modCtrlW[1].Union.Ki.DwFlags, NativeMethods.KeyEventFKeyUp, "RAlt is key-up");
         AssertEqual(modCtrlW[2].Union.Ki.WVk, NativeMethods.VkControl, "Ctrl down follows modifier releases");
         AssertEqual(modCtrlW[5].Union.Ki.WVk, NativeMethods.VkControl, "No trailing modifier re-press after Ctrl up");
+
+        var heldCtrlW = WindowCornerActions.BuildCtrlWInputs(false, false, false, false, true, false, false, false);
+        AssertEqual(heldCtrlW.Length, 2, "Held left Ctrl injects only W down/up");
+        AssertEqual(heldCtrlW[0].Union.Ki.WVk, NativeMethods.VkW, "W down first when Ctrl held");
+        AssertEqual(heldCtrlW[0].Union.Ki.DwFlags, 0u, "W pressed when Ctrl held");
+        AssertEqual(heldCtrlW[1].Union.Ki.WVk, NativeMethods.VkW, "W up second when Ctrl held");
+        AssertEqual(heldCtrlW[1].Union.Ki.DwFlags, NativeMethods.KeyEventFKeyUp, "W released when Ctrl held");
+        var heldRightCtrlW = WindowCornerActions.BuildCtrlWInputs(false, false, false, false, false, true, false, false);
+        AssertEqual(heldRightCtrlW.Length, 2, "Held right Ctrl also omits Ctrl injection");
+        var heldCtrlShiftW = WindowCornerActions.BuildCtrlWInputs(true, false, false, false, true, false, false, false);
+        AssertEqual(heldCtrlShiftW.Length, 3, "Held Ctrl still releases held Shift before W down/up");
+        AssertEqual(heldCtrlShiftW[0].Union.Ki.WVk, NativeMethods.VkLShift, "Shift released first when Ctrl held");
+        AssertEqual(heldCtrlShiftW[1].Union.Ki.WVk, NativeMethods.VkW, "W down after Shift release");
+        AssertEqual(heldCtrlShiftW[2].Union.Ki.DwFlags, NativeMethods.KeyEventFKeyUp, "W released after Shift release");
+        var heldWinW = WindowCornerActions.BuildCtrlWInputs(false, false, false, false, false, false, true, false);
+        AssertEqual(heldWinW.Length, 0, "Held left Win skips Ctrl+W");
+        var heldWinRightW = WindowCornerActions.BuildCtrlWInputs(true, false, false, false, true, false, false, true);
+        AssertEqual(heldWinRightW.Length, 0, "Held right Win skips Ctrl+W even with other modifiers");
 
         // Storing a bitmap raises the change event the control panel listens to; a rejected
         // report must not.
@@ -1434,6 +2014,11 @@ internal static class VerifyMain
             AssertEqual(capabilityNotifications, 0, "Rejected report does not raise CapabilitiesChanged");
             Assert(TouchpadVendorLink.TryStoreCapabilities(zqcpReport), "0xF0 report stored");
             AssertEqual(capabilityNotifications, 1, "Stored bitmap raises CapabilitiesChanged");
+            TouchpadVendorLink.InvalidateCache();
+            AssertEqual(capabilityNotifications, 2, "Clearing a stored bitmap raises CapabilitiesChanged");
+            Assert(TouchpadVendorLink.IsGestureSupported(TouchpadEdgeGesture.Brightness), "InvalidateCache drops the stored bitmap");
+            TouchpadVendorLink.InvalidateCache();
+            AssertEqual(capabilityNotifications, 2, "InvalidateCache without a stored bitmap does not raise CapabilitiesChanged");
         }
         finally
         {
@@ -1578,10 +2163,76 @@ internal static class VerifyMain
         Assert(!DtsAudioRpc.ShouldRetryProbeAfterFailure(serviceAbsent: true, 0, 100_000), "Absent DTS service never retries");
         Assert(DtsAudioRpc.ShouldRetryProbeAfterFailure(serviceAbsent: false, 0, 1_000), "Unprobed DTS service retries");
         Assert(!DtsAudioRpc.ShouldRetryProbeAfterFailure(serviceAbsent: false, 1_000, 30_000), "Transient DTS failure respects cooldown");
+        Assert(!DtsAudioRpc.ShouldRetryProbeAfterFailure(serviceAbsent: false, 1_000, 60_000), "DTS transient cooldown still blocks at 59 seconds");
         Assert(DtsAudioRpc.ShouldRetryProbeAfterFailure(serviceAbsent: false, 1_000, 61_000), "Transient DTS failure retries after cooldown");
         Assert(!DtsAudioRpc.ShouldAllowBackgroundProbeRetry(1_000, 5_000, 0), "Active DTS probe does not retry early");
         Assert(DtsAudioRpc.ShouldAllowBackgroundProbeRetry(1_000, 20_000, 0), "Stalled DTS probe allows bounded retry");
         Assert(!DtsAudioRpc.ShouldAllowBackgroundProbeRetry(1_000, 20_000, DtsAudioRpc.MaxStuckBackgroundProbes), "Stalled DTS probe stops at retry cap");
+
+        // Operating mode boundary: PC Manager accepts 0..8 and treats 9+ as not ready.
+        Assert(DtsAudioRpc.IsSupportedMode(0) && DtsAudioRpc.IsSupportedMode(8), "DTS modes 0 and 8 are supported");
+        Assert(!DtsAudioRpc.IsSupportedMode(9) && !DtsAudioRpc.IsSupportedMode(10), "DTS modes above 8 are not ready");
+        Assert(!DtsAudioRpc.IsSupportedMode(-1), "Negative DTS mode is rejected");
+
+        // Probe generations: stale background results are ignored, while direct observations win.
+        Assert(DtsAudioRpc.IsActiveProbeResult(3, 3), "Matching probe generation is accepted");
+        Assert(!DtsAudioRpc.IsActiveProbeResult(2, 3), "Older probe generation is ignored");
+        Assert(DtsAudioRpc.ShouldStoreCachedProfile(4, 4), "Profile generation match allows cached read");
+        Assert(!DtsAudioRpc.ShouldStoreCachedProfile(3, 4), "Stale profile generation is rejected");
+        Assert(DtsAudioRpc.ShouldFallbackToCachedProfile(LocalRpcClient.RpcAccessDenied),
+            "Access-denied DTS read falls back to cached profile");
+        Assert(!DtsAudioRpc.ShouldFallbackToCachedProfile(LocalRpcClient.RpcSuccess),
+            "Other DTS read failures do not use cached profile");
+
+        // Availability transitions.
+        var initialProbe = DtsAvailabilityState.Initial;
+        Assert(!initialProbe.Available && !initialProbe.ServiceAbsent, "Initial DTS availability is unknown");
+        var readyProbe = DtsAudioRpc.ApplyProbeOutcome(initialProbe, DtsProbeOutcome.Ready, "ready", AudioProfile.Game, 1_000);
+        Assert(readyProbe.Available && readyProbe.Ready && !readyProbe.NeedsElevation
+            && readyProbe.Profile == AudioProfile.Game && readyProbe.LastFalseProbeTick == 0,
+            "Ready probe becomes available with profile");
+        var needsElevationProbe = DtsAudioRpc.ApplyProbeOutcome(readyProbe, DtsProbeOutcome.NeedsElevation, "access denied", null, 2_000);
+        Assert(needsElevationProbe.Available && needsElevationProbe.NeedsElevation && !needsElevationProbe.Ready
+            && needsElevationProbe.Profile == AudioProfile.Game,
+            "Access denied probe becomes available needing elevation");
+        var stoppedProbe = DtsAudioRpc.ApplyProbeOutcome(readyProbe, DtsProbeOutcome.ServiceStopped, "service=Stopped", null, 2_000);
+        Assert(!stoppedProbe.Available && !stoppedProbe.ServiceAbsent && stoppedProbe.Profile is null
+            && stoppedProbe.LastFalseProbeTick == 2_000,
+            "Stopped service clears availability and profile");
+        var transientAfterReady = DtsAudioRpc.ApplyProbeOutcome(readyProbe, DtsProbeOutcome.TransientFailure, "connect failed", null, 2_000);
+        Assert(transientAfterReady.Available && transientAfterReady.Ready
+            && transientAfterReady.Profile == AudioProfile.Game && transientAfterReady.LastFalseProbeTick == 0,
+            "Transient failure preserves a confirmed ready backend");
+        var transientAfterStopped = DtsAudioRpc.ApplyProbeOutcome(stoppedProbe, DtsProbeOutcome.TransientFailure, "connect failed", null, 3_000);
+        Assert(!transientAfterStopped.Available && transientAfterStopped.Profile is null
+            && transientAfterStopped.LastFalseProbeTick == 3_000,
+            "Transient failure after loss stays unavailable with cooldown");
+        var notReadyProbe = DtsAudioRpc.ApplyProbeOutcome(readyProbe, DtsProbeOutcome.NotReady, "not ready (raw=9)", null, 2_000);
+        Assert(!notReadyProbe.Available && notReadyProbe.Profile is null && notReadyProbe.LastFalseProbeTick == 2_000,
+            "Mode above 8 clears availability and profile");
+        var absentProbe = DtsAudioRpc.ApplyProbeOutcome(readyProbe, DtsProbeOutcome.ServiceAbsent, "service=absent", null, 2_000);
+        Assert(!absentProbe.Available && absentProbe.ServiceAbsent && absentProbe.Profile is null && absentProbe.LastFalseProbeTick == 0,
+            "Absent service becomes permanently unavailable");
+        var absentTransient = DtsAudioRpc.ApplyProbeOutcome(absentProbe, DtsProbeOutcome.TransientFailure, "query error", null, 3_000);
+        Assert(absentTransient.ServiceAbsent && !absentTransient.Available, "Transient failure keeps absent permanent");
+
+        // Registry backend short-circuits the lazy DTS probe.
+        var dtsProbeCalls = 0;
+        AssertEqual(
+            SpeakerEffectController.ResolveBackendKind(false, false, false, () => { dtsProbeCalls++; return true; }),
+            SpeakerBackendKind.DtsXUltra,
+            "DTS backend evaluated only when no registry backend exists");
+        AssertEqual(dtsProbeCalls, 1, "DTS probe invoked for registry-less machine");
+        dtsProbeCalls = 0;
+        AssertEqual(
+            SpeakerEffectController.ResolveBackendKind(true, false, false, () => { dtsProbeCalls++; return true; }),
+            SpeakerBackendKind.Nahimic,
+            "Registry backend takes precedence over DTS");
+        AssertEqual(dtsProbeCalls, 0, "DTS probe skipped when registry backend exists");
+
+        // Confirmed privileged write updates the cached DTS profile even if user-mode Read fails.
+        DtsAudioRpc.RecordConfirmedProfile(AudioProfile.Movie);
+        AssertEqual(DtsAudioRpc.CachedProfile, AudioProfile.Movie, "Confirmed DTS write updates cached profile");
 
         Assert(SpeakerEffectController.IsValidHistenMode(0) && SpeakerEffectController.IsValidHistenMode(18), "Histen bounds 0..18");
         Assert(!SpeakerEffectController.IsValidHistenMode(-1) && !SpeakerEffectController.IsValidHistenMode(19), "Histen out-of-range rejected");
@@ -1811,6 +2462,30 @@ internal static class VerifyMain
             catch (PrivilegedCommandException) { freshReadFailThrew = true; }
             Assert(freshReadFailThrew, "New-file readback failure surfaced as PrivilegedCommandException");
             Assert(!System.IO.File.Exists(freshTarget), "Newly created target removed after readback exception");
+
+            // 7. Partial File.Replace failure after original moved to .bak rolls back target.
+            System.IO.File.WriteAllBytes(target, original);
+            var partialReplaceThrew = false;
+            try
+            {
+                _ = BiosColorCalibration.WriteAtomicallyWithVerify(
+                    target,
+                    replacement,
+                    replaceFile: (source, destination, backup) =>
+                    {
+                        System.IO.File.Move(destination, backup);
+                        System.IO.File.Delete(source);
+                        throw new System.IO.IOException("simulated partial replace failure");
+                    });
+            }
+            catch (PrivilegedCommandException) { partialReplaceThrew = true; }
+            Assert(partialReplaceThrew, "Partial File.Replace failure surfaced as PrivilegedCommandException");
+            Assert(System.IO.File.ReadAllBytes(target).SequenceEqual(original),
+                "Original restored after partial File.Replace failure");
+            Assert(System.IO.Directory.GetFiles(ioDir, "*.bak").Length == 0,
+                "Backup removed after partial replace rollback");
+            Assert(System.IO.Directory.GetFiles(ioDir, "*.tmp").Length == 0,
+                "Temporary file cleaned after partial replace failure");
         }
         finally
         {

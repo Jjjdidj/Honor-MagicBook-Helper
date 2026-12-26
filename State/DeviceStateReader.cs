@@ -42,10 +42,8 @@ internal readonly record struct DeviceState(
         // neither the mode nor the thresholds are reported for it, so the overview meter and
         // the tray tooltip fall back the same way the battery page does.
         var transitional = BatteryProtectionController.IsTransitional(hardware.ChargeStart, hardware.ChargeEnd);
-        var mode = fresh && hardware.ChargeStart.HasValue && hardware.ChargeEnd.HasValue
-            ? BatteryProtectionController.FromThresholds(hardware.ChargeStart, hardware.ChargeEnd)
-                ?? (transitional ? null : settings.BatteryProtection)
-            : settings.BatteryProtection;
+        var mode = ResolveBatteryMode(fresh, hardware.ChargeStart, hardware.ChargeEnd,
+            settings.BatteryProtection);
 
         var backlight = fresh
             ? hardware.KeyboardBacklightMode switch
@@ -89,6 +87,19 @@ internal readonly record struct DeviceState(
             fnLock,
             lidOpenPowerOn,
             backlightTimeout);
+    }
+
+    /// <summary>
+    /// Resolves the reported battery mode from fresh thresholds when available, keeping
+    /// the transient <c>(0,0)</c> pair unknown instead of falling back to the stored mode.
+    /// </summary>
+    internal static BatteryProtectionMode? ResolveBatteryMode(
+        bool fresh, int? chargeStart, int? chargeEnd, BatteryProtectionMode? stored)
+    {
+        if (!fresh || !chargeStart.HasValue || !chargeEnd.HasValue)
+            return stored;
+        return BatteryProtectionController.FromThresholds(chargeStart, chargeEnd)
+            ?? (BatteryProtectionController.IsTransitional(chargeStart, chargeEnd) ? null : stored);
     }
 
     /// <summary>The thresholds the mode writes; null for an unknown mode.</summary>

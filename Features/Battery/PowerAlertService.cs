@@ -41,6 +41,17 @@ internal sealed class PowerAlertService
     internal static bool ShouldCheckChargerOnPowerChange(PowerLineStatus previous, PowerLineStatus current)
         => previous == PowerLineStatus.Offline && current == PowerLineStatus.Online;
 
+    /// <summary>
+    /// Percentage at or above which the charger alert assumes the charge limit is intentionally
+    /// pausing charging. One-time full charge always uses 100%, and an unknown/transitional
+    /// mode falls back to 100% instead of a stale stored mode.
+    /// </summary>
+    internal static int ChargerAlertCeiling(bool oneTimeFullChargeActive, BatteryProtectionMode? mode)
+    {
+        var effective = oneTimeFullChargeActive ? BatteryProtectionMode.Disabled : mode;
+        return DeviceState.NominalRange(effective)?.End ?? 100;
+    }
+
     internal void CancelPendingChargerCheck()
         => Interlocked.Increment(ref _chargerCheckGeneration);
 
@@ -175,11 +186,11 @@ internal sealed class PowerAlertService
         }
 
         // Ignore readings at or near the active charge limit where the controller intentionally
-        // stops charging and minor percentage drift can happen.
-        var mode = HardwareSettings.OneTimeFullChargeRestoreMode.HasValue
-            ? BatteryProtectionMode.Disabled
-            : HardwareSettings.BatteryProtection;
-        var ceiling = DeviceState.NominalRange(mode)?.End ?? 100;
+        // stops charging and minor percentage drift can happen. Read the normalized state so a
+        // fresh transitional (0,0) pair falls back to 100% instead of a stale stored mode.
+        var ceiling = ChargerAlertCeiling(
+            HardwareSettings.OneTimeFullChargeRestoreMode.HasValue,
+            DeviceState.Read().BatteryMode);
         if (percent >= Math.Max(0, ceiling - 2))
         {
             lock (_gate)

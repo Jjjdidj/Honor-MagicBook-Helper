@@ -288,10 +288,13 @@ internal static class BiosColorCalibration
         string targetPath,
         byte[] content,
         Func<string, byte[]>? readBack = null,
-        Action<string, string>? restoreBackup = null)
+        Action<string, string>? restoreBackup = null,
+        Action<string, string, string>? replaceFile = null)
     {
         readBack ??= File.ReadAllBytes;
         restoreBackup ??= (backup, target) => File.Move(backup, target, overwrite: true);
+        replaceFile ??= (source, destination, backup) =>
+            File.Replace(source, destination, backup, ignoreMetadataErrors: true);
 
         var directory = Path.GetDirectoryName(targetPath)
             ?? throw new PrivilegedCommandException(WriteFailedMessage());
@@ -318,8 +321,11 @@ internal static class BiosColorCalibration
 
             if (File.Exists(targetPath))
             {
-                File.Replace(tempPath, targetPath, backupPath, ignoreMetadataErrors: true);
+                // File.Replace can fail after it already moved the original to .bak and removed
+                // the target (for example ERROR_UNABLE_TO_MOVE_REPLACEMENT_2), so the rollback
+                // path must be armed before the call; File.Exists(backupPath) gates it.
                 replacedExisting = true;
+                replaceFile(tempPath, targetPath, backupPath);
             }
             else
             {
@@ -342,6 +348,7 @@ internal static class BiosColorCalibration
                 {
                     restoreBackup(backupPath, targetPath);
                     backupRestored = true;
+                    AppLog.Info($"Previous profile restored from backup after failed verification of {targetPath}");
                 }
                 catch (Exception restoreException)
                 {

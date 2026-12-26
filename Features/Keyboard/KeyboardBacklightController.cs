@@ -18,9 +18,10 @@ internal sealed class KeyboardBacklightController
     private const byte ModeAuto = 0x10;
 
     /// <summary>
-    /// The longest timeout offered on the page. A command line or an older build can carry
-    /// any ushort; the value is clamped rather than rejected, because the caller is as often
-    /// the restore after wake-up as it is a person, and one bad value must not fail it.
+    /// Upper bound for values written back to the EC, not for values read from it: a
+    /// command line or an older build can carry any ushort, and the value is clamped
+    /// rather than rejected because the caller is as often the restore after wake-up
+    /// as it is a person. Readings above this are still shown as reported.
     /// </summary>
     internal const ushort MaxTimeoutSeconds = 300;
 

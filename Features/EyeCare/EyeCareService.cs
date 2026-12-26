@@ -99,6 +99,10 @@ internal sealed class EyeCareService : IDisposable
                     ColorPipelineBackup.ClearOneDLutActive();
             }
 
+            // A crash may have left an AMD white point applied; put the original back before
+            // reading settings so an idle start does not keep the tint and a new apply starts clean.
+            _ = AmdAdlWhitePoint.Restore();
+
             SyncLocked("startup");
             SyncLutLocked("startup");
             if (HardwareSettings.EyeCareNaturalLight)
@@ -325,7 +329,7 @@ internal sealed class EyeCareService : IDisposable
                 _gammaApplied = false;
             }
 
-            if (_adlApplied)
+            if (_adlApplied || AmdAdlWhitePoint.HasPendingOriginals)
                 RestoreAmdAdlLocked("exit");
 
             if (_oneDLutActive)
@@ -482,7 +486,14 @@ internal sealed class EyeCareService : IDisposable
                 _gammaApplied = false;
             }
             if (_adlApplied)
-                RestoreAmdAdlLocked("backend switch");
+            {
+                if (!RestoreAmdAdlLocked("backend switch"))
+                {
+                    _gammaError = AmdAdlRestoreFailureMessage();
+                    return new EyeCareOutcome(false, _gammaError);
+                }
+                _gammaError = null;
+            }
             return SyncOneDLutLocked(reason, force, wantEyeCare, temperature, wantComfort);
         }
 
@@ -506,7 +517,14 @@ internal sealed class EyeCareService : IDisposable
         }
 
         if (_adlApplied)
-            RestoreAmdAdlLocked("backend switch");
+        {
+            if (!RestoreAmdAdlLocked("backend switch"))
+            {
+                _gammaError = AmdAdlRestoreFailureMessage();
+                return new EyeCareOutcome(false, _gammaError);
+            }
+            _gammaError = null;
+        }
 
         if (!force && wantEyeCare == _gammaApplied)
             return new EyeCareOutcome(_gammaApplied, _gammaError);
@@ -551,9 +569,11 @@ internal sealed class EyeCareService : IDisposable
 
         if (!force
             && _oneDLutActive
+            && _gammaError is null
             && _oneDLutEyeCare == wantEyeCare
             && _oneDLutTemperature == temperature
-            && _oneDLutComfort == wantComfort)
+            && _oneDLutComfort == wantComfort
+            && (!wantEyeCare || _applied))
             return new EyeCareOutcome(true, null);
 
         ColorPipelineBackup.MarkOneDLutActive();
@@ -591,20 +611,45 @@ internal sealed class EyeCareService : IDisposable
         if (AmdAdlWhitePoint.Restore())
         {
             _adlApplied = false;
+            _applied = false;
             AppLog.Info($"Eye care AMD ADL white point restored ({reason})");
             return true;
         }
 
+        // Keep the applied flag set so disabling eye care or exiting retries restoration.
+        _adlApplied = true;
+        _applied = false;
         AppLog.Error($"Eye care AMD ADL white point restore failed ({reason}); keeping active state for retry");
         return false;
     }
+
+    private static string AmdAdlRestoreFailureMessage() => L.T(
+        "Не удалось восстановить исходную цветовую температуру экрана.",
+        "Could not restore the original display white point.",
+        "无法恢复原来的屏幕色温。");
+
+    internal static bool CanReuseAmdAdlState(
+        bool force,
+        bool adlApplied,
+        bool applied,
+        string? gammaError,
+        EyeCareTemperature savedTemperature,
+        EyeCareTemperature temperature)
+        => !force
+            && adlApplied
+            && applied
+            && gammaError is null
+            && savedTemperature == temperature;
 
     private EyeCareOutcome SyncAmdAdlLocked(string reason, bool force, bool wantEyeCare, EyeCareTemperature temperature)
     {
         if (!wantEyeCare)
         {
-            if (!_adlApplied)
+            if (!_adlApplied && !AmdAdlWhitePoint.HasPendingOriginals)
+            {
+                _applied = false;
                 return new EyeCareOutcome(false, _gammaError);
+            }
 
             if (RestoreAmdAdlLocked(reason))
             {
@@ -613,14 +658,11 @@ internal sealed class EyeCareService : IDisposable
                 return new EyeCareOutcome(false, null);
             }
 
-            _gammaError = L.T(
-                "Не удалось восстановить исходную цветовую температуру экрана.",
-                "Could not restore the original display white point.",
-                "无法恢复原来的屏幕色温。");
+            _gammaError = AmdAdlRestoreFailureMessage();
             return new EyeCareOutcome(false, _gammaError);
         }
 
-        if (!force && _adlApplied && _adlTemperature == temperature)
+        if (CanReuseAmdAdlState(force, _adlApplied, _applied, _gammaError, _adlTemperature, temperature))
             return new EyeCareOutcome(true, null);
 
         var result = AmdAdlWhitePoint.Apply(temperature);
@@ -634,21 +676,42 @@ internal sealed class EyeCareService : IDisposable
             return new EyeCareOutcome(true, null);
         }
 
-        if (result.Outcome == AmdAdlOutcome.HdrActive && _adlApplied)
-            _ = RestoreAmdAdlLocked("HDR active");
+        var restoreFailed = false;
+        if (result.Outcome == AmdAdlOutcome.HdrActive && (_adlApplied || AmdAdlWhitePoint.HasPendingOriginals))
+            restoreFailed = !RestoreAmdAdlLocked("HDR active");
 
-        // Keep _adlApplied unchanged if restore failed or apply failed after an earlier write,
-        // mirroring ApplyLutLocked so disabling eye care or exiting still retries restoration.
+        // Keep the applied state when a write may still be active or backed up so disabling
+        // eye care or exiting retries restoration instead of silently dropping it.
         _applied = false;
-        _gammaError = result.Outcome == AmdAdlOutcome.HdrActive
-            ? L.T(
+        if (AmdAdlWhitePoint.HasPendingOriginals)
+            _adlApplied = true;
+
+        if (restoreFailed)
+        {
+            _gammaError = AmdAdlRestoreFailureMessage();
+            AppLog.Error($"Eye care AMD ADL white point restore failed while HDR active ({reason})");
+            return new EyeCareOutcome(false, _gammaError);
+        }
+
+        _gammaError = result.Outcome switch
+        {
+            AmdAdlOutcome.HdrActive => L.T(
                 "Включён HDR или автоматическое управление цветом, защита зрения не применяется.",
                 "HDR or automatic colour management is on, so eye comfort has no effect.",
-                "已开启 HDR 或自动色彩管理，护眼暂不生效。")
-            : L.T(
+                "已开启 HDR 或自动色彩管理，护眼暂不生效。"),
+            AmdAdlOutcome.NoDisplay => L.T(
+                "Экран не найден.",
+                "No display was found.",
+                "未找到可用的显示器。"),
+            AmdAdlOutcome.Failed => L.T(
+                "Не удалось применить настройку оттенка экрана.",
+                "Could not apply the screen tint adjustment.",
+                "无法应用屏幕护眼调节。"),
+            _ => L.T(
                 "Этот экран не поддерживает настройку оттенка на данной видеокарте.",
                 "This display does not support screen tint adjustments on this graphics card.",
-                "当前屏幕或显卡不支持此项护眼调节。");
+                "当前屏幕或显卡不支持此项护眼调节。")
+        };
         AppLog.Error($"Eye care AMD ADL white point was not applied ({reason}): {_gammaError}");
         return new EyeCareOutcome(false, _gammaError);
     }

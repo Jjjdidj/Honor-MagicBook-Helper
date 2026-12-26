@@ -541,8 +541,12 @@ internal static partial class NativeMethods
     internal const ushort VkW = 0x57;
     internal const ushort VkLShift = 0xA0;
     internal const ushort VkRShift = 0xA1;
+    internal const ushort VkLControl = 0xA2;
+    internal const ushort VkRControl = 0xA3;
     internal const ushort VkLMenu = 0xA4;
     internal const ushort VkRMenu = 0xA5;
+    internal const ushort VkLWin = 0x5B;
+    internal const ushort VkRWin = 0x5C;
 
     [LibraryImport("user32.dll")]
     internal static partial IntPtr GetForegroundWindow();

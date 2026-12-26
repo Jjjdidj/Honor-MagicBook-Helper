@@ -216,8 +216,24 @@ internal sealed class AudioPage : ControlPanelPage
         foreach (var (_, button) in _profiles)
             button.Enabled = false;
 
-        var (outcome, error) = await AudioController.ApplyAsync(profile);
-        _busy = false;
+        HardwareApplyOutcome outcome = HardwareApplyOutcome.Failed;
+        string? error = null;
+        try
+        {
+            (outcome, error) = await AudioController.ApplyAsync(profile);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error($"Unexpected audio profile error for {profile}", exception);
+            error = L.T(
+                "Не удалось применить звуковой профиль.",
+                "Could not apply the audio profile.",
+                "无法应用音效模式。");
+        }
+        finally
+        {
+            _busy = false;
+        }
 
         if (IsDisposed)
             return;

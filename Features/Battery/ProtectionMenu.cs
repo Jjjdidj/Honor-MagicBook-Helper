@@ -4,8 +4,9 @@ internal static class BatteryProtectionMenu
 {
     internal static void Build(NativePopupMenu menu)
     {
-        // Until the mode is known, no item should look selected.
-        var currentMode = HardwareSettings.BatteryProtection;
+        // Until the mode is known, no item should look selected. Read the same normalized
+        // state as the page so a transient (0,0) pair is not replaced by a stored mode.
+        var currentMode = DeviceState.Read().BatteryMode;
 
         menu.AddItem(
             L.T("Отключено", "Disabled", "关闭"),

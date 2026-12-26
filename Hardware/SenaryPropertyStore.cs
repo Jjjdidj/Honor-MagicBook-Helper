@@ -139,6 +139,8 @@ internal static class SenaryPropertyStore
 
     internal static MicrophoneWriteStatus Write(MicrophoneScene scene)
     {
+        var writtenTargets = new List<(string DeviceId, bool IsHeadset35mm)>();
+        string? activeDeviceId = null;
         try
         {
             var targets = EnumerateTargets();
@@ -149,7 +151,6 @@ internal static class SenaryPropertyStore
             // an E_ACCESSDENIED on one endpoint does not leave endpoints out of sync.
             var enumerator = CoreAudio.CreateEnumerator();
             var opened = new List<(string DeviceId, bool IsHeadset35mm, CoreAudio.IMMDevice Device, CoreAudio.IPropertyStore Store, IntPtr StorePtr)>();
-            var writtenTargets = new List<(string DeviceId, bool IsHeadset35mm)>();
             try
             {
                 foreach (var target in targets)
@@ -191,6 +192,7 @@ internal static class SenaryPropertyStore
 
                 foreach (var entry in opened)
                 {
+                    activeDeviceId = entry.DeviceId;
                     foreach (var (pid, value) in EncodeValues(scene, entry.IsHeadset35mm))
                     {
                         var key = new CoreAudio.PropertyKey { FormatId = SenaryFormatId, PropertyId = pid };
@@ -199,7 +201,10 @@ internal static class SenaryPropertyStore
                         {
                             var exists = TryReadPropertyExists(entry.Store, key, out var checkHr);
                             if (checkHr == CoreAudio.ErrorAccessDenied)
+                            {
+                                LogPartialCommit(scene, writtenTargets, entry.DeviceId);
                                 return MicrophoneWriteStatus.NeedsElevation;
+                            }
                             if (!exists)
                             {
                                 AppLog.Info($"Senary optional PID {pid} absent on {entry.DeviceId}; skipped");
@@ -210,7 +215,10 @@ internal static class SenaryPropertyStore
                         var variant = CoreAudio.PropVariant.FromUInt32(value);
                         var setHr = entry.Store.SetValue(ref key, ref variant);
                         if (setHr == CoreAudio.ErrorAccessDenied)
+                        {
+                            LogPartialCommit(scene, writtenTargets, entry.DeviceId);
                             return MicrophoneWriteStatus.NeedsElevation;
+                        }
                         if (setHr != 0)
                         {
                             if (optional)
@@ -227,7 +235,10 @@ internal static class SenaryPropertyStore
 
                     var commitHr = entry.Store.Commit();
                     if (commitHr == CoreAudio.ErrorAccessDenied)
+                    {
+                        LogPartialCommit(scene, writtenTargets, entry.DeviceId);
                         return MicrophoneWriteStatus.NeedsElevation;
+                    }
                     if (commitHr != 0)
                     {
                         AppLog.Error($"Senary IPropertyStore.Commit failed for {entry.DeviceId}: 0x{commitHr:X8}");
@@ -236,6 +247,7 @@ internal static class SenaryPropertyStore
                     }
 
                     writtenTargets.Add((entry.DeviceId, entry.IsHeadset35mm));
+                    activeDeviceId = null;
                 }
             }
             finally
@@ -265,6 +277,7 @@ internal static class SenaryPropertyStore
         }
         catch (UnauthorizedAccessException)
         {
+            LogPartialCommit(scene, writtenTargets, activeDeviceId ?? "unknown");
             return MicrophoneWriteStatus.NeedsElevation;
         }
         catch (Exception exception)
