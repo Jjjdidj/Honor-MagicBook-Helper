@@ -252,18 +252,29 @@ internal static class VerifyMain
     private static void VerifySensorSnapshot()
     {
         var now = new DateTime(DateTime.UtcNow.Ticks, DateTimeKind.Utc);
-        var snap = new HardwareSensorSnapshot(now, 2100, 2200, 48, 32, 1, 70, 90, 2000, 2000, 0, 1, 1, 100);
+        var snap = new HardwareSensorSnapshot(now, 2100, 2200, 48, 32, 1, 70, 90, 2000, 2000, 0, 1, 1, 100, 60);
         var line = snap.Serialize("req-1");
-        Assert(HardwareSensorSnapshot.TryParse(line, out var parsed), "15-field parse");
+        Assert(HardwareSensorSnapshot.TryParse(line, out var parsed), "16-field parse");
         AssertEqual(parsed, snap, "Snapshot roundtrip");
 
+        var legacy15 = $"req-legacy15|{now.Ticks}|2100|2200|48|32|1|70|90|2000|2000|0|1|1|100";
+        Assert(HardwareSensorSnapshot.TryParse(legacy15, out var parsed15) && parsed15.KeyboardBacklightTimeout is null,
+            "15-field legacy snapshot parses with null KeyboardBacklightTimeout");
+
         var legacy14 = $"req-legacy14|{now.Ticks}|2100|2200|48|32|1|70|90|2000|2000|0|1|1";
-        Assert(HardwareSensorSnapshot.TryParse(legacy14, out var parsed14) && parsed14.ChargerWatts is null,
-            "14-field legacy snapshot parses with null ChargerWatts");
+        Assert(HardwareSensorSnapshot.TryParse(legacy14, out var parsed14) && parsed14.ChargerWatts is null && parsed14.KeyboardBacklightTimeout is null,
+            "14-field legacy snapshot parses with null ChargerWatts and KeyboardBacklightTimeout");
 
         var legacy13 = $"req-legacy|{now.Ticks}|2100|2200|48|32|1|70|90|2000|2000|0|1";
-        Assert(HardwareSensorSnapshot.TryParse(legacy13, out var parsed13) && parsed13.LidOpenPowerOn is null && parsed13.ChargerWatts is null,
-            "13-field legacy snapshot parses with null LidOpenPowerOn and ChargerWatts");
+        Assert(HardwareSensorSnapshot.TryParse(legacy13, out var parsed13) && parsed13.LidOpenPowerOn is null && parsed13.ChargerWatts is null && parsed13.KeyboardBacklightTimeout is null,
+            "13-field legacy snapshot parses with null LidOpenPowerOn, ChargerWatts, and KeyboardBacklightTimeout");
+
+        AssertEqual(HardwareSensorController.ParseKeyboardBacklightTimeout(new byte[] { 0x00, 0x00, 0x00 }), (ushort)0, "0x1206 never timeout");
+        AssertEqual(HardwareSensorController.ParseKeyboardBacklightTimeout(new byte[] { 0x00, 0x3C, 0x00 }), (ushort)60, "0x1206 60s timeout");
+        AssertEqual(HardwareSensorController.ParseKeyboardBacklightTimeout(new byte[] { 0x00, 0x2C, 0x01 }), (ushort)300, "0x1206 300s LE uint16 timeout");
+        Assert(HardwareSensorController.ParseKeyboardBacklightTimeout(new byte[] { 0x00, 0x2D, 0x01 }) is null, "0x1206 >300s rejected");
+        Assert(HardwareSensorController.ParseKeyboardBacklightTimeout(new byte[] { 0x01, 0x3C, 0x00 }) is null, "0x1206 non-zero status rejected");
+        Assert(HardwareSensorController.ParseKeyboardBacklightTimeout(new byte[] { 0x00, 0x3C }) is null, "0x1206 short response rejected");
 
         Assert(HardwareSensorController.NormalizeCpuTemperature(0) is null, "0 C CPU temperature treated as unknown");
         Assert(HardwareSensorController.NormalizeCpuTemperature(-1) is null, "Negative CPU temperature treated as unknown");
@@ -339,8 +350,13 @@ internal static class VerifyMain
         Assert(patch is not null, "SnapshotPatchFor resume");
         var patched = patch!(new HardwareSensorSnapshot(DateTime.UtcNow, null, null, null, null, null, null, null, null, null, null));
         AssertEqual(patched.KeyboardBacklightMode, 4, "Patched High mode = 4");
+        AssertEqual(patched.KeyboardBacklightTimeout, 15, "Patched timeout = 15");
         AssertEqual(patched.ChargeStart, 40, "Patched Home start = 40");
         AssertEqual(patched.ChargeEnd, 70, "Patched Home end = 70");
+
+        var timeoutPatch = PrivilegedHardware.SnapshotPatchFor("--apply-keyboard-backlight-timeout", "300");
+        Assert(timeoutPatch is not null, "SnapshotPatchFor backlight timeout");
+        AssertEqual(timeoutPatch!(new HardwareSensorSnapshot(DateTime.UtcNow, null, null, null, null, null, null, null, null, null, null)).KeyboardBacklightTimeout, 300, "Patched timeout = 300");
 
         Assert(PrivilegedHardware.TryParseResumeState("Low,0,none,FunctionKeys", out lvl, out sec, out bat, out var fnLock), "Parse 4-part resume with FnLock");
         AssertEqual(lvl, KeyboardBacklightLevel.Low, "4-part resume level");
@@ -361,8 +377,11 @@ internal static class VerifyMain
 
         Assert(BacklightScheduleService.ShouldRestoreBacklightAtStartup(KeyboardBacklightLevel.Low, 0x02, false), "Backlight drifted from Low to Off restores");
         Assert(!BacklightScheduleService.ShouldRestoreBacklightAtStartup(KeyboardBacklightLevel.Low, 0x03, false), "Matching backlight without stored timeout skips");
-        Assert(BacklightScheduleService.ShouldRestoreBacklightAtStartup(KeyboardBacklightLevel.Low, 0x03, true), "Matching backlight with stored timeout still reapplies");
-        Assert(BacklightScheduleService.ShouldRestoreBacklightAtStartup(null, 0x02, true), "Timeout-only preference restores");
+        Assert(BacklightScheduleService.ShouldRestoreBacklightAtStartup(KeyboardBacklightLevel.Low, 0x03, true), "Matching backlight with stored timeout still reapplies when 0x1206 unknown");
+        Assert(!BacklightScheduleService.ShouldRestoreBacklightAtStartup(KeyboardBacklightLevel.Low, 0x03, true, 0, 0), "Matching backlight and 0x1206 timeout skips restore");
+        Assert(BacklightScheduleService.ShouldRestoreBacklightAtStartup(KeyboardBacklightLevel.Low, 0x03, true, 60, 0), "Drifted 0x1206 timeout restores");
+        Assert(!BacklightScheduleService.ShouldRestoreBacklightAtStartup(null, 0x02, true, 30, 30), "Timeout-only preference matching 0x1206 skips");
+        Assert(BacklightScheduleService.ShouldRestoreBacklightAtStartup(null, 0x02, true), "Timeout-only preference restores when 0x1206 unknown");
         Assert(!BacklightScheduleService.ShouldRestoreBacklightAtStartup(null, 0x02, false), "No backlight preference skips");
 
         Assert(FnLockController.ShouldRestoreAtStartup(true, FnLockMode.FunctionKeys, 1), "Drifted FnLock restores");

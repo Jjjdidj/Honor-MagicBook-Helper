@@ -483,7 +483,7 @@ internal sealed class KeyboardPage : ControlPanelPage
         foreach (var (level, button) in _levelButtons)
             button.Checked = state.Backlight == level;
 
-        var timeout = HardwareSettings.KeyboardBacklightTimeout;
+        var timeout = state.KeyboardBacklightTimeout ?? HardwareSettings.KeyboardBacklightTimeout;
         foreach (var (seconds, button) in _timeoutButtons)
             button.Checked = seconds == timeout;
         _backlightTitleStatus.Text = BacklightName(state.Backlight);

@@ -502,7 +502,7 @@ internal sealed class OverviewPage : ControlPanelPage
         _batteryMeter.SetRange(range.Start, range.End, percent);
 
         _backlightValue.Text = BacklightName(state.Backlight);
-        _backlightSub.Text = TimeoutName(HardwareSettings.KeyboardBacklightTimeout);
+        _backlightSub.Text = TimeoutName(state.KeyboardBacklightTimeout ?? HardwareSettings.KeyboardBacklightTimeout);
         _backlightMeter.SetSegments(3, state.Backlight switch
         {
             KeyboardBacklightLevel.Off => 0,

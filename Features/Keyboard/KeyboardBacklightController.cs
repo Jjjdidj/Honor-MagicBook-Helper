@@ -37,10 +37,12 @@ internal sealed class KeyboardBacklightController
     /// <summary>Level and timeout within a single connection to the BIOS.</summary>
     internal void SetState(KeyboardBacklightLevel level, ushort timeoutSeconds)
     {
+        var clamped = ClampTimeout(timeoutSeconds);
         using var session = new HonorWmiSession();
         SetLevel(session, level);
-        session.Call(SetTimeoutCommand | ((ulong)ClampTimeout(timeoutSeconds) << 16));
+        session.Call(SetTimeoutCommand | ((ulong)clamped << 16));
         HardwareSensorController.NoteWrittenBacklight(level);
+        HardwareSensorController.NoteWrittenBacklightTimeout(clamped);
     }
 
     internal static (byte Mode, byte Brightness)? FallbackForError(KeyboardBacklightLevel level, int errorCode)
@@ -79,6 +81,8 @@ internal sealed class KeyboardBacklightController
 
     internal void SetTimeout(ushort seconds)
     {
-        HonorWmi.Call(SetTimeoutCommand | ((ulong)ClampTimeout(seconds) << 16));
+        var clamped = ClampTimeout(seconds);
+        HonorWmi.Call(SetTimeoutCommand | ((ulong)clamped << 16));
+        HardwareSensorController.NoteWrittenBacklightTimeout(clamped);
     }
 }

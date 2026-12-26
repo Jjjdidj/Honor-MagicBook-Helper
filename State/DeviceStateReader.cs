@@ -29,7 +29,8 @@ internal readonly record struct DeviceState(
     int? Fan1TargetRpm,
     int? Fan2TargetRpm,
     FnLockMode? FnLock,
-    bool? LidOpenPowerOn = null)
+    bool? LidOpenPowerOn = null,
+    ushort? KeyboardBacklightTimeout = null)
 {
     internal static DeviceState Read()
     {
@@ -51,6 +52,11 @@ internal readonly record struct DeviceState(
                 _ => settings.KeyboardBacklight
             }
             : settings.KeyboardBacklight;
+
+        var backlightTimeout = fresh
+            && hardware.KeyboardBacklightTimeout is >= 0 and <= ushort.MaxValue
+            ? (ushort)hardware.KeyboardBacklightTimeout.Value
+            : HardwareSettings.KeyboardBacklightTimeout;
 
         var fnLock = fresh
             ? FnLockController.FromRaw(hardware.FnLockMode) ?? HardwareSettings.FnLock
@@ -77,7 +83,8 @@ internal readonly record struct DeviceState(
             fresh && hardware.Fan1TargetRpm is > 0 ? hardware.Fan1TargetRpm : null,
             fresh && hardware.Fan2TargetRpm is > 0 ? hardware.Fan2TargetRpm : null,
             fnLock,
-            lidOpenPowerOn);
+            lidOpenPowerOn,
+            backlightTimeout);
     }
 
     /// <summary>The thresholds the mode writes; null for an unknown mode.</summary>

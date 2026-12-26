@@ -3505,3 +3505,15 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
   - `RELEASE_NOTES.md`：并入未发布的 `2.23.13` `Fixed:` 条目。
 - **对抗自审**：`0x2A8` 回调从 WMI 监听线程触发，仅检查 `_disposed` / `AreTasksAvailable()` 并调用线程安全的 `RefreshSensorsAsync(force: true)`（内部由 `_sensorRefreshLock` 合并并发）；`isHunterActive` 与 `wasPerformanceActive != isPerformanceActive` 同时判定，避免真 HUNTER 机型切换时误弹「高性能模式已关闭」或覆写电脑管家电源模式。
 - **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 31 套通过；非 HUNTER 误发 `0x2A8` 与真 HUNTER 切入 `0x2A8` 的实际表现待对应机型验证。
+
+## 120. 键盘背光自动熄灭超时 `0x1206` 回读与状态同步（2.23.13）
+
+- **背景**：此前只写 `0x1106`、不读 `0x1206`，导致外部修改超时后托盘菜单、概览磁贴与键盘页不同步，且冷启动恢复无法判断 EC 超时是否实际漂移。逆向核实 `PowerPolicyPlugin.dll!ReportKeyboardBacklightTime @ 0x03DF15..0x03DF33`：`0x00001206` 返回 `out[0] == 0` 且超时秒数为小端 `uint16(out[1] | (out[2] << 8))`。
+- **改动**：
+  - `State/HardwareSensors.cs`：`HardwareSensorSnapshot` 末尾新增 `int? KeyboardBacklightTimeout = null`（`TryParse` 同时兼容 `9/12/13/14/15/16` 字段）；新增纯函数 `ParseKeyboardBacklightTimeout`（校验 `Length >= 3`、`out[0] == 0`、`<= MaxTimeoutSeconds`）、`ReadKeyboardBacklightTimeout`（不支持时静默返回 `null`）与 `NoteWrittenBacklightTimeout`；`ReadAndStore` 读取并保留 `keep.KeyboardBacklightTimeout`，**不**覆写用户偏好 `HardwareSettings.KeyboardBacklightTimeout`。
+  - `State/DeviceStateReader.cs`、`Features/Keyboard/{KeyboardPage,KeyboardBacklightMenu,KeyboardBacklightController}.cs`、`ControlPanel/OverviewPage.cs`、`Privileged/PrivilegedHardware.cs`：`DeviceState` 暴露 `KeyboardBacklightTimeout`（新鲜快照优先、否则回落注册表）；写入与 `SnapshotPatchFor` 同步更新快照，避免写入后 UI 回弹。
+  - `Features/Keyboard/BacklightScheduleService.cs` & `App/HelperApplicationContext.cs`：`ShouldRestoreBacklightAtStartup` 新增可选 `snapshotBacklightTimeout` / `storedTimeout`——若 `0x1206` 已可读且与存储值一致则跳过冗余补写；若不可读则维持保守补写。
+  - `Features/Settings/HardwareSelfTestService.cs`：只读探针列表新增 `0x00001206`。
+  - `verify.ps1`：补充 16 字段往返、15 字段向后兼容、`ParseKeyboardBacklightTimeout`、`SnapshotPatchFor("--apply-keyboard-backlight-timeout")` 与 `ShouldRestoreBacklightAtStartup` 断言。
+  - `RELEASE_NOTES.md`：并入未发布的 `2.23.13` `Fixed:` 条目。
+- **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 31 套通过；部署新版 exe 后需在 `ZQC-P` 通过特权任务或自检核实 `0x1206` 实测返回值（尤其是常亮 `0` 的响应格式）。

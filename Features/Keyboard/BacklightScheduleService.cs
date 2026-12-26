@@ -42,8 +42,14 @@ internal sealed class BacklightScheduleService : IDisposable
     internal static bool ShouldRestoreBacklightAtStartup(
         KeyboardBacklightLevel? desiredLevel,
         int? snapshotBacklightMode,
-        bool hasStoredTimeout)
+        bool hasStoredTimeout,
+        int? snapshotBacklightTimeout = null,
+        ushort? storedTimeout = null)
     {
+        var timeoutNeedsRestore = hasStoredTimeout
+            && (!snapshotBacklightTimeout.HasValue
+                || !storedTimeout.HasValue
+                || snapshotBacklightTimeout.Value != storedTimeout.Value);
         if (desiredLevel is { } level)
         {
             var expectedRaw = level switch
@@ -53,12 +59,12 @@ internal sealed class BacklightScheduleService : IDisposable
                 KeyboardBacklightLevel.High => 0x04,
                 _ => (int?)null
             };
-            // Always reapply when the user explicitly configured a timeout (such as 0 = always on),
-            // because the EC does not expose a timeout getter and cold boot can reset its timer.
-            return snapshotBacklightMode != expectedRaw || hasStoredTimeout;
+            // When 0x1206 is unavailable (snapshotBacklightTimeout is null), reapply conservatively
+            // so a cold-boot EC reset cannot drop an explicit timeout such as 0 = always on.
+            return snapshotBacklightMode != expectedRaw || timeoutNeedsRestore;
         }
 
-        return hasStoredTimeout;
+        return timeoutNeedsRestore;
     }
 
     internal async Task FinishResumeRestoreAsync(KeyboardBacklightLevel? appliedLevel, bool restored)

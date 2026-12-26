@@ -15,7 +15,8 @@ internal readonly record struct HardwareSensorSnapshot(
     int? FnLockMode = null,
     int? LidOpenPowerOn = null,
     // Retained for backwards-compatible parsing of older 15-field snapshots; ReadAndStore no longer polls charger wattage.
-    int? ChargerWatts = null)
+    int? ChargerWatts = null,
+    int? KeyboardBacklightTimeout = null)
 {
     internal bool IsFresh
     {
@@ -29,14 +30,15 @@ internal readonly record struct HardwareSensorSnapshot(
     internal string Serialize(string requestId)
         => string.Join('|', requestId, SampledAt.Ticks, Fan1Rpm, Fan2Rpm, CpuTemperature,
             BatteryTemperature, KeyboardBacklightMode, ChargeStart, ChargeEnd,
-            Fan1TargetRpm, Fan2TargetRpm, PerformanceMode, FnLockMode, LidOpenPowerOn, ChargerWatts);
+            Fan1TargetRpm, Fan2TargetRpm, PerformanceMode, FnLockMode, LidOpenPowerOn, ChargerWatts,
+            KeyboardBacklightTimeout);
 
     internal static bool TryParse(string? value, out HardwareSensorSnapshot snapshot)
     {
         snapshot = default;
         var parts = value?.Split('|');
-        // Previous versions write 9, 12, 13 or 14 fields: the background task may still point at an old file.
-        if (parts is not { Length: 9 or 12 or 13 or 14 or 15 }
+        // Previous versions write 9, 12, 13, 14 or 15 fields: the background task may still point at an old file.
+        if (parts is not { Length: 9 or 12 or 13 or 14 or 15 or 16 }
             || !long.TryParse(parts[1], out var ticks)
             // long.TryParse accepts values a DateTime cannot hold: without this range
             // check the constructor below throws out of a method whose contract is to
@@ -57,7 +59,8 @@ internal readonly record struct HardwareSensorSnapshot(
             extended ? ParseNullable(parts[11]) : null,
             parts.Length >= 13 ? ParseNullable(parts[12]) : null,
             parts.Length >= 14 ? ParseNullable(parts[13]) : null,
-            parts.Length >= 15 ? ParseNullable(parts[14]) : null);
+            parts.Length >= 15 ? ParseNullable(parts[14]) : null,
+            parts.Length >= 16 ? ParseNullable(parts[15]) : null);
         return true;
     }
 
@@ -76,6 +79,7 @@ internal static class HardwareSensorController
     private const ulong ChargerContractPort1VoltageAltCommand = 0x00001902;
     private const ulong Charger200WFlagGetCommand = 0x00003C06;
     private const ulong KeyboardBacklightModeGetCommand = 0x00001306;
+    private const ulong KeyboardBacklightTimeoutGetCommand = 0x00001206;
     private const ulong BatteryThresholdsGetCommand = 0x00001103;
     private const ulong PerformanceModeGetCommand = 0x00000E04;
 
@@ -107,6 +111,7 @@ internal static class HardwareSensorController
     {
         using var session = new HonorWmiSession();
         var backlightMode = ReadValue(session, KeyboardBacklightModeGetCommand, 1, "keyboard backlight mode");
+        var backlightTimeout = ReadKeyboardBacklightTimeout(session);
         var (chargeStart, chargeEnd) = ReadBatteryThresholds(session);
         var (fan1, fan1Target) = ReadFan(session, 0);
         var (fan2, fan2Target) = ReadFan(session, 1);
@@ -122,13 +127,15 @@ internal static class HardwareSensorController
             DateTime.UtcNow, fan1, fan2,
             ReadCpuTemperature(session), ReadTemperature(session, 0x0E),
             backlightMode, chargeStart, chargeEnd,
-            fan1Target, fan2Target, performanceMode, fnLockMode, lidOpenPowerOn);
+            fan1Target, fan2Target, performanceMode, fnLockMode, lidOpenPowerOn,
+            KeyboardBacklightTimeout: backlightTimeout);
 
         if (keep is { } cached)
         {
             snapshot = snapshot with
             {
                 KeyboardBacklightMode = cached.KeyboardBacklightMode,
+                KeyboardBacklightTimeout = cached.KeyboardBacklightTimeout,
                 ChargeStart = cached.ChargeStart,
                 ChargeEnd = cached.ChargeEnd,
                 PerformanceMode = cached.PerformanceMode,
@@ -195,6 +202,13 @@ internal static class HardwareSensorController
         if (mode is { } value)
             RewriteSnapshot(snapshot => snapshot with { KeyboardBacklightMode = value });
     }
+
+    /// <summary>Rewrites the backlight timeout of the cached snapshot; see the thresholds overload.</summary>
+    internal static void NoteWrittenBacklightTimeout(ushort seconds)
+        => RewriteSnapshot(snapshot => snapshot with
+        {
+            KeyboardBacklightTimeout = KeyboardBacklightController.ClampTimeout(seconds)
+        });
 
     /// <summary>Rewrites the Fn Lock mode of the cached snapshot; see the thresholds overload.</summary>
     internal static void NoteWrittenFnLock(FnLockMode mode)
@@ -440,6 +454,35 @@ internal static class HardwareSensorController
         {
             AppLog.Error("Could not read battery charge thresholds", exception);
             return (null, null);
+        }
+    }
+
+    // Confirmed in PowerPolicyPlugin.dll!ReportKeyboardBacklightTime (0x03DF15..0x03DF33):
+    // out[0] == 0 indicates success; out[1..2] hold the auto-off timeout in seconds (uint16 LE).
+    internal static ushort? ParseKeyboardBacklightTimeout(ReadOnlySpan<byte> output)
+    {
+        if (output.Length < 3 || output[0] != 0x00)
+            return null;
+
+        var seconds = (ushort)(output[1] | (output[2] << 8));
+        return seconds <= KeyboardBacklightController.MaxTimeoutSeconds ? seconds : null;
+    }
+
+    private static int? ReadKeyboardBacklightTimeout(HonorWmiSession session)
+    {
+        try
+        {
+            var output = session.Call(KeyboardBacklightTimeoutGetCommand, logFailure: false);
+            return ParseKeyboardBacklightTimeout(output);
+        }
+        catch (HonorWmiCommandException)
+        {
+            return null;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("Could not read keyboard backlight timeout", exception);
+            return null;
         }
     }
 

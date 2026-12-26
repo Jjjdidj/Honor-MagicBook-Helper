@@ -52,7 +52,7 @@ internal static class KeyboardBacklightMenu
         menu.AddSeparator();
 
         AddHeader(menu, "Таймаут", "Timeout", "熄灭时间");
-        var timeout = HardwareSettings.KeyboardBacklightTimeout;
+        var timeout = DeviceState.Read().KeyboardBacklightTimeout ?? HardwareSettings.KeyboardBacklightTimeout;
         foreach (var (seconds, ru, en, zh) in Timeouts)
             menu.AddItem(
                 L.T(ru, en, zh),

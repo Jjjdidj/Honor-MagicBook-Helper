@@ -522,6 +522,7 @@ internal static class HardwareSelfTestService
         var probes = new (string Label, ulong Command)[]
         {
             ("Charge thresholds (0x1103)", 0x00001103),
+            ("Keyboard backlight timeout (0x1206)", 0x00001206),
             ("Performance mode (0x0E04)", 0x00000E04),
             ("Fan 0 speed (0x0802)", 0x00000802),
             ("Fan 1 speed (0x010802)", 0x00010802),

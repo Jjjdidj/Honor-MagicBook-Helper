@@ -821,16 +821,25 @@ internal static class PrivilegedHardware
             case "--apply-keyboard-backlight" when Enum.TryParse<KeyboardBacklightLevel>(value, true, out var level):
                 return ToBacklightMode(level) is { } m ? s => s with { KeyboardBacklightMode = m } : null;
 
-            case BacklightStateArgument when TryParseBacklightState(value, out var stateLevel, out _):
+            case "--apply-keyboard-backlight-timeout" when ushort.TryParse(value, out var timeoutSeconds):
+                var clampedTimeout = KeyboardBacklightController.ClampTimeout(timeoutSeconds);
+                return s => s with { KeyboardBacklightTimeout = clampedTimeout };
+
+            case BacklightStateArgument when TryParseBacklightState(value, out var stateLevel, out var stateSeconds):
+                var clampedStateTimeout = KeyboardBacklightController.ClampTimeout(stateSeconds);
                 return ToBacklightMode(stateLevel) is { } stateMode
-                    ? s => s with { KeyboardBacklightMode = stateMode }
+                    ? s => s with { KeyboardBacklightMode = stateMode, KeyboardBacklightTimeout = clampedStateTimeout }
                     : null;
 
-            case ResumeStateArgument when TryParseResumeState(value, out var resumeLevel, out _, out var resumeBattery, out var resumeFnLock):
+            case ResumeStateArgument when TryParseResumeState(value, out var resumeLevel, out var resumeSeconds, out var resumeBattery, out var resumeFnLock):
                 return s =>
                 {
                     if (resumeLevel is { } targetLevel && ToBacklightMode(targetLevel) is { } resumeMode)
-                        s = s with { KeyboardBacklightMode = resumeMode };
+                        s = s with
+                        {
+                            KeyboardBacklightMode = resumeMode,
+                            KeyboardBacklightTimeout = KeyboardBacklightController.ClampTimeout(resumeSeconds)
+                        };
                     if (resumeBattery is { } targetBattery)
                     {
                         var (rStart, rEnd) = BatteryProtectionController.Thresholds(targetBattery);

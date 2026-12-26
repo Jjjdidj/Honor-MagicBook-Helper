@@ -396,14 +396,16 @@ internal sealed class HelperApplicationContext : ApplicationContext
             ? parsed
             : null;
         var snapshotBacklight = freshSnapshot?.KeyboardBacklightMode;
+        var snapshotBacklightTimeout = freshSnapshot?.KeyboardBacklightTimeout;
         var snapshotFnLock = freshSnapshot?.FnLockMode;
 
         var userChangedBacklight = Volatile.Read(ref _backlightUserChangeGeneration) != backlightUserGeneration;
         var desiredBacklight = userChangedBacklight ? null : _backlightSchedule.DesiredStartupLevel();
         var hasStoredTimeout = HardwareSettings.HasStoredKeyboardBacklightTimeout;
+        var storedTimeout = hasStoredTimeout ? HardwareSettings.KeyboardBacklightTimeout : (ushort?)null;
         var restoreBacklight = !userChangedBacklight
             && BacklightScheduleService.ShouldRestoreBacklightAtStartup(
-                desiredBacklight, snapshotBacklight, hasStoredTimeout);
+                desiredBacklight, snapshotBacklight, hasStoredTimeout, snapshotBacklightTimeout, storedTimeout);
 
         // Evaluate battery threshold drift immediately while the startup snapshot is fresh
         // and batch it into the same privileged launch so a slow restore cannot age out the snapshot.
