@@ -485,7 +485,7 @@ internal sealed class EyeCareService : IDisposable
                 GammaRamp.Restore();
                 _gammaApplied = false;
             }
-            if (_adlApplied)
+            if (_adlApplied || AmdAdlWhitePoint.HasPendingOriginals)
             {
                 if (!RestoreAmdAdlLocked("backend switch"))
                 {
@@ -516,7 +516,7 @@ internal sealed class EyeCareService : IDisposable
             return SyncAmdAdlLocked(reason, force, wantEyeCare, temperature);
         }
 
-        if (_adlApplied)
+        if (_adlApplied || AmdAdlWhitePoint.HasPendingOriginals)
         {
             if (!RestoreAmdAdlLocked("backend switch"))
             {

@@ -321,14 +321,18 @@ internal static class AmdAdlWhitePoint
                     return new AmdAdlResult(outcome, 0);
                 }
 
-                // A previous run may have crashed while its original white point was still
-                // backed up; put those displays back before capturing fresh originals.
-                if (SavedOriginals.Count > 0)
-                    _ = RestorePendingWithSessionLocked(session, enumeration);
-
+                // Put back only leftover backups that do not belong to a display we are about
+                // to update, so changing temperature reuses the original backup without flashing
+                // the panel or risking a tinted GamutGet replacing the true original.
                 var currentDisplayKeys = enumeration.Displays
                     .Select(display => (display.AdapterIndex, display.DisplayIndex))
                     .ToHashSet();
+                if (SavedOriginals.Count > 0)
+                {
+                    var keepKeys = SelectSavedKeysToKeepForApply(SavedOriginals, enumeration.CapableDisplays, currentDisplayKeys);
+                    _ = RestorePendingWithSessionLocked(session, enumeration, keepKeys);
+                }
+
                 var applied = 0;
                 foreach (var display in enumeration.CapableDisplays)
                 {
@@ -833,12 +837,19 @@ internal static class AmdAdlWhitePoint
         return status == AdlOk && MatchesWhitePoint(target, readback);
     }
 
-    private static bool RestorePendingWithSessionLocked(AdlSession session, Enumeration enumeration)
+    private static bool RestorePendingWithSessionLocked(
+        AdlSession session,
+        Enumeration enumeration,
+        IReadOnlySet<(int AdapterIndex, int DisplayIndex)>? keepSavedKeys = null)
     {
         if (SavedOriginals.Count == 0)
             return true;
 
-        var saved = SavedOriginals.Values.ToList();
+        var saved = keepSavedKeys is { Count: > 0 }
+            ? SavedOriginals.Where(pair => !keepSavedKeys.Contains(pair.Key)).Select(pair => pair.Value).ToList()
+            : SavedOriginals.Values.ToList();
+        if (saved.Count == 0)
+            return true;
         var current = enumeration.Displays
             .Select(display => new DisplayRef(display.AdapterIndex, display.DisplayIndex, display.Identity))
             .ToList();
@@ -942,6 +953,33 @@ internal static class AmdAdlWhitePoint
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Selects saved backup keys belonging to displays that <see cref="Apply"/> is about to
+    /// update, so those entries are reused instead of restored and re-captured before writing.
+    /// </summary>
+    internal static HashSet<(int AdapterIndex, int DisplayIndex)> SelectSavedKeysToKeepForApply(
+        IReadOnlyDictionary<(int AdapterIndex, int DisplayIndex), SavedDisplay> saved,
+        IReadOnlyList<EnumeratedDisplay> targets,
+        IReadOnlySet<(int AdapterIndex, int DisplayIndex)> currentDisplayKeys)
+    {
+        var keep = new HashSet<(int AdapterIndex, int DisplayIndex)>();
+        foreach (var target in targets)
+        {
+            var key = (target.AdapterIndex, target.DisplayIndex);
+            if (saved.TryGetValue(key, out var sameIndex))
+            {
+                if (IsSameIndexBackupCompatible(sameIndex, target))
+                    keep.Add(key);
+                continue;
+            }
+
+            if (SelectRemapKeyForDisplay(saved, target, currentDisplayKeys) is { } remapKey)
+                keep.Add(remapKey);
+        }
+
+        return keep;
     }
 
     internal static (int AdapterIndex, int DisplayIndex)? SelectRemapKeyForDisplay(

@@ -873,6 +873,25 @@ internal static class VerifyMain
                 StringComparison.Ordinal),
             "Partially restored core services also report kept-disabled services");
 
+        AssertEqual(
+            HonorServicesPage.FormatMixedStatus(false, 2, 1, 0),
+            L.T("Службы HONOR · восстановлено · 2 · оставлено отключёнными · 1",
+                "HONOR services · restored · 2 · kept disabled · 1",
+                "荣耀服务 · 已恢复 2 项 · 保持禁用 · 1 项"),
+            "Mixed core status line reports both restored and kept-disabled counts");
+        AssertEqual(
+            HonorServicesPage.FormatMixedStatus(true, 1, 0, 1),
+            L.T("Защита QiAnXin · включено · 1 · оставлено без изменений · 1",
+                "QiAnXin protection · re-enabled · 1 · left as changed · 1",
+                "奇安信防护 · 已重新启用 1 项 · 保留外部设置 · 1 项"),
+            "Mixed security status line reports both re-enabled and externally changed counts");
+        AssertEqual(
+            HonorServicesPage.FormatMixedStatus(false, 0, 2, 0),
+            L.T("Службы HONOR · оставлено отключёнными · 2",
+                "HONOR services · kept disabled · 2",
+                "荣耀服务 · 保持禁用 · 2 项"),
+            "Zero-restored mixed status line still reports only kept-disabled count");
+
         // Ending leftover processes succeeded even when no security service remained installed.
         var (securityProcessesLine, securityProcessesError) = HonorServicesPage.FormatOperationLine(
             new HonorServicesController.HonorServiceActionResult(DateTime.Now, "security", false, 0, 2, 0, null));
@@ -1688,6 +1707,27 @@ internal static class VerifyMain
         var occupiedKeys = new HashSet<(int AdapterIndex, int DisplayIndex)> { (0, 1), (0, 2), (0, 5) };
         Assert(AmdAdlWhitePoint.SelectRemapKeyForDisplay(staleKeySaved, duplicateSecond, occupiedKeys) is null,
             "Backup key occupied by a current display is never remapped away");
+
+        // Apply keeps compatible backups for target displays instead of restoring and re-capturing them.
+        var applySaved = new Dictionary<(int AdapterIndex, int DisplayIndex), AmdAdlWhitePoint.SavedDisplay>
+        {
+            [(0, 1)] = SavedAdl("A", 0, 1),
+            [(0, 2)] = SavedAdl("OLD", 0, 2),
+            [(0, 5)] = SavedAdl("C", 0, 5),
+            [(0, 9)] = SavedAdl("LEFTOVER", 0, 9)
+        };
+        var applyTargets = new List<AmdAdlWhitePoint.EnumeratedDisplay>
+        {
+            new(0, 1, "A", true),
+            new(0, 2, "NEW", true),
+            new(0, 3, "C", true)
+        };
+        var applyCurrentKeys = new HashSet<(int AdapterIndex, int DisplayIndex)> { (0, 1), (0, 2), (0, 3) };
+        var keepForApply = AmdAdlWhitePoint.SelectSavedKeysToKeepForApply(applySaved, applyTargets, applyCurrentKeys);
+        Assert(keepForApply.Contains((0, 1)), "Same-index compatible backup is reused during Apply");
+        Assert(keepForApply.Contains((0, 5)), "Vacant identity-matched backup is kept for remap during Apply");
+        Assert(!keepForApply.Contains((0, 2)), "Conflicting same-index backup is not kept during Apply");
+        Assert(!keepForApply.Contains((0, 9)), "Leftover backup for a non-target display is restored/pruned during Apply");
     }
 
     private static void VerifyShouldSaveBounds()
@@ -2233,6 +2273,13 @@ internal static class VerifyMain
         // Confirmed privileged write updates the cached DTS profile even if user-mode Read fails.
         DtsAudioRpc.RecordConfirmedProfile(AudioProfile.Movie);
         AssertEqual(DtsAudioRpc.CachedProfile, AudioProfile.Movie, "Confirmed DTS write updates cached profile");
+
+        // DTS direct writes are single-flight so a timed-out native call cannot pile up threads.
+        Assert(AudioController.TryBeginDtsWrite(), "First DTS write acquires the single-flight guard");
+        Assert(!AudioController.TryBeginDtsWrite(), "Second overlapping DTS write is rejected");
+        AudioController.EndDtsWrite();
+        Assert(AudioController.TryBeginDtsWrite(), "DTS write guard can be re-acquired after completion");
+        AudioController.EndDtsWrite();
 
         Assert(SpeakerEffectController.IsValidHistenMode(0) && SpeakerEffectController.IsValidHistenMode(18), "Histen bounds 0..18");
         Assert(!SpeakerEffectController.IsValidHistenMode(-1) && !SpeakerEffectController.IsValidHistenMode(19), "Histen out-of-range rejected");

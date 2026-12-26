@@ -337,7 +337,7 @@ internal sealed class HonorServicesPage : ControlPanelPage
                 && string.Equals(mixedResult.Target, expectedTarget, StringComparison.Ordinal)
                 && (mixedResult.Kept > 0 || mixedResult.External > 0))
             {
-                SetStatus(status, FormatLeftStatus(security, mixedResult.Kept, mixedResult.External), null);
+                SetStatus(status, FormatMixedStatus(security, mixedResult.Services, mixedResult.Kept, mixedResult.External), null);
             }
             else if (parsed is { Services: 0, ProcessesStopped: 0, ProcessesRemaining: 0, Error: null } emptyResult
                 && string.Equals(emptyResult.Target, expectedTarget, StringComparison.Ordinal))
@@ -408,6 +408,24 @@ internal sealed class HonorServicesPage : ControlPanelPage
         _resultDetail.ForeColor = AppTheme.Muted;
         _resultDetail.Text = string.Empty;
         return result;
+    }
+
+    internal static string FormatMixedStatus(bool security, int services, int kept, int external)
+    {
+        if (services <= 0)
+            return FormatLeftStatus(security, kept, external);
+
+        var target = security
+            ? L.T("Защита QiAnXin", "QiAnXin protection", "奇安信防护")
+            : L.T("Службы HONOR", "HONOR services", "荣耀服务");
+        var baseLine = security
+            ? L.T($"{target} · включено · {services}",
+                $"{target} · re-enabled · {services}",
+                $"{target} · 已重新启用 {services} 项")
+            : L.T($"{target} · восстановлено · {services}",
+                $"{target} · restored · {services}",
+                $"{target} · 已恢复 {services} 项");
+        return AppendLeftSummary(baseLine, kept, external);
     }
 
     private static string FormatLeftStatus(bool security, int kept, int external)

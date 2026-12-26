@@ -2,7 +2,7 @@
 
 > 这不是预先写好、要求照做的设计规范，是 AI 编码代理每次改动控制面板后自己追加的实现记录：数据来源、显示规则、踩过的坑、为什么这么改，写给改下一版的自己（或接手的另一个代理）当外置记忆用。
 > `§0–§15` 为早期初始规划，现行页面结构与规则以索引表及后续章节为准；`§16` 起按时间顺序追加，旧结论变了就在原节里补一句说明现状，不回头整体改写。章节号只增不重排，对不上时按标题文字定位（见 AGENTS.md）。
-> 当前记录到：v2.24.0（§135）
+> 当前记录到：v2.24.0（§136）
 > §115–§125 原记于未发布的 2.23.13，发布时并入 2.24.0；§126 起为 2.24.0 收尾记录。
 > 适用范围：Windows 10/11，.NET 10 WinForms，便携 exe，无第三方 UI 库
 
@@ -23,7 +23,7 @@
 | 设置页、驱动窗口、壁纸、自更新与卸载 | `§29`、`§38`、`§45`、`§49`、`§54`、`§70`、`§72–§74`、`§76`、`§91`、`§92`、`§93–§94`、`§109`、`§126` |
 | 自检报告与 WMI 事件诊断 | `§105`、`§109`、`§113`、`§126`、`§127`、`§135` |
 | 导航重排、文案规范与后台/并发审计 | `§39`、`§42`、`§46`、`§53`、`§55`、`§61`、`§65`、`§114–§125` |
-| 跨模块复核修复（触控/音频/护眼/服务/状态） | `§132–§135` |
+| 跨模块复核修复（触控/音频/护眼/服务/状态） | `§132–§136` |
 
 ---
 
@@ -3748,3 +3748,19 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
   - `Privileged/PrivilegedHardware.cs` 的 120 秒结果超时覆盖最多 127 个 BIOS 校色块读取，属于既有设计边界：固件逐块耗时未在真机全量测量，若每块耗时偏高可能触及上限，本轮不改协议与超时常量，仅记录待真机测量。
   - `Features/Settings/HardwareSelfTestService.cs` 将非零 WMI 返回状态标为 `unsupported (code N)` 属既有设计（该状态也可能来自 BIOS 拒绝而非机型不支持），文案示例不够精确，本轮不改代码，仅在文档记录。
   - `verify.ps1` 与 `dotnet build` 的验证边界：上述纯函数、状态与文案断言已覆盖；未真机复现的包括服务混合组（预禁用 + 成功禁用）且保存记录丢失后的恢复、成功恢复后再次手动禁用的时钟窗口、旧版组标记迁移时「组内全部已安装服务当前已禁用」对所有服务都曾被用户手动禁用的误判可能（该启发式已在文档注明，正常完成恢复后仍有服务运行时不会误迁移）、0x2A8 周期事件与 5 秒节流/异步读取重叠时的实际节流、外部工具设置 >300 s 超时后键盘页按钮选中态（页面只提供 0/15/30/60/300 选项，概览显示实际值）、电池 `(0,0)` 过渡态在托盘菜单展开瞬间的竞态，以及 127 块 BIOS 校色全量读取的实际耗时。
+
+## 136. 二次复查修复：AMD ADL 备份复用、切后端待恢复重试、DTS 写入单飞与服务混合状态行（2.24.0）
+
+- **背景**：复查 `e247321` 时确认 4 处细节问题：① `AmdAdlWhitePoint.Apply` 在每次写入前无条件执行 `RestorePendingWithSessionLocked`，护眼开启后调整色温会先写回原始白点并删掉内存/磁盘备份，紧接着 `EnsureOriginalBackupLocked` 又立刻 `GamutGet` 重抓，既闪屏又可能在驱动异步提交时把旧色温误存为原始备份；② `EyeCareService.SyncLocked` 两处后端切换（Intel 1D LUT / GDI）只检查 `_adlApplied`，漏了 `AmdAdlWhitePoint.HasPendingOriginals`；③ `AudioController` 的 DTS 前台 `WriteDirect` 虽有 5 秒 `WaitAsync` 超时，但没有 `DtsAudioRpc.Read()` 那样的单飞守卫，卡死服务被反复点击时会堆积永久阻塞的线程池线程并可能乱序覆盖；④ `ServicesPage.RunAsync` 在核心/安全恢复出现混合结果（`Services > 0` 且 `Kept > 0 || External > 0`）时，按钮旁状态行只调用 `FormatLeftStatus`，漏掉了实际恢复的数量（底部历史结果行已包含）。核对后确认 `FormatOperationLine` 第 461 行已拦截空结果（无错误且服务/进程/保留/外部全为 0），未安装时不会误报「已结束 0 个进程」。
+- **改动**：
+  - `Hardware/AmdAdlWhitePoint.cs`：新增纯函数 `SelectSavedKeysToKeepForApply(saved, targets, currentDisplayKeys)`，为 `RestorePendingWithSessionLocked` 增加可选 `keepSavedKeys`。`Apply` 现在保留匹配当前目标显示器的有效备份（同索引身份相容，或可安全重映射的空置旧键）直接复用，只对非目标/不匹配/陈旧的遗留备份执行恢复或清理。
+  - `Features/EyeCare/EyeCareService.cs`：切回 Intel 1D LUT 与回退 GDI 两处切换路径改为检查 `_adlApplied || AmdAdlWhitePoint.HasPendingOriginals`，与退出、关闭护眼和 HDR 分支保持一致。
+  - `Features/Audio/AudioController.cs`：新增 `_dtsWriteInFlight` 单飞守卫（`TryBeginDtsWrite` / `EndDtsWrite`）及 `StartDtsWriteWithTimeout`。`EndDtsWrite()` 在 `Task.Run` 委托的 `finally` 内释放（以及排队异常时释放），而不是在 `WaitAsync` 超时后释放；超时后保持占线直到原 native 调用返回，`ApplyAsync` 返回 `HardwareApplyOutcome.Busy` 并给出本地化提示，`ApplyFromMenuAsync` 记录日志后跳过。
+  - `Features/HonorServices/ServicesPage.cs`：新增纯函数 `FormatMixedStatus(security, services, kept, external)`，`RunAsync` 混合结果状态行在 `services > 0` 时同时显示已恢复/已重新启用数量与 `FormatLeftSummary`，`services == 0` 时沿用 `FormatLeftStatus`。
+  - `verify.ps1`：新增 `SelectSavedKeysToKeepForApply`（复用同索引、保留可重映射空置键、不保留身份冲突键与非目标遗留键）、`AudioController.TryBeginDtsWrite`/`EndDtsWrite` 单飞互斥与重入，以及 `HonorServicesPage.FormatMixedStatus`（核心混合、安全混合、仅保留）断言。
+  - `RELEASE_NOTES.md`：上述改进并入未发布的 `2.24.0` 既有条目。
+- **对抗自审**：
+  - `AmdAdlWhitePoint.Apply`：`currentDisplayKeys` 在 `RestorePendingWithSessionLocked` 前计算，只读 `enumeration.Displays`；`SelectSavedKeysToKeepForApply` 在 `Gate` 内运行，与 `EnsureOriginalBackupLocked` 的同索引相容与空置旧键重映射规则一致；若同索引冲突且枚举不完整导致保留为 `Unknown`，后续 `EnsureOriginalBackupLocked` 仍跳过写入而不覆盖备份。
+  - `AudioController`：单飞标记在 `Task.Run` 内部 `finally` 复位，且排队异常时外层 `catch` 复位，不会因 `WaitAsync(5s)` 超时提前放行导致并发堆积，也不会永久锁死；`ApplyAsync` 返回 `Busy` 后 `AudioPage` 的 `finally` 仍正常恢复 `_busy` 与按钮。
+  - `EyeCareService`：切后端分支在 `_gate` 内且 `AmdAdlWhitePoint` 不回调 `EyeCareService`，无锁序反转；恢复失败保留 `_adlApplied = true` 与错误信息并提前返回。
+- **验证边界**：纯函数与单飞逻辑已纳入 `verify.ps1`，仍未在 AMD 锐龙与 DTS:X Ultra 真机上实测驱动异步回读、启动失败后切后端恢复与服务死锁场景。

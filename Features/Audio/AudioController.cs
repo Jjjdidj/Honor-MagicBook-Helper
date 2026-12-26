@@ -8,8 +8,42 @@ namespace HonorMagicBookHelper;
 internal static class AudioController
 {
     // RPC_C_OPT_CALL_TIMEOUT is ignored on ncalrpc, so a deadlocked DtsApo4Service can hang
-    // the native call forever; wait only this long for UI responsiveness (the thread stays).
+    // the native call forever; wait only this long for UI responsiveness and keep the
+    // single-flight flag set until the native call exits so threads cannot pile up or race.
     private static readonly TimeSpan DtsOperationTimeout = TimeSpan.FromSeconds(5);
+    private static int _dtsWriteInFlight;
+
+    internal static bool TryBeginDtsWrite()
+        => Interlocked.CompareExchange(ref _dtsWriteInFlight, 1, 0) == 0;
+
+    internal static void EndDtsWrite()
+        => Volatile.Write(ref _dtsWriteInFlight, 0);
+
+    private static Task<SpeakerWriteStatus> StartDtsWriteWithTimeout(AudioProfile profile)
+    {
+        Task<SpeakerWriteStatus> task;
+        try
+        {
+            task = Task.Run(() =>
+            {
+                try
+                {
+                    return SpeakerEffectController.WriteDirect(profile);
+                }
+                finally
+                {
+                    EndDtsWrite();
+                }
+            });
+        }
+        catch
+        {
+            EndDtsWrite();
+            throw;
+        }
+
+        return task.WaitAsync(DtsOperationTimeout);
+    }
 
     /// <summary>
     /// Either half is enough for the page to exist: speaker presets need Nahimic, HONOR Histen,
@@ -35,11 +69,19 @@ internal static class AudioController
         var dtsEscalation = false;
         if (SpeakerEffectController.ActiveBackend == SpeakerBackendKind.DtsXUltra)
         {
+            if (!TryBeginDtsWrite())
+            {
+                AppLog.Info($"DTS:X Ultra profile write skipped because a previous write is still in progress: {profile}");
+                return (HardwareApplyOutcome.Busy, L.T(
+                    "Предыдущее изменение звука ещё выполняется.",
+                    "The previous audio change is still running.",
+                    "上一项音效切换仍在进行中。"));
+            }
+
             SpeakerWriteStatus status;
             try
             {
-                status = await Task.Run(() => SpeakerEffectController.WriteDirect(profile))
-                    .WaitAsync(DtsOperationTimeout);
+                status = await StartDtsWriteWithTimeout(profile);
             }
             catch (TimeoutException)
             {
@@ -91,11 +133,16 @@ internal static class AudioController
         var dtsEscalation = false;
         if (SpeakerEffectController.ActiveBackend == SpeakerBackendKind.DtsXUltra)
         {
+            if (!TryBeginDtsWrite())
+            {
+                AppLog.Info($"DTS:X Ultra profile write from menu skipped because a previous write is still in progress: {profile}");
+                return;
+            }
+
             SpeakerWriteStatus status;
             try
             {
-                status = await Task.Run(() => SpeakerEffectController.WriteDirect(profile))
-                    .WaitAsync(DtsOperationTimeout);
+                status = await StartDtsWriteWithTimeout(profile);
             }
             catch (TimeoutException)
             {
