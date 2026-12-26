@@ -1141,6 +1141,34 @@ internal static class VerifyMain
         AssertEqual(HardwareSelfTestService.FormatFallbackSku("C233_CN"), "C233_CN", "Extended region code kept");
         AssertEqual(HardwareSelfTestService.FormatFallbackSku("ABCDEF1234567890"), "present (redacted)", "Long SKU redacted");
         AssertEqual(HardwareSelfTestService.FormatFallbackSku("SN123456"), "present (redacted)", "Long numeric SKU redacted");
+
+        // AMD ADL white-point helpers (BasicDisplayAdapter.dll sub_18005DF60 / sub_18005DB50).
+        AssertEqual(AmdAdlWhitePoint.DisplayLogicalIndexOffset, 0x00,
+            "ADLDisplayInfo logical display index offset = 0x00");
+        AssertEqual(AmdAdlWhitePoint.DisplayLogicalAdapterIndexOffset, 0x08,
+            "ADLDisplayInfo logical adapter index offset = 0x08");
+        AssertEqual(AmdAdlWhitePoint.DisplayInfoValueOffset, 0x224,
+            "ADLDisplayInfo info value offset = 0x224");
+        AssertEqual(AmdAdlWhitePoint.GamutRefDestination, 0,
+            "ADLGamutReference destination = 0");
+        AssertEqual(AmdAdlWhitePoint.GamutRefSource, 1,
+            "ADL_GAMUT_REFERENCE_SOURCE = 1");
+        AssertEqual(System.Runtime.InteropServices.Marshal.SizeOf<AmdAdlWhitePoint.AdlGamutData>(), 0x2C,
+            "ADLGamutData is 44 bytes (0x2C)");
+        AssertEqual(AmdAdlWhitePoint.ComputeWhitePoint10000(1.0, 1.0, 1.0), (3127, 3290),
+            "Unit gains match CIE 1931 D65 white point");
+        var warmWp = AmdAdlWhitePoint.ComputeWhitePoint10000(1.0, 1.0, 0.81900);
+        Assert(warmWp.X > 3127 && warmWp.Y > 3290, "Warm blue attenuation shifts white point warmer");
+        AssertEqual(AmdAdlWhitePoint.ComputeWhitePoint10000(0.0, 0.0, 0.0), (3127, 3290),
+            "Zero gains fall back safely to D65");
+        Assert(AmdAdlWhitePoint.SupportsCustomWhitePoint(0x08, 0x10), "Custom gamut 0x08 + wp 0x10 supported");
+        Assert(!AmdAdlWhitePoint.SupportsCustomWhitePoint(0x07, 0x10), "Missing gamut custom bit rejected");
+        Assert(!AmdAdlWhitePoint.SupportsCustomWhitePoint(0x08, 0x0F), "Missing white-point custom bit rejected");
+        var gamut = AmdAdlWhitePoint.BuildWhitePointGamutData(warmWp.X, warmWp.Y);
+        AssertEqual(gamut.Feature, AmdAdlWhitePoint.GamutFeatureWhitePoint, "Gamut feature = WHITEPOINT (1)");
+        AssertEqual(gamut.PredefinedGamut, AmdAdlWhitePoint.GamutSpaceCustom, "Gamut space = CUSTOM (8)");
+        AssertEqual(gamut.WhitePointX, warmWp.X, "Gamut white-point X stored");
+        AssertEqual(gamut.WhitePointY, warmWp.Y, "Gamut white-point Y stored");
     }
 
     private static void VerifyShouldSaveBounds()

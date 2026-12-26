@@ -507,6 +507,14 @@ internal static class HardwareSelfTestService
             addUnsupported("Intel 3D LUT (ControlLib)", has1d ? "3D LUT unavailable (1D LUT available)" : "unavailable (GDI Gamma fallback)");
         }
 
+        var (adlAvailable, adlSummary) = SafeCall(AmdAdlWhitePoint.ProbeDiagnostics, out var adlErr);
+        if (adlErr is not null)
+            addAttention("AMD ADL white-point", adlErr);
+        else if (adlAvailable)
+            addOk("AMD ADL white-point", adlSummary);
+        else
+            addUnsupported("AMD ADL white-point", adlSummary);
+
         var (gammaTotal, gammaReadable) = GammaRamp.ProbeReadSupport();
         if (gammaTotal > 0 && gammaReadable == gammaTotal)
             addOk("Display GammaRamp", $"readable on {gammaReadable}/{gammaTotal} screen(s)");
