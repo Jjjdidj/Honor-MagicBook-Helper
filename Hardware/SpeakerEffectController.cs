@@ -7,7 +7,16 @@ internal enum SpeakerBackendKind
     None,
     Nahimic,
     HonorHisten,
-    Awinic
+    Awinic,
+    DtsXUltra
+}
+
+internal enum HistenModeKind
+{
+    Unknown,
+    Preset,
+    Stereo,
+    Spatial
 }
 
 /// <summary>
@@ -16,26 +25,31 @@ internal enum SpeakerBackendKind
 ///   <item>Nahimic APO4 (<c>SOFTWARE\Nahimic\...\Default\ProfileId</c>).</item>
 ///   <item>HONOR Histen (<c>SOFTWARE\HonorAPO\HonorAlgoMode</c>), syncing Awinic APO when present.</item>
 ///   <item>Awinic APO standalone (<c>SOFTWARE\AwinicAPO\mode\mode</c>).</item>
+///   <item>DTS:X Ultra (<c>DtsApo4Service</c> local RPC, user mode first; never restarted).</item>
 /// </list>
-/// All three write under <c>HKLM</c> and must run inside the privileged task via
-/// <c>--set-audio-profile</c> / <c>--apply-audio-profile</c>. DTS:X Ultra (<c>DtsApo4Service</c>,
-/// <c>DtsApoControllerRpcEndpoint</c>, UUID <c>ebfbd919-9b6f-4f03-a7a7-b6357f2f2d7c</c> v1.10,
-/// <c>Proc 0/1/3/4</c>) has been decoded from <c>DTSApo4xWinRTComponent.dll</c> but remains
-/// deferred until verified on a real DTS device.
+/// Registry-backed backends write under <c>HKLM</c> and must run inside the privileged task via
+/// <c>--set-audio-profile</c> / <c>--apply-audio-profile</c>. DTS:X Ultra uses
+/// <see cref="DtsAudioRpc"/> in user mode and only escalates on access denied.
 /// </summary>
 internal static class SpeakerEffectController
 {
     private const string HistenKeyPath = @"SOFTWARE\HonorAPO";
+    private const string HistenHeadphoneKeyPath = @"SOFTWARE\HonorHpAPO";
     private const string HistenValueName = "HonorAlgoMode";
     private const string AwinicKeyPath = @"SOFTWARE\AwinicAPO\mode";
     private const string AwinicValueName = "mode";
 
     internal const int HistenMaxMode = 18;
+    internal const int HistenHeadphoneMaxMode = 14;
+    internal const int HistenStereoMode = 8;
+    internal const int HistenSpatialMode = 11;
+    internal const int HistenHeadphoneSpatialMode = 5;
     internal const int AwinicMaxMode = 15;
 
     internal static readonly AudioProfile[] Profiles = NahimicAudio.Profiles;
 
-    internal static SpeakerBackendKind ResolveBackendKind(bool hasNahimic, bool hasHisten, bool hasAwinic)
+    internal static SpeakerBackendKind ResolveBackendKind(
+        bool hasNahimic, bool hasHisten, bool hasAwinic, bool hasDts = false)
     {
         if (hasNahimic)
             return SpeakerBackendKind.Nahimic;
@@ -43,10 +57,42 @@ internal static class SpeakerEffectController
             return SpeakerBackendKind.HonorHisten;
         if (hasAwinic)
             return SpeakerBackendKind.Awinic;
+        if (hasDts)
+            return SpeakerBackendKind.DtsXUltra;
         return SpeakerBackendKind.None;
     }
 
     internal static bool IsValidHistenMode(int value) => value is >= 0 and <= HistenMaxMode;
+
+    internal static bool IsValidHistenHeadphoneMode(int value) => value is >= 0 and <= HistenHeadphoneMaxMode;
+
+    /// <summary>
+    /// Classifies an <c>HonorAPO\HonorAlgoMode</c> speaker value per SpatialForManagerApi.dll:
+    /// 1..5 are the shared presets, 8 is dual-mode stereo, 11 is spatial audio.
+    /// </summary>
+    internal static HistenModeKind ClassifyHistenSpeakerMode(int value) => value switch
+    {
+        >= 1 and <= 5 => HistenModeKind.Preset,
+        HistenStereoMode => HistenModeKind.Stereo,
+        HistenSpatialMode => HistenModeKind.Spatial,
+        _ => HistenModeKind.Unknown
+    };
+
+    /// <summary>
+    /// Remaps raw <c>HonorHpAPO\HonorAlgoMode</c> values matching <c>SwsGetHpMode</c>:
+    /// values 10..13 map to 1..4, out-of-range values return -1, and other values pass through.
+    /// </summary>
+    internal static int RemapHistenHeadphoneMode(int raw) => raw switch
+    {
+        < 0 or > HistenHeadphoneMaxMode => -1,
+        10 => 1,
+        11 => 2,
+        12 => 3,
+        13 => 4,
+        _ => raw
+    };
+
+    internal static bool IsHistenHeadphoneSpatial(int remappedMode) => remappedMode == HistenHeadphoneSpatialMode;
 
     internal static bool IsValidAwinicMode(int value) => value is >= 0 and <= AwinicMaxMode;
 
@@ -71,8 +117,11 @@ internal static class SpeakerEffectController
         _ => null
     };
 
+    internal static bool HasRegistryBackend
+        => NahimicAudio.IsAvailable || HasHistenKey() || HasAwinicKey();
+
     internal static SpeakerBackendKind ActiveBackend
-        => ResolveBackendKind(NahimicAudio.IsAvailable, HasHistenKey(), HasAwinicKey());
+        => ResolveBackendKind(NahimicAudio.IsAvailable, HasHistenKey(), HasAwinicKey(), DtsAudioRpc.IsAvailableCached);
 
     internal static bool IsAvailable => ActiveBackend != SpeakerBackendKind.None;
 
@@ -81,6 +130,7 @@ internal static class SpeakerEffectController
         SpeakerBackendKind.Nahimic => "Nahimic APO4",
         SpeakerBackendKind.HonorHisten => HasAwinicKey() ? "HONOR Histen + Awinic" : "HONOR Histen",
         SpeakerBackendKind.Awinic => "Awinic APO",
+        SpeakerBackendKind.DtsXUltra => "DTS:X Ultra",
         _ => "none"
     };
 
@@ -88,6 +138,8 @@ internal static class SpeakerEffectController
     {
         if (profile == AudioProfile.Smart && ActiveBackend is SpeakerBackendKind.HonorHisten or SpeakerBackendKind.Awinic)
             return L.T("Стандартный", "Standard", "标准");
+        if (profile == AudioProfile.Smart && ActiveBackend == SpeakerBackendKind.DtsXUltra)
+            return L.T("Авто", "Auto", "自动");
 
         return NahimicAudio.Name(profile);
     }
@@ -96,8 +148,51 @@ internal static class SpeakerEffectController
     {
         var nahimic = NahimicAudio.IsAvailable;
         var histen = HasHistenKey();
+        var histenHp = HasHistenHeadphoneKey();
         var awinic = HasAwinicKey();
-        return $"nahimic={(nahimic ? "ok" : "no")}; histen={(histen ? "ok" : "no")}; awinic={(awinic ? "ok" : "no")}; dts=deferred";
+        var dts = DtsAudioRpc.ProbeDiagnostics().Summary;
+        return $"nahimic={(nahimic ? "ok" : "no")}; histen={(histen ? "ok" : "no")}; histenHp={(histenHp ? "ok" : "no")}; awinic={(awinic ? "ok" : "no")}; dts={dts}";
+    }
+
+    /// <summary>
+    /// Formats a readable fallback label for self-test diagnostics when the active Histen
+    /// value is a non-preset dual-mode state (8 = Stereo, 11 = Spatial), plus 3.5 mm headphone
+    /// <c>HonorHpAPO</c> status when present.
+    /// </summary>
+    internal static string FormatSelfTestDetail(AudioProfile? profile)
+    {
+        var parts = new List<string>(2);
+        if (profile is { } p)
+        {
+            parts.Add($"current={p}");
+        }
+        else if (ActiveBackend == SpeakerBackendKind.HonorHisten
+            && ReadRawDword(HistenKeyPath, HistenValueName) is { } raw
+            && IsValidHistenMode(raw))
+        {
+            var label = ClassifyHistenSpeakerMode(raw) switch
+            {
+                HistenModeKind.Stereo => $"Stereo ({raw})",
+                HistenModeKind.Spatial => $"Spatial ({raw})",
+                _ => $"raw={raw}"
+            };
+            parts.Add($"current={label}");
+        }
+        else
+        {
+            parts.Add("current=default");
+        }
+
+        if (ReadRawDword(HistenHeadphoneKeyPath, HistenValueName) is { } hpRaw)
+        {
+            var remapped = RemapHistenHeadphoneMode(hpRaw);
+            var hpText = remapped < 0
+                ? $"invalid({hpRaw})"
+                : IsHistenHeadphoneSpatial(remapped) ? $"Spatial({remapped})" : remapped.ToString();
+            parts.Add($"histenHp={hpText}");
+        }
+
+        return string.Join(", ", parts);
     }
 
     internal static AudioProfile? Current => ActiveBackend switch
@@ -105,13 +200,25 @@ internal static class SpeakerEffectController
         SpeakerBackendKind.Nahimic => NahimicAudio.Current,
         SpeakerBackendKind.HonorHisten => ReadDwordProfile(HistenKeyPath, HistenValueName, IsValidHistenMode),
         SpeakerBackendKind.Awinic => ReadDwordProfile(AwinicKeyPath, AwinicValueName, IsValidAwinicMode),
+        SpeakerBackendKind.DtsXUltra => DtsAudioRpc.Read(),
         _ => null
     };
+
+    /// <summary>
+    /// Attempts to write the preset in user mode. Only DTS:X Ultra RPC runs without elevation;
+    /// HKLM registry backends always return <see cref="SpeakerWriteStatus.NeedsElevation"/>.
+    /// </summary>
+    internal static SpeakerWriteStatus WriteDirect(AudioProfile profile)
+        => ActiveBackend == SpeakerBackendKind.DtsXUltra
+            ? DtsAudioRpc.Write(profile)
+            : SpeakerWriteStatus.NeedsElevation;
 
     /// <summary>Runs inside the privileged instance and verifies readback on every written key.</summary>
     internal static void Write(AudioProfile profile)
     {
-        var backend = ActiveBackend;
+        var backend = ResolveBackendKind(NahimicAudio.IsAvailable, HasHistenKey(), HasAwinicKey());
+        if (backend == SpeakerBackendKind.None && DtsAudioRpc.ProbeDiagnostics().Supported)
+            backend = SpeakerBackendKind.DtsXUltra;
         switch (backend)
         {
             case SpeakerBackendKind.Nahimic:
@@ -136,6 +243,15 @@ internal static class SpeakerEffectController
                 WriteDwordAndVerify(AwinicKeyPath, AwinicValueName, value, "Awinic APO");
                 return;
             }
+            case SpeakerBackendKind.DtsXUltra:
+            {
+                if (DtsAudioRpc.Write(profile) != SpeakerWriteStatus.Applied)
+                    throw new PrivilegedCommandException(L.T(
+                        "Служба DTS:X Ultra не приняла профиль звука.",
+                        "DTS:X Ultra did not accept the audio profile.",
+                        "DTS:X Ultra 没有接受该音效模式。"));
+                return;
+            }
             default:
                 throw new PrivilegedCommandException(L.T(
                     "Не найдены совместимые настройки звука.",
@@ -146,7 +262,23 @@ internal static class SpeakerEffectController
 
     private static bool HasHistenKey() => HasDwordValue(HistenKeyPath, HistenValueName);
 
+    private static bool HasHistenHeadphoneKey() => HasDwordValue(HistenHeadphoneKeyPath, HistenValueName);
+
     private static bool HasAwinicKey() => HasDwordValue(AwinicKeyPath, AwinicValueName);
+
+    private static int? ReadRawDword(string keyPath, string valueName)
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(keyPath);
+            return key?.GetValue(valueName) is int value ? value : null;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Info($"Could not read HKLM\\{keyPath}\\{valueName}: {exception.Message}");
+            return null;
+        }
+    }
 
     private static bool HasDwordValue(string keyPath, string valueName)
     {

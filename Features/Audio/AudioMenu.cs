@@ -9,22 +9,26 @@ internal static class AudioMenu
     /// </summary>
     internal static void Build(NativePopupMenu menu)
     {
-        if (SpeakerEffectController.IsAvailable)
+        var backend = SpeakerEffectController.ActiveBackend;
+        if (backend != SpeakerBackendKind.None)
         {
-            var current = AudioController.Current;
+            AudioProfile? current;
+            if (backend == SpeakerBackendKind.DtsXUltra)
+            {
+                current = DtsAudioRpc.CachedProfile;
+                _ = Task.Run(DtsAudioRpc.Read);
+            }
+            else
+            {
+                current = AudioController.Current;
+            }
+
             foreach (var profile in SpeakerEffectController.Profiles)
             {
                 var value = profile;
                 menu.AddItem(
                     SpeakerEffectController.Name(value),
-                    () => _ = HardwareCommand.ApplyAsync(
-                        () => PrivilegedHardware.TryRunAudioProfileTaskAsync(value),
-                        "--set-audio-profile",
-                        value.ToString(),
-                        L.T("Не удалось применить звуковой профиль.",
-                            "Could not apply the audio profile.",
-                            "无法应用音效模式。"),
-                        () => { }),
+                    () => _ = AudioController.ApplyFromMenuAsync(value),
                     @checked: current == value);
             }
         }

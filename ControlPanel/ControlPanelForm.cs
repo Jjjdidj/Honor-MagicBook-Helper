@@ -268,6 +268,7 @@ internal sealed class ControlPanelForm : Form
             ApplicationUpdateWatcher.Changed -= RequestUpdateLinkRefresh;
             ApplicationUpdateService.ActiveStateChanged -= RequestUpdateLinkRefresh;
             MicrophoneSceneController.BackendResolved -= RequestAudioSupportRefresh;
+            DtsAudioRpc.BackendResolved -= RequestAudioSupportRefresh;
             TouchpadVendorLink.CapabilitiesChanged -= RequestTouchpadCapabilitiesRefresh;
             _slideAnimator.Dispose();
             _navTooltip.Dispose();
@@ -278,9 +279,10 @@ internal sealed class ControlPanelForm : Form
         // begins elsewhere has to grey it out here as well.
         ApplicationUpdateService.ActiveStateChanged += RequestUpdateLinkRefresh;
         MicrophoneSceneController.BackendResolved += RequestAudioSupportRefresh;
+        DtsAudioRpc.BackendResolved += RequestAudioSupportRefresh;
         TouchpadVendorLink.CapabilitiesChanged += RequestTouchpadCapabilitiesRefresh;
         // Close the window between AddNavigation() and subscribing above.
-        if (!_hasAudioNav && MicrophoneSceneController.CachedBackend != MicrophoneBackendKind.None)
+        if (!_hasAudioNav && (MicrophoneSceneController.CachedBackend != MicrophoneBackendKind.None || DtsAudioRpc.IsConfirmedAvailable))
             RequestAudioSupportRefresh();
 
         // The first page is selected right away: the overview does not touch the
@@ -1507,12 +1509,13 @@ internal sealed class ControlPanelForm : Form
 
     private void ApplyAudioSupportRefresh()
     {
-        if (IsDisposed || _reopenPending || MicrophoneSceneController.CachedBackend == MicrophoneBackendKind.None)
+        var hasMic = MicrophoneSceneController.CachedBackend != MicrophoneBackendKind.None;
+        var hasDts = DtsAudioRpc.IsConfirmedAvailable;
+        if (IsDisposed || _reopenPending || (!hasMic && !hasDts))
             return;
 
-        // If the panel opened before background microphone probing finished, either the
-        // Audio nav item is missing (mic-only machines) or an already created AudioPage
-        // lacks its microphone card (speaker + mic machines).
+        // If the panel opened before background probing finished, either the Audio nav item
+        // is missing or an already created AudioPage lacks the newly discovered card.
         if (!_hasAudioNav)
         {
             var targetIndex = _selected >= _audioNavInsertIndex ? _selected + 1 : _selected;
@@ -1521,7 +1524,8 @@ internal sealed class ControlPanelForm : Form
         }
 
         var audioPage = _pages.OfType<AudioPage>().FirstOrDefault();
-        if (audioPage is null || audioPage.HasMicrophoneCard)
+        if (audioPage is null
+            || ((!hasMic || audioPage.HasMicrophoneCard) && (!hasDts || audioPage.HasSpeakerCard)))
             return;
 
         var index = _pages.IndexOf(audioPage);

@@ -181,6 +181,8 @@ internal sealed class HelperApplicationContext : ApplicationContext
         _externalBrightness.Start();
         ScheduleIdleTrimIfQuiet(StartupTrimDelayMilliseconds);
         MicrophoneSceneController.StartBackgroundProbeIfNeeded();
+        if (!SpeakerEffectController.HasRegistryBackend)
+            DtsAudioRpc.StartBackgroundProbeIfNeeded();
         _ = Task.Run(StartHardwareServices);
     }
 

@@ -21,6 +21,8 @@ internal sealed class AudioPage : ControlPanelPage
     private int _refreshGeneration;
     private int _microphoneGeneration;
 
+    internal bool HasSpeakerCard => _profiles.Count > 0;
+
     internal bool HasMicrophoneCard => _scenes.Count > 0;
 
     internal AudioPage(ControlPanelForm owner) : base(owner)

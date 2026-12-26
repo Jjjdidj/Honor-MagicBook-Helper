@@ -181,7 +181,9 @@ internal static class HardwareSelfTestService
         {
             var backend = SpeakerEffectController.BackendDisplayName(SpeakerEffectController.ActiveBackend);
             var profile = SafeCall(() => SpeakerEffectController.Current, out _);
-            AddOk("Speaker effect presets", $"available ({backend}), current={profile?.ToString() ?? "default"}");
+            var detail = SafeCall(() => SpeakerEffectController.FormatSelfTestDetail(profile), out _)
+                ?? $"current={profile?.ToString() ?? "default"}";
+            AddOk("Speaker effect presets", $"available ({backend}), {detail}");
         }
         else
         {

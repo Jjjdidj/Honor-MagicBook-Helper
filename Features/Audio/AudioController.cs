@@ -21,16 +21,77 @@ internal static class AudioController
     internal static MicrophoneScene? CachedMicrophone => MicrophoneSceneController.CachedScene;
 
     /// <summary>
-    /// Writes the profile through the privileged task: the Nahimic settings live under HKLM,
-    /// and the task is what keeps the click free of a UAC prompt.
+    /// Writes the profile in user mode for local RPC backends (DTS:X Ultra) and through the
+    /// privileged task for HKLM-backed backends (Nahimic, HONOR Histen, Awinic) so clicks stay
+    /// free of UAC prompts.
     /// </summary>
-    internal static Task<(HardwareApplyOutcome Outcome, string? Error)> ApplyAsync(AudioProfile profile)
+    internal static async Task<(HardwareApplyOutcome Outcome, string? Error)> ApplyAsync(AudioProfile profile)
     {
         AppLog.Info($"Audio profile requested: {profile}");
-        return HardwareCommand.ApplyInlineAsync(
+        if (SpeakerEffectController.ActiveBackend == SpeakerBackendKind.DtsXUltra)
+        {
+            SpeakerWriteStatus status;
+            try
+            {
+                status = await Task.Run(() => SpeakerEffectController.WriteDirect(profile));
+            }
+            catch (Exception exception)
+            {
+                AppLog.Error($"Could not change DTS:X Ultra profile to {profile}", exception);
+                return (HardwareApplyOutcome.Failed, L.T(
+                    "Не удалось применить звуковой профиль.",
+                    "Could not apply the audio profile.",
+                    "无法应用音效模式。"));
+            }
+
+            if (status == SpeakerWriteStatus.Applied)
+                return (HardwareApplyOutcome.Applied, null);
+            if (status != SpeakerWriteStatus.NeedsElevation)
+                return (HardwareApplyOutcome.Failed, L.T(
+                    "Служба DTS:X Ultra не приняла профиль звука.",
+                    "DTS:X Ultra did not accept the audio profile.",
+                    "DTS:X Ultra 没有接受该音效模式。"));
+        }
+
+        return await HardwareCommand.ApplyInlineAsync(
             () => PrivilegedHardware.TryRunAudioProfileTaskAsync(profile),
             "--set-audio-profile",
             profile.ToString());
+    }
+
+    internal static async Task ApplyFromMenuAsync(AudioProfile profile)
+    {
+        AppLog.Info($"Audio profile requested from menu: {profile}");
+        if (SpeakerEffectController.ActiveBackend == SpeakerBackendKind.DtsXUltra)
+        {
+            SpeakerWriteStatus status;
+            try
+            {
+                status = await Task.Run(() => SpeakerEffectController.WriteDirect(profile));
+            }
+            catch (Exception exception)
+            {
+                AppLog.Error($"Could not apply DTS:X Ultra profile from menu: {profile}", exception);
+                return;
+            }
+
+            if (status == SpeakerWriteStatus.Applied)
+                return;
+            if (status != SpeakerWriteStatus.NeedsElevation)
+            {
+                AppLog.Error($"Could not apply DTS:X Ultra profile from menu: {profile} (status={status})");
+                return;
+            }
+        }
+
+        await HardwareCommand.ApplyAsync(
+            () => PrivilegedHardware.TryRunAudioProfileTaskAsync(profile),
+            "--set-audio-profile",
+            profile.ToString(),
+            L.T("Не удалось применить звуковой профиль.",
+                "Could not apply the audio profile.",
+                "无法应用音效模式。"),
+            () => { });
     }
 
     /// <summary>
