@@ -55,10 +55,25 @@ internal static class MicrophoneSceneController
     private const string SceneValueName = "{16b04f29-43a8-4bf5-81e8-3a2c52be0913},0";
 
     private static readonly Lock Gate = new();
-    private static MicrophoneBackendKind _cachedBackend = MicrophoneBackendKind.None;
+    private static readonly Lock ProbeStateGate = new();
+    private static int _cachedBackendRaw;
     private static long _lastFalseProbeTick;
+    private static bool _probeInFlight;
+    private static long _probeStartedTick;
+    private static int _activeProbeId;
+    private static int _stuckProbeCount;
     private static int _cachedScene = -1;
     private const long FalseProbeCooldownMilliseconds = 5_000;
+    internal const long ProbeStuckThresholdMilliseconds = 15_000;
+    internal const int MaxStuckBackgroundProbes = 2;
+
+    /// <summary>Raised outside the lock when probing discovers a supported microphone backend.</summary>
+    internal static event Action? BackendResolved;
+
+    internal static bool ShouldAllowBackgroundProbeRetry(long startedTick, long nowTick, int stuckCount)
+        => startedTick > 0
+           && nowTick - startedTick >= ProbeStuckThresholdMilliseconds
+           && stuckCount < MaxStuckBackgroundProbes;
 
     internal static MicrophoneScene? CachedScene
     {
@@ -68,6 +83,9 @@ internal static class MicrophoneSceneController
             return raw >= 0 && Enum.IsDefined((MicrophoneScene)raw) ? (MicrophoneScene)raw : null;
         }
     }
+
+    internal static MicrophoneBackendKind CachedBackend
+        => (MicrophoneBackendKind)Volatile.Read(ref _cachedBackendRaw);
 
     internal static MicrophoneBackendKind ActiveBackend => ResolveBackend();
 
@@ -88,6 +106,84 @@ internal static class MicrophoneSceneController
     };
 
     internal static bool IsAvailable => ResolveBackend() != MicrophoneBackendKind.None;
+
+    /// <summary>
+    /// Non-blocking availability check for UI paths (panel navigation, tray menu, page layout).
+    /// Returns the last cached probe result and schedules a single-flight background probe when
+    /// uncached and outside the failure cooldown, keeping COM/ncalrpc calls off the UI thread.
+    /// </summary>
+    internal static bool IsAvailableCached
+    {
+        get
+        {
+            if (CachedBackend != MicrophoneBackendKind.None)
+                return true;
+
+            StartBackgroundProbeIfNeeded();
+            return false;
+        }
+    }
+
+    internal static void StartBackgroundProbeIfNeeded()
+    {
+        if (CachedBackend != MicrophoneBackendKind.None)
+            return;
+
+        var now = Environment.TickCount64;
+        var lastFalse = Interlocked.Read(ref _lastFalseProbeTick);
+        if (lastFalse != 0 && now - lastFalse < FalseProbeCooldownMilliseconds)
+            return;
+
+        int probeId;
+        int? retryAttempt = null;
+        // Guard the four transition fields together so a stalled task unwinding cannot race
+        // between updating _probeStartedTick and advancing _activeProbeId.
+        lock (ProbeStateGate)
+        {
+            if (CachedBackend != MicrophoneBackendKind.None)
+                return;
+
+            if (_probeInFlight)
+            {
+                if (!ShouldAllowBackgroundProbeRetry(_probeStartedTick, now, _stuckProbeCount))
+                    return;
+
+                _stuckProbeCount++;
+                retryAttempt = _stuckProbeCount;
+            }
+
+            _probeInFlight = true;
+            _probeStartedTick = now;
+            probeId = ++_activeProbeId;
+        }
+
+        if (retryAttempt is { } attempt)
+            AppLog.Info($"Previous microphone backend probe appears stalled; starting bounded retry {attempt}/{MaxStuckBackgroundProbes}");
+
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                ResolveBackend();
+            }
+            catch (Exception exception)
+            {
+                AppLog.Error("Background microphone backend probe failed", exception);
+            }
+            finally
+            {
+                lock (ProbeStateGate)
+                {
+                    if (probeId == _activeProbeId)
+                    {
+                        _probeInFlight = false;
+                        _probeStartedTick = 0;
+                        _stuckProbeCount = 0;
+                    }
+                }
+            }
+        });
+    }
 
     /// <summary>Returns a read-only summary of all four backend probes for the self-test report.</summary>
     internal static string ProbeDiagnosticsSummary()
@@ -149,27 +245,46 @@ internal static class MicrophoneSceneController
     {
         lock (Gate)
         {
-            if (_cachedBackend != MicrophoneBackendKind.None)
-                return _cachedBackend;
+            var cached = (MicrophoneBackendKind)Volatile.Read(ref _cachedBackendRaw);
+            if (cached != MicrophoneBackendKind.None)
+                return cached;
 
-            if (_lastFalseProbeTick != 0
-                && Environment.TickCount64 - _lastFalseProbeTick < FalseProbeCooldownMilliseconds)
+            var lastFalse = Interlocked.Read(ref _lastFalseProbeTick);
+            if (lastFalse != 0
+                && Environment.TickCount64 - lastFalse < FalseProbeCooldownMilliseconds)
                 return MicrophoneBackendKind.None;
+        }
 
-            var detected = ProbeBackends();
-            if (detected != MicrophoneBackendKind.None)
+        // Run COM/ncalrpc probing outside Gate so a wedged server never deadlocks other callers.
+        var detected = ProbeBackends();
+        var newlyResolved = false;
+        MicrophoneBackendKind result;
+        lock (Gate)
+        {
+            var cached = (MicrophoneBackendKind)Volatile.Read(ref _cachedBackendRaw);
+            if (cached != MicrophoneBackendKind.None)
             {
-                _cachedBackend = detected;
-                _lastFalseProbeTick = 0;
+                result = cached;
+            }
+            else if (detected != MicrophoneBackendKind.None)
+            {
+                Volatile.Write(ref _cachedBackendRaw, (int)detected);
+                Interlocked.Exchange(ref _lastFalseProbeTick, 0);
                 AppLog.Info($"Microphone pickup backend selected: {BackendDisplayName(detected)}");
+                result = detected;
+                newlyResolved = true;
             }
             else
             {
-                _lastFalseProbeTick = Environment.TickCount64;
+                Interlocked.Exchange(ref _lastFalseProbeTick, Environment.TickCount64);
+                result = MicrophoneBackendKind.None;
             }
-
-            return detected;
         }
+
+        if (newlyResolved)
+            BackendResolved?.Invoke();
+
+        return result;
     }
 
     private static MicrophoneBackendKind ProbeBackends()

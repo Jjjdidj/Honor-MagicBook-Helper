@@ -284,8 +284,15 @@ internal static class BiosColorCalibration
         AppLog.Info($"Restored {NativeIccName} from BIOS ({iccBytes.Length} bytes, sha256={shaPrefix}...)");
     }
 
-    private static string WriteAtomicallyWithVerify(string targetPath, byte[] content)
+    internal static string WriteAtomicallyWithVerify(
+        string targetPath,
+        byte[] content,
+        Func<string, byte[]>? readBack = null,
+        Action<string, string>? restoreBackup = null)
     {
+        readBack ??= File.ReadAllBytes;
+        restoreBackup ??= (backup, target) => File.Move(backup, target, overwrite: true);
+
         var directory = Path.GetDirectoryName(targetPath)
             ?? throw new PrivilegedCommandException(WriteFailedMessage());
         Directory.CreateDirectory(directory);
@@ -294,6 +301,9 @@ internal static class BiosColorCalibration
         var tempPath = Path.Combine(directory, $"{NativeIccName}.{Guid.NewGuid():N}.tmp");
         var backupPath = Path.Combine(directory, $"{NativeIccName}.{Guid.NewGuid():N}.bak");
         var replacedExisting = false;
+        var createdNew = false;
+        var verified = false;
+        var backupRestored = false;
         try
         {
             using (var file = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -314,20 +324,43 @@ internal static class BiosColorCalibration
             else
             {
                 File.Move(tempPath, targetPath, overwrite: false);
+                createdNew = true;
             }
 
-            var installedHash = SHA256.HashData(File.ReadAllBytes(targetPath));
+            var installedHash = SHA256.HashData(readBack(targetPath));
             if (!CryptographicOperations.FixedTimeEquals(expectedHash, installedHash))
-            {
-                if (replacedExisting && File.Exists(backupPath))
-                    File.Move(backupPath, targetPath, overwrite: true);
                 throw new IOException("Installed ICC profile checksum mismatch.");
-            }
 
+            verified = true;
             return Convert.ToHexString(expectedHash.AsSpan(0, 8));
         }
         catch (Exception exception)
         {
+            if (replacedExisting && !verified && File.Exists(backupPath))
+            {
+                try
+                {
+                    restoreBackup(backupPath, targetPath);
+                    backupRestored = true;
+                }
+                catch (Exception restoreException)
+                {
+                    // Keep the .bak file so the original factory profile is never lost.
+                    AppLog.Error($"Could not restore {targetPath} from backup {backupPath}; keeping backup", restoreException);
+                }
+            }
+            else if (createdNew && !verified && File.Exists(targetPath))
+            {
+                try
+                {
+                    File.Delete(targetPath);
+                }
+                catch (Exception deleteException)
+                {
+                    AppLog.Error($"Could not remove unverified newly created {targetPath}", deleteException);
+                }
+            }
+
             AppLog.Error($"Could not write {targetPath}", exception);
             throw new PrivilegedCommandException(WriteFailedMessage());
         }
@@ -343,14 +376,16 @@ internal static class BiosColorCalibration
                 AppLog.Info($"Could not remove temporary file {tempPath}: {exception.Message}");
             }
 
-            try
+            if ((verified || backupRestored) && File.Exists(backupPath))
             {
-                if (File.Exists(backupPath))
+                try
+                {
                     File.Delete(backupPath);
-            }
-            catch (Exception exception)
-            {
-                AppLog.Info($"Could not remove backup file {backupPath}: {exception.Message}");
+                }
+                catch (Exception exception)
+                {
+                    AppLog.Info($"Could not remove backup file {backupPath}: {exception.Message}");
+                }
             }
         }
     }

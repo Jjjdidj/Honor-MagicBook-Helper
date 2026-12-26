@@ -96,6 +96,9 @@ internal sealed class ControlPanelForm : Form
     private readonly ToolTip _navTooltip = new() { InitialDelay = 350, AutoPopDelay = 8000 };
     private int _selected = -1;
     private bool _reopenPending;
+    private bool _hasAudioNav;
+    private int _audioNavInsertIndex;
+    private int _audioRefreshPending;
     private bool _fittingRail;
     private readonly float _scale;
 
@@ -263,6 +266,7 @@ internal sealed class ControlPanelForm : Form
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             ApplicationUpdateWatcher.Changed -= RequestUpdateLinkRefresh;
             ApplicationUpdateService.ActiveStateChanged -= RequestUpdateLinkRefresh;
+            MicrophoneSceneController.BackendResolved -= RequestAudioSupportRefresh;
             _slideAnimator.Dispose();
             _navTooltip.Dispose();
         };
@@ -271,6 +275,10 @@ internal sealed class ControlPanelForm : Form
         // The link is one of the two places an update can be started from; a download that
         // begins elsewhere has to grey it out here as well.
         ApplicationUpdateService.ActiveStateChanged += RequestUpdateLinkRefresh;
+        MicrophoneSceneController.BackendResolved += RequestAudioSupportRefresh;
+        // Close the window between AddNavigation() and subscribing above.
+        if (!_hasAudioNav && MicrophoneSceneController.CachedBackend != MicrophoneBackendKind.None)
+            RequestAudioSupportRefresh();
 
         // The first page is selected right away: the overview does not touch the
         // hardware while building, so the window opens without delay.
@@ -641,6 +649,8 @@ internal sealed class ControlPanelForm : Form
             RefreshCurrentAndOverview();
         }
 
+        DrainPendingAudioSupportRefresh();
+
         SlideCompleted?.Invoke(this, EventArgs.Empty);
     }
 
@@ -698,6 +708,13 @@ internal sealed class ControlPanelForm : Form
             TopMost = _topMost;
     }
 
+    protected override void OnHandleCreated(EventArgs eventArgs)
+    {
+        base.OnHandleCreated(eventArgs);
+        if (Volatile.Read(ref _audioRefreshPending) != 0)
+            QueueAudioSupportDrain();
+    }
+
     protected override void OnLoad(EventArgs eventArgs)
     {
         base.OnLoad(eventArgs);
@@ -734,6 +751,7 @@ internal sealed class ControlPanelForm : Form
         }
 
         RefreshCurrentAndOverview();
+        DrainPendingAudioSupportRefresh();
     }
 
     /// <summary>
@@ -976,7 +994,9 @@ internal sealed class ControlPanelForm : Form
         // nothing to switch, so the page is not built rather than shown empty. It sits
         // after the hardware pages and before the system group, so hiding it only moves
         // the two entries at the end of the rail.
-        if (AudioController.IsSupported)
+        _audioNavInsertIndex = _entries.Count;
+        _hasAudioNav = AudioController.IsSupported;
+        if (_hasAudioNav)
         {
             AddNav(PanelPageKind.Audio, "Звук", "Audio", "音频",
                 PanelIcon.Speaker, () => new AudioPage(this));
@@ -1372,13 +1392,13 @@ internal sealed class ControlPanelForm : Form
 
     internal void RebuildForAppearanceChange() => BeginRebuild();
 
-    private void BeginRebuild()
+    private void BeginRebuild(int? targetIndex = null)
     {
         if (IsDisposed || _reopenPending)
             return;
 
         _reopenPending = true;
-        var index = Math.Max(0, _selected);
+        var index = targetIndex ?? Math.Max(0, _selected);
         var scrollOffset = _selected >= 0 && _pages[_selected] is { } page
             ? -page.AutoScrollPosition.Y
             : 0;
@@ -1394,6 +1414,79 @@ internal sealed class ControlPanelForm : Form
         catch (InvalidOperationException)
         {
             _reopenPending = false;
+        }
+    }
+
+    private void RequestAudioSupportRefresh()
+    {
+        if (IsDisposed)
+            return;
+
+        // Mark pending before checking IsHandleCreated so a background resolution racing with
+        // handle creation is always picked up by OnHandleCreated, OnShown, or FinishSlide.
+        Volatile.Write(ref _audioRefreshPending, 1);
+        if (!IsHandleCreated)
+            return;
+
+        QueueAudioSupportDrain();
+    }
+
+    private void QueueAudioSupportDrain()
+    {
+        if (IsDisposed || !IsHandleCreated)
+            return;
+
+        try
+        {
+            BeginInvoke(DrainPendingAudioSupportRefresh);
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private void DrainPendingAudioSupportRefresh()
+    {
+        if (IsDisposed || _reopenPending || IsSliding)
+            return;
+
+        if (Interlocked.Exchange(ref _audioRefreshPending, 0) == 0)
+            return;
+
+        ApplyAudioSupportRefresh();
+    }
+
+    private void ApplyAudioSupportRefresh()
+    {
+        if (IsDisposed || _reopenPending || MicrophoneSceneController.CachedBackend == MicrophoneBackendKind.None)
+            return;
+
+        // If the panel opened before background microphone probing finished, either the
+        // Audio nav item is missing (mic-only machines) or an already created AudioPage
+        // lacks its microphone card (speaker + mic machines).
+        if (!_hasAudioNav)
+        {
+            var targetIndex = _selected >= _audioNavInsertIndex ? _selected + 1 : _selected;
+            BeginRebuild(targetIndex);
+            return;
+        }
+
+        var audioPage = _pages.OfType<AudioPage>().FirstOrDefault();
+        if (audioPage is null || audioPage.HasMicrophoneCard)
+            return;
+
+        var index = _pages.IndexOf(audioPage);
+        if (index < 0)
+            return;
+
+        var wasSelected = _selected == index;
+        _host.Controls.Remove(audioPage);
+        audioPage.Dispose();
+        _pages[index] = null;
+        if (wasSelected)
+        {
+            _selected = -1;
+            ShowPage(index);
         }
     }
 

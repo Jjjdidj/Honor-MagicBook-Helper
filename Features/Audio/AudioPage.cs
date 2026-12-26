@@ -21,6 +21,8 @@ internal sealed class AudioPage : ControlPanelPage
     private int _refreshGeneration;
     private int _microphoneGeneration;
 
+    internal bool HasMicrophoneCard => _scenes.Count > 0;
+
     internal AudioPage(ControlPanelForm owner) : base(owner)
     {
         BuildHeader(
@@ -29,7 +31,7 @@ internal sealed class AudioPage : ControlPanelPage
         if (SpeakerEffectController.IsAvailable)
             BuildSpeakerCard();
 
-        if (MicrophoneSceneController.IsAvailable)
+        if (MicrophoneSceneController.IsAvailableCached)
             BuildMicrophoneCard();
     }
 

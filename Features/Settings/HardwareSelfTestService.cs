@@ -589,8 +589,7 @@ internal static class HardwareSelfTestService
             + $"limits={snapshot.ChargeStart?.ToString() ?? "n/a"}/{snapshot.ChargeEnd?.ToString() ?? "n/a"}, "
             + $"perf={snapshot.PerformanceMode?.ToString() ?? "n/a"}, "
             + $"fnLock={snapshot.FnLockMode?.ToString() ?? "n/a"}, "
-            + $"lidOpen={snapshot.LidOpenPowerOn?.ToString() ?? "n/a"}"
-            + (snapshot.ChargerWatts is { } chargerW ? $", chargerW={chargerW}" : string.Empty));
+            + $"lidOpen={snapshot.LidOpenPowerOn?.ToString() ?? "n/a"}");
     }
 
     private static void AppendUnknownEventCodes(

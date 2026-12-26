@@ -1,10 +1,15 @@
 ## Honor MagicBook Helper 2.23.13
 
+Added:
+
+- Added read-only probe `0x00001902` (`Charger contract port 1 mV alt`) to the hardware compatibility self-test report, and confirmed live on `ZQC-P` that touchpad gesture capability queries use `0E F0 00` (returning `0E F0 78 80 15 08 00 00 00`), not `0E 0E 00`.
+
 Fixed:
 
 - Fixed the **CPU energy meter (RAPL/PDH)** wattage format string in the hardware compatibility self-test report (`0.1` printed a literal `1` instead of a decimal digit, turning values such as `3 W` and `27 W` into `31 W` and `271 W`), and switched both wattage lines in the report to invariant `0.0 W` formatting.
-- Fixed several small protocol discrepancies found by clean-room reverse-engineering verification: `ReadChargerWatts` now checks the `0x3C06` 200 W gaming-adapter flag first and falls back to `0x00001902` (`HardwareSdk.dll::HotInterface::GetVoltageUSB1`) for port 1 voltage when `0x00010902` is unavailable; `ReadTemperature` honors the BIOS sign byte (`out[1] == 1`) for negative temperatures; `BiosColorCalibration.MaxDataBlocks` matches firmware/official bounds (`127` / `0x7F`, fixing the `BuildReadBlockRequest` off-by-one); the self-test cached snapshot line omits `chargerW` when unpopulated instead of printing `n/a`; and `HonorMagicBookHelper.csproj` / `verify.ps1` exclude `reverse_work/**` so local reverse-engineering artifacts never break builds or regression checks.
-- Added read-only probe `0x00001902` (`Charger contract port 1 mV alt`) to the hardware compatibility self-test report, and confirmed live on `ZQC-P` that touchpad gesture capability queries use `0E F0 00` (returning `0E F0 78 80 15 08 00 00 00`), not `0E 0E 00`.
+- Fixed several small protocol discrepancies found by clean-room reverse-engineering verification: `ReadChargerWatts` now checks the `0x3C06` 200 W gaming-adapter flag first and falls back to `0x00001902` (`HardwareSdk.dll::HotInterface::GetVoltageUSB1`) for port 1 voltage when `0x00010902` is unavailable; `ReadTemperature` honors the BIOS sign byte (`out[1] == 1`) for negative temperatures; `BiosColorCalibration.MaxDataBlocks` matches firmware/official bounds (`127` / `0x7F`, fixing the `BuildReadBlockRequest` off-by-one); removed the unused `chargerW=` line from the cached self-test snapshot summary (the field is kept only for 15-field legacy snapshot parsing); and `HonorMagicBookHelper.csproj` / `verify.ps1` exclude `reverse_work/**` so local reverse-engineering artifacts never break builds or regression checks.
+- Moved initial microphone backend probing off the UI thread (`MicrophoneSceneController.IsAvailableCached` + startup single-flight warmup) so a stalled `ncalrpc` service (`ElevocRpcEndpoint` / `FMAPOService`) cannot freeze tray menu or control panel construction; added `BackendResolved` refresh so an already-open control panel adds the **Audio** entry or microphone card when probing finishes (preserving the current page and deferring during slides), moved probing outside the cache lock with bounded stalled-probe retries, and logged partial multi-endpoint write failures in `SenaryElevocRpc` and `SenaryPropertyStore`.
+- Fixed `BiosColorCalibration.WriteAtomicallyWithVerify` backup and new-file cleanup: readback exceptions and checksum mismatches now roll back from `.bak` (keeping `.bak` on disk if rollback fails) and remove a newly created target file if verification fails when no prior profile existed.
 
 ## Honor MagicBook Helper 2.23.12
 

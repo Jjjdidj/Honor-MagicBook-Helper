@@ -373,8 +373,8 @@ internal static class SenaryElevocRpc
                 return MicrophoneWriteStatus.Failed;
             }
 
-            var appliedCount = 0;
-            var hadFailure = false;
+            var appliedEndpoints = new List<string>();
+            var failedEndpoints = new List<string>();
             foreach (var (endpointId, isHeadset35mm) in CandidateEndpoints())
             {
                 if (!TryCallJson(binding, BuildGetFunctionsRequest(endpointId), out var fnJson, out _)
@@ -385,14 +385,14 @@ internal static class SenaryElevocRpc
                 var request = BuildSetModeRequest(endpointId, effectiveScene);
                 if (request is null)
                 {
-                    hadFailure = true;
+                    failedEndpoints.Add(endpointId);
                     continue;
                 }
 
                 if (!TryCallJson(binding, request, out var setRespJson, out var setStatus))
                 {
                     AppLog.Error($"Elevoc RPC SetMode failed for {endpointId} (status {setStatus}): {FormatLogSnippet(setRespJson)}");
-                    hadFailure = true;
+                    failedEndpoints.Add(endpointId);
                     continue;
                 }
 
@@ -403,17 +403,26 @@ internal static class SenaryElevocRpc
                     AppLog.Error(
                         $"Elevoc RPC readback mismatch on {endpointId}: expected {effectiveScene}, " +
                         $"status {getStatus}, setResp={FormatLogSnippet(setRespJson)}, getResp={FormatLogSnippet(modeJson)}");
-                    hadFailure = true;
+                    failedEndpoints.Add(endpointId);
                     continue;
                 }
 
-                appliedCount++;
+                appliedEndpoints.Add(endpointId);
             }
 
-            if (hadFailure)
-                return MicrophoneWriteStatus.Failed;
+            if (failedEndpoints.Count > 0)
+            {
+                if (appliedEndpoints.Count > 0)
+                {
+                    AppLog.Error(
+                        $"Elevoc RPC partial write for {scene}: applied=[{string.Join(", ", appliedEndpoints)}], " +
+                        $"failed=[{string.Join(", ", failedEndpoints)}]");
+                }
 
-            return appliedCount > 0 ? MicrophoneWriteStatus.Applied : MicrophoneWriteStatus.Unsupported;
+                return MicrophoneWriteStatus.Failed;
+            }
+
+            return appliedEndpoints.Count > 0 ? MicrophoneWriteStatus.Applied : MicrophoneWriteStatus.Unsupported;
         }
         catch (Exception exception)
         {

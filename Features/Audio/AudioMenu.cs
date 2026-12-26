@@ -29,7 +29,7 @@ internal static class AudioMenu
             }
         }
 
-        if (!MicrophoneSceneController.IsAvailable)
+        if (!MicrophoneSceneController.IsAvailableCached)
             return;
 
         var microphone = menu.AddSubMenu(

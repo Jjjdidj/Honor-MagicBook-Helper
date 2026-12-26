@@ -1187,6 +1187,14 @@ internal static class VerifyMain
         AssertEqual(LocalRpcClient.RpcOptCallTimeout, 12u, "RPC_C_OPT_CALL_TIMEOUT must equal 12");
 
         // Truth table across all 8 (beamforming, noiseReduction, bypass) combinations.
+        Assert(MicrophoneSceneController.ShouldAllowBackgroundProbeRetry(1_000, 16_000, 0),
+            "Stalled background probe allows retry after threshold");
+        Assert(!MicrophoneSceneController.ShouldAllowBackgroundProbeRetry(1_000, 15_999, 0),
+            "Background probe does not retry before threshold");
+        Assert(!MicrophoneSceneController.ShouldAllowBackgroundProbeRetry(0, 20_000, 0),
+            "Zero start tick does not trigger retry");
+        Assert(!MicrophoneSceneController.ShouldAllowBackgroundProbeRetry(1_000, 50_000, MicrophoneSceneController.MaxStuckBackgroundProbes),
+            "Background probe stops retrying after max stuck cap");
         AssertEqual(ForteMediaRpc.DecodeScene(false, false, true), MicrophoneScene.Ambient, "bypass -> Ambient");
         AssertEqual(ForteMediaRpc.DecodeScene(true, false, true), MicrophoneScene.Ambient, "bypass wins over bf");
         AssertEqual(ForteMediaRpc.DecodeScene(false, true, true), MicrophoneScene.Ambient, "bypass wins over nr");
@@ -1404,6 +1412,102 @@ internal static class VerifyMain
 
         Assert(!BiosColorCalibration.TryExtractNativeIcc(new byte[] { 1, 2, 3, 4 }, out _, out _), "Corrupt zip rejected");
         Assert(!BiosColorCalibration.TryExtractNativeIcc(Array.Empty<byte>(), out _, out _), "Empty zip rejected");
+
+        // Atomic install, rollback on read/checksum failure, and backup retention when restore fails.
+        var ioDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "HonorBiosIccTest_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            System.IO.Directory.CreateDirectory(ioDir);
+            var target = System.IO.Path.Combine(ioDir, BiosColorCalibration.NativeIccName);
+            var original = new byte[] { 1, 2, 3, 4 };
+            var replacement = new byte[] { 5, 6, 7, 8, 9 };
+
+            // 1. Success removes backup.
+            System.IO.File.WriteAllBytes(target, original);
+            _ = BiosColorCalibration.WriteAtomicallyWithVerify(target, replacement);
+            Assert(System.IO.File.ReadAllBytes(target).SequenceEqual(replacement), "Atomic write installed replacement");
+            Assert(System.IO.Directory.GetFiles(ioDir, "*.bak").Length == 0, "Backup removed after verified install");
+
+            // 2. Readback exception rolls back original and removes backup.
+            System.IO.File.WriteAllBytes(target, original);
+            var readExThrew = false;
+            try
+            {
+                _ = BiosColorCalibration.WriteAtomicallyWithVerify(
+                    target,
+                    replacement,
+                    readBack: _ => throw new System.IO.IOException("simulated read failure"));
+            }
+            catch (PrivilegedCommandException) { readExThrew = true; }
+            Assert(readExThrew, "Readback exception surfaced as PrivilegedCommandException");
+            Assert(System.IO.File.ReadAllBytes(target).SequenceEqual(original), "Original restored after readback exception");
+            Assert(System.IO.Directory.GetFiles(ioDir, "*.bak").Length == 0, "Backup removed after successful rollback");
+
+            // 3. Checksum mismatch rolls back original and removes backup.
+            System.IO.File.WriteAllBytes(target, original);
+            var mismatchThrew = false;
+            try
+            {
+                _ = BiosColorCalibration.WriteAtomicallyWithVerify(
+                    target,
+                    replacement,
+                    readBack: _ => new byte[] { 9, 9, 9 });
+            }
+            catch (PrivilegedCommandException) { mismatchThrew = true; }
+            Assert(mismatchThrew, "Checksum mismatch surfaced as PrivilegedCommandException");
+            Assert(System.IO.File.ReadAllBytes(target).SequenceEqual(original), "Original restored after checksum mismatch");
+            Assert(System.IO.Directory.GetFiles(ioDir, "*.bak").Length == 0, "Backup removed after mismatch rollback");
+
+            // 4. Failed restore keeps .bak on disk for manual recovery.
+            System.IO.File.WriteAllBytes(target, original);
+            var restoreFailThrew = false;
+            try
+            {
+                _ = BiosColorCalibration.WriteAtomicallyWithVerify(
+                    target,
+                    replacement,
+                    readBack: _ => new byte[] { 9, 9, 9 },
+                    restoreBackup: (_, _) => throw new System.IO.IOException("simulated restore failure"));
+            }
+            catch (PrivilegedCommandException) { restoreFailThrew = true; }
+            Assert(restoreFailThrew, "Restore failure surfaced as PrivilegedCommandException");
+            var remainingBaks = System.IO.Directory.GetFiles(ioDir, "*.bak");
+            Assert(remainingBaks.Length == 1 && System.IO.File.ReadAllBytes(remainingBaks[0]).SequenceEqual(original),
+                "Backup preserved with original bytes when rollback fails");
+            System.IO.File.Delete(remainingBaks[0]);
+
+            // 5. Newly created target removed when verification fails (no prior file).
+            var freshTarget = System.IO.Path.Combine(ioDir, "FreshHonorNative.icc");
+            var freshFailThrew = false;
+            try
+            {
+                _ = BiosColorCalibration.WriteAtomicallyWithVerify(
+                    freshTarget,
+                    replacement,
+                    readBack: _ => new byte[] { 9, 9, 9 });
+            }
+            catch (PrivilegedCommandException) { freshFailThrew = true; }
+            Assert(freshFailThrew, "New-file checksum mismatch surfaced as PrivilegedCommandException");
+            Assert(!System.IO.File.Exists(freshTarget), "Unverified newly created target removed on failure");
+            Assert(System.IO.Directory.GetFiles(ioDir, "*.bak").Length == 0, "No stray backup for new target");
+
+            // 6. Newly created target removed when readback throws.
+            var freshReadFailThrew = false;
+            try
+            {
+                _ = BiosColorCalibration.WriteAtomicallyWithVerify(
+                    freshTarget,
+                    replacement,
+                    readBack: _ => throw new System.IO.IOException("simulated read failure"));
+            }
+            catch (PrivilegedCommandException) { freshReadFailThrew = true; }
+            Assert(freshReadFailThrew, "New-file readback failure surfaced as PrivilegedCommandException");
+            Assert(!System.IO.File.Exists(freshTarget), "Newly created target removed after readback exception");
+        }
+        finally
+        {
+            try { System.IO.Directory.Delete(ioDir, recursive: true); } catch { }
+        }
 
         DisplayColorProfile.InvalidateCache();
     }

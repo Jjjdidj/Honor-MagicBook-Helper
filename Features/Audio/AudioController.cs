@@ -12,7 +12,7 @@ internal static class AudioController
     /// or Awinic; pickup modes need a supported microphone backend; a machine may have one
     /// without the other.
     /// </summary>
-    internal static bool IsSupported => SpeakerEffectController.IsAvailable || MicrophoneSceneController.IsAvailable;
+    internal static bool IsSupported => SpeakerEffectController.IsAvailable || MicrophoneSceneController.IsAvailableCached;
 
     internal static AudioProfile? Current => SpeakerEffectController.Current;
 

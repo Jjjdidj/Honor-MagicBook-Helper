@@ -220,6 +220,7 @@ internal static class SenaryPropertyStore
                             }
 
                             AppLog.Error($"Senary SetValue(PID {pid}={value}) failed for {entry.DeviceId}: 0x{setHr:X8}");
+                            LogPartialCommit(scene, writtenTargets, entry.DeviceId);
                             return MicrophoneWriteStatus.Failed;
                         }
                     }
@@ -230,6 +231,7 @@ internal static class SenaryPropertyStore
                     if (commitHr != 0)
                     {
                         AppLog.Error($"Senary IPropertyStore.Commit failed for {entry.DeviceId}: 0x{commitHr:X8}");
+                        LogPartialCommit(scene, writtenTargets, entry.DeviceId);
                         return MicrophoneWriteStatus.Failed;
                     }
 
@@ -270,6 +272,20 @@ internal static class SenaryPropertyStore
             AppLog.Error($"Could not write Senary IPropertyStore microphone scene {scene}", exception);
             return MicrophoneWriteStatus.Failed;
         }
+    }
+
+    private static void LogPartialCommit(
+        MicrophoneScene scene,
+        IReadOnlyList<(string DeviceId, bool IsHeadset35mm)> committed,
+        string failedDeviceId)
+    {
+        if (committed.Count == 0)
+            return;
+
+        AppLog.Error(
+            $"Senary IPropertyStore partial commit for {scene}: " +
+            $"committed=[{string.Join(", ", committed.Select(item => item.DeviceId))}], " +
+            $"failed=[{failedDeviceId}]");
     }
 
     private static List<(string DeviceId, bool IsHeadset35mm)> EnumerateTargets()

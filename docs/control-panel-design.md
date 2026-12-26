@@ -3465,3 +3465,33 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
   - `verify.ps1`：补充 `ParseCharger200WFlag`、`ParseSignedTemperature` 与 `BiosColorCalibration` `0x7F`/`0x80` 边界断言。
   - `RELEASE_NOTES.md`：并入未发布的 `2.23.13` 节。
 - **验证边界**：`0E F0 00` 已在 `ZQC-P` 真机实测验证回包；`0x3C06` 200 W 分支、`0x00001902` 备选口电压及负温分支待对应机型验证（本机 `0x3C06` 返回 `[01 00]` 正常回退 `0x0902`）。
+
+## 116. 代码审阅修复：ICC 备份安全回滚、音频探测异步化与多端点部分失败日志（2.23.13）
+
+- **背景**：对 `a16a41a`（`FormatWatts()` 修正自检 RAPL 瓦数格式 `0.1` → `0.0`）与 `8a14c43` 的独立审阅确认 2 项历史遗留 P2 问题与 2 项 P3 问题（以及 `RELEASE_NOTES.md` `Added:` 分类问题），一并修复。
+- **改动**：
+  - `Hardware/BiosColorCalibration.cs`：`WriteAtomicallyWithVerify` 增加 `verified` / `backupRestored` 守卫——`File.Replace` 后的校验异常与哈希不符均统一进入 `catch` 回滚原 `.bak`；`finally` 仅在校验成功或回滚成功时删除 `.bak`，回滚失败则保留 `.bak` 并记录完整路径；新增可选 `readBack`/`restoreBackup` 回调以便 `verify.ps1` 覆盖全部 4 条路径。
+  - `Hardware/MicrophoneSceneController.cs`、`Features/Audio/{AudioController,AudioMenu,AudioPage}.cs`、`App/HelperApplicationContext.cs`：新增无锁 `CachedBackend`、`IsAvailableCached` 与单飞后台探测 `StartBackgroundProbeIfNeeded()`（应用启动时预热），UI 路径不再同步发起 `COM`/`ncalrpc` 探测（`HardwareSelfTestService` 与 CLI/后台线程继续同步调用 `ResolveBackend()`）。
+  - `Hardware/SenaryElevocRpc.cs` 与 `Hardware/SenaryPropertyStore.cs`：多端点写入中部分成功、后续失败时明确记录已应用/失败端点列表（`partial write` / `partial commit`），不再只笼统返回 `Failed`。
+  - `State/HardwareSensors.cs` & `Features/Settings/HardwareSelfTestService.cs`：注释注明 `HardwareSensorSnapshot.ChargerWatts` 仅保留用于兼容解析旧 15 字段快照，并从 `AppendCachedSnapshotSummary` 移除永不触发的 `chargerW=` 拼接。
+  - `verify.ps1`：`BiosColorCalibration` 套件新增原子写入成功、回读异常回滚、哈希不符回滚与回滚失败保留 `.bak` 四项断言。
+  - `RELEASE_NOTES.md`：将 `0x00001902` 探测项移至 `Added:`，并补充本次修复条目。
+- **对抗自审**：`StartBackgroundProbeIfNeeded()` 采用 `Volatile.Read`/`Interlocked.Read` 与 `CompareExchange(ref _probeInFlight, 1, 0)` 单飞守卫，`_probeInFlight` 在 `finally` 复位，5 秒失败冷却期内不重复起线程池任务；`WriteAtomicallyWithVerify` 在 `File.Replace` 成功后若任一步抛出均会尝试回滚且绝不误删未恢复的 `.bak`。
+- **验证边界**：`BiosColorCalibration` 4 条备份/回滚路径已由 `verify.ps1` 实跑覆盖；Senary/ForteMedia 服务端卡死场景下的非阻塞行为待对应机型验证。
+
+## 117. 收尾审阅边界：面板音频入口自动补齐、探测卡死有界重试与新写 ICC 失败清理（2.23.13）
+
+- **改动**：
+  - `Hardware/MicrophoneSceneController.cs`：将 `ProbeBackends()` 移出 `lock (Gate)` 避免卡死的 `ncalrpc` 锁死其他调用方；新增 `BackendResolved` 事件（仅在 `None → detected` 转换后于锁外触发）；为后台单飞探测记录 `_probeStartedTick` / `_activeProbeId` / `_stuckProbeCount`，超过 `15 s` 阈值后允许最多 `2` 次有界重试（纯函数 `ShouldAllowBackgroundProbeRetry`），并确保旧任务退出时不误清活跃新任务的标志。
+  - `Features/Audio/AudioPage.cs` 与 `ControlPanel/ControlPanelForm.cs`：新增 `HasMicrophoneCard`、`BackendResolved` 订阅（`FormClosed` 注销，并在订阅后补查一次关闭建窗间隙）。若面板打开时尚未完成探测，探测命中后在非滑动期（滑动中则延后至 `FinishSlide`）：纯麦机型按 `_audioNavInsertIndex` 偏移当前页索引并 `BeginRebuild(targetIndex)` 补出「音频」导航项；已有「音频」项且已构建 `AudioPage` 的机型原地销毁重建该页（置 `_selected = -1` 再 `ShowPage(index)`）。
+  - `Hardware/BiosColorCalibration.cs`：记录 `createdNew`，当目标 `HonorNative.icc` 原本不存在且 `File.Move` 后回读异常或哈希不符时，在 `catch` 中删除未通过校验的新文件，恢复到“原本不存在”的状态。
+  - `verify.ps1`：`BiosColorCalibration` 新增两条 `createdNew` 清理断言；`ForteMediaMicrophoneBackend` 新增 `ShouldAllowBackgroundProbeRetry` 4 项断言。
+  - `RELEASE_NOTES.md`：更新未发布的 `2.23.13` `Fixed:` 对应条目。
+- **验证边界**：`BiosColorCalibration` 6 条 IO 路径与 `ShouldAllowBackgroundProbeRetry` 已由 `verify.ps1` 实跑覆盖；`BackendResolved` 触发面板原地替换/重建与真实 `ncalrpc` 卡死恢复仍待对应机型验证。
+
+## 118. 建窗未就绪时的音频刷新持久化与探测状态锁收口（2.23.13）
+
+- **改动**：
+  - `ControlPanel/ControlPanelForm.cs`：将待刷新标志改为线程安全的 `int _audioRefreshPending`；`RequestAudioSupportRefresh()` 先置 `1` 再检查 `IsHandleCreated`，Handle 尚未创建时直接返回（不再调 `BeginInvoke` 静默丢失），并统一在 `OnHandleCreated`、`OnShown` 与 `FinishSlide` 通过 `DrainPendingAudioSupportRefresh()` 排空（滑动期间仍保留标志延后至 `FinishSlide`）。
+  - `Hardware/MicrophoneSceneController.cs`：引入独立轻量锁 `ProbeStateGate`（绝不包裹 `ProbeBackends()` 或事件回调）原子保护 `_probeInFlight`、`_probeStartedTick`、`_activeProbeId`、`_stuckProbeCount`，消除重试抢占与旧任务退出的竞态；并在最新任务正常退出时将 `_stuckProbeCount` 归零，使最大 `2` 次重试额度按单次卡死周期计算。
+- **验证边界**：两项均为纯竞态/时序收口，`verify.ps1` 与 `dotnet build` 通过；真实 `ncalrpc` 卡死与纯麦机型建窗间隙仍待对应机型验证。

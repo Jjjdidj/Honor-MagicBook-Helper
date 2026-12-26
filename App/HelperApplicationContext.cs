@@ -179,6 +179,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
         _eyeCare.Start();
         _externalBrightness.Start();
         ScheduleIdleTrimIfQuiet(StartupTrimDelayMilliseconds);
+        MicrophoneSceneController.StartBackgroundProbeIfNeeded();
         _ = Task.Run(StartHardwareServices);
     }
 

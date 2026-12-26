@@ -14,6 +14,7 @@ internal readonly record struct HardwareSensorSnapshot(
     int? PerformanceMode,
     int? FnLockMode = null,
     int? LidOpenPowerOn = null,
+    // Retained for backwards-compatible parsing of older 15-field snapshots; ReadAndStore no longer polls charger wattage.
     int? ChargerWatts = null)
 {
     internal bool IsFresh
