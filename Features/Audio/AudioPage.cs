@@ -18,8 +18,12 @@ internal sealed class AudioPage : ControlPanelPage
     private bool _updating;
     private bool _busy;
     private bool _microphoneBusy;
-    private int _refreshGeneration;
+    private int _speakerRefreshGeneration;
+    private int _microphoneRefreshGeneration;
+    private int _speakerGeneration;
     private int _microphoneGeneration;
+    private AudioProfile? _pendingDtsProfile;
+    private int _pendingDtsGeneration;
 
     internal bool HasSpeakerCard => _profiles.Count > 0;
 
@@ -35,6 +39,47 @@ internal sealed class AudioPage : ControlPanelPage
 
         if (MicrophoneSceneController.IsAvailableCached)
             BuildMicrophoneCard();
+
+        AudioController.DtsWriteCompleted += OnDtsWriteCompleted;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+            AudioController.DtsWriteCompleted -= OnDtsWriteCompleted;
+        base.Dispose(disposing);
+    }
+
+    private void OnDtsWriteCompleted(AudioProfile profile, SpeakerWriteStatus status)
+    {
+        if (IsDisposed || !IsHandleCreated)
+            return;
+
+        try
+        {
+            BeginInvoke(() =>
+            {
+                if (IsDisposed || _pendingDtsProfile != profile || _pendingDtsGeneration != _speakerGeneration)
+                    return;
+
+                _pendingDtsProfile = null;
+                if (_speakerStatus is { } statusLabel)
+                {
+                    if (status == SpeakerWriteStatus.Applied)
+                        SetApplied(statusLabel);
+                    else
+                        SetStatus(statusLabel, DescribeOutcome(HardwareApplyOutcome.Failed, L.T(
+                            "Служба DTS:X Ultra не приняла профиль звука.",
+                            "DTS:X Ultra did not accept the audio profile.",
+                            "DTS:X Ultra 没有接受该音效模式。")), AppTheme.Danger);
+                }
+
+                _ = RefreshSpeakerAsync();
+            });
+        }
+        catch (InvalidOperationException)
+        {
+        }
     }
 
     private void BuildSpeakerCard()
@@ -107,41 +152,65 @@ internal sealed class AudioPage : ControlPanelPage
         if (IsDisposed)
             return;
 
-        _ = RefreshAudioAsync();
+        // DI-A1: read speaker and microphone backends independently so a hung microphone RPC
+        // cannot stall updates to the speaker card.
+        if (_profiles.Count > 0)
+            _ = RefreshSpeakerAsync();
+        if (_scenes.Count > 0)
+            _ = RefreshMicrophoneAsync();
     }
 
-    private async Task RefreshAudioAsync()
+    private async Task RefreshSpeakerAsync()
     {
-        var generation = ++_refreshGeneration;
+        var generation = ++_speakerRefreshGeneration;
         AudioProfile? profile;
-        MicrophoneScene? scene;
         try
         {
-            (profile, scene) = await Task.Run(() => (AudioController.Current, AudioController.Microphone));
+            profile = await Task.Run(() => AudioController.Current);
         }
         catch (Exception exception)
         {
-            AppLog.Error("Background audio state read failed", exception);
+            AppLog.Error("Background speaker audio state read failed", exception);
             return;
         }
 
-        if (IsDisposed || generation != _refreshGeneration)
+        if (IsDisposed || generation != _speakerRefreshGeneration || _busy)
             return;
 
         _updating = true;
         try
         {
-            if (!_busy)
-            {
-                foreach (var (value, button) in _profiles)
-                    button.Checked = profile == value;
-            }
+            foreach (var (value, button) in _profiles)
+                button.Checked = profile == value;
+        }
+        finally
+        {
+            _updating = false;
+        }
+    }
 
-            if (!_microphoneBusy)
-            {
-                foreach (var (value, button) in _scenes)
-                    button.Checked = scene == value;
-            }
+    private async Task RefreshMicrophoneAsync()
+    {
+        var generation = ++_microphoneRefreshGeneration;
+        MicrophoneScene? scene;
+        try
+        {
+            scene = await Task.Run(() => AudioController.Microphone);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("Background microphone audio state read failed", exception);
+            return;
+        }
+
+        if (IsDisposed || generation != _microphoneRefreshGeneration || _microphoneBusy)
+            return;
+
+        _updating = true;
+        try
+        {
+            foreach (var (value, button) in _scenes)
+                button.Checked = scene == value;
         }
         finally
         {
@@ -210,6 +279,8 @@ internal sealed class AudioPage : ControlPanelPage
         }
 
         _busy = true;
+        var generation = ++_speakerGeneration;
+        _pendingDtsProfile = null;
         var status = _speakerStatus;
         if (status is not null)
             SetBusy(status, L.T("Применяется…", "Applying…", "正在应用…"));
@@ -235,7 +306,7 @@ internal sealed class AudioPage : ControlPanelPage
             _busy = false;
         }
 
-        if (IsDisposed)
+        if (IsDisposed || generation != _speakerGeneration)
             return;
 
         foreach (var (_, button) in _profiles)
@@ -244,10 +315,22 @@ internal sealed class AudioPage : ControlPanelPage
         if (status is not null)
         {
             if (outcome == HardwareApplyOutcome.Applied)
+            {
                 SetApplied(status);
+            }
             else
+            {
+                if (outcome == HardwareApplyOutcome.Busy
+                    && SpeakerEffectController.ActiveBackend == SpeakerBackendKind.DtsXUltra)
+                {
+                    // CC2-02: reconcile when the in-flight native DTS write finishes.
+                    _pendingDtsProfile = profile;
+                    _pendingDtsGeneration = generation;
+                }
+
                 SetStatus(status, DescribeOutcome(outcome, error),
                     outcome == HardwareApplyOutcome.Declined ? null : AppTheme.Danger);
+            }
         }
 
         RefreshState();

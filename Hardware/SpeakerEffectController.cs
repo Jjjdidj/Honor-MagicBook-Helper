@@ -272,9 +272,15 @@ internal static class SpeakerEffectController
             case SpeakerBackendKind.HonorHisten:
             {
                 var value = HistenValueFor(profile);
-                WriteDwordAndVerify(HistenKeyPath, HistenValueName, value, "HONOR Histen");
-                if (HasAwinicKey() && IsValidAwinicMode(value))
-                    WriteDwordAndVerify(AwinicKeyPath, AwinicValueName, value, "Awinic APO");
+                var previousHisten = ReadRawDword(HistenKeyPath, HistenValueName);
+                var syncAwinic = HasAwinicKey() && IsValidAwinicMode(value);
+                WriteHistenWithAwinic(
+                    previousHisten,
+                    value,
+                    syncAwinic,
+                    v => WriteDwordAndVerify(HistenKeyPath, HistenValueName, v, "HONOR Histen"),
+                    v => WriteDwordAndVerify(AwinicKeyPath, AwinicValueName, v, "Awinic APO"),
+                    message => AppLog.Error(message));
                 return;
             }
             case SpeakerBackendKind.Awinic:
@@ -353,6 +359,63 @@ internal static class SpeakerEffectController
         {
             AppLog.Error($"Could not read HKLM\\{keyPath}\\{valueName}", exception);
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Writes HONOR Histen and optionally Awinic APO, rolling Histen back to its prior value
+    /// if the paired Awinic write fails so the UI does not report the new preset as active
+    /// while the two keys disagree.
+    /// </summary>
+    internal static void WriteHistenWithAwinic(
+        int? previousHisten,
+        int value,
+        bool syncAwinic,
+        Action<int> writeHisten,
+        Action<int> writeAwinic,
+        Action<string> logError)
+    {
+        writeHisten(value);
+        if (!syncAwinic)
+            return;
+
+        try
+        {
+            writeAwinic(value);
+        }
+        catch (Exception awinicException)
+        {
+            var rolledBack = false;
+            Exception? rollbackException = null;
+            if (previousHisten is { } previous)
+            {
+                try
+                {
+                    writeHisten(previous);
+                    rolledBack = true;
+                }
+                catch (Exception ex)
+                {
+                    rollbackException = ex;
+                }
+            }
+
+            if (rolledBack)
+            {
+                logError($"Awinic APO write failed for mode={value}; HONOR Histen rolled back to {previousHisten}: {awinicException.Message}");
+                throw new PrivilegedCommandException(L.T(
+                    "Не удалось обновить Awinic APO; настройка HONOR Histen возвращена к прежней.",
+                    "Awinic APO update failed; HONOR Histen was restored to its previous mode.",
+                    "Awinic APO 写入失败，已将 HONOR Histen 回滚至原档位。"));
+            }
+
+            logError(
+                $"HONOR Histen/Awinic partial commit: Histen committed={value}, Awinic failed={awinicException.Message}, "
+                + $"rollback={(rollbackException is null ? "skipped (no previous value)" : $"failed ({rollbackException.Message})")}");
+            throw new PrivilegedCommandException(L.T(
+                "Частичное применение: HONOR Histen изменён, но Awinic APO не обновился.",
+                "Partial apply: HONOR Histen changed, but Awinic APO failed to update.",
+                "部分生效：HONOR Histen 已写入，但 Awinic APO 写入失败。"));
         }
     }
 

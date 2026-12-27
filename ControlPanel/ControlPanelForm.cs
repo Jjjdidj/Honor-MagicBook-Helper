@@ -286,7 +286,10 @@ internal sealed class ControlPanelForm : Form
         DtsAudioRpc.BackendResolved += RequestAudioSupportRefresh;
         TouchpadVendorLink.CapabilitiesChanged += RequestTouchpadCapabilitiesRefresh;
         // Close the window between AddNavigation() and subscribing above.
-        if (!_hasAudioNav && (MicrophoneSceneController.CachedBackend != MicrophoneBackendKind.None || DtsAudioRpc.IsConfirmedAvailable))
+        var hasAudioNow = SpeakerEffectController.HasRegistryBackend
+            || DtsAudioRpc.IsConfirmedAvailable
+            || MicrophoneSceneController.CachedBackend != MicrophoneBackendKind.None;
+        if (hasAudioNow != _hasAudioNav)
             RequestAudioSupportRefresh();
 
         // The first page is selected right away: the overview does not touch the
@@ -1565,25 +1568,29 @@ internal sealed class ControlPanelForm : Form
 
     private void ApplyAudioSupportRefresh()
     {
-        var hasMic = MicrophoneSceneController.CachedBackend != MicrophoneBackendKind.None;
-        var hasDts = DtsAudioRpc.IsConfirmedAvailable;
-        if (IsDisposed || _reopenPending || (!hasMic && !hasDts))
+        if (IsDisposed || _reopenPending)
             return;
 
-        // If the panel opened before background probing finished, either the Audio nav item
-        // is missing or an already created AudioPage lacks the newly discovered card.
-        if (!_hasAudioNav)
+        var hasMic = MicrophoneSceneController.CachedBackend != MicrophoneBackendKind.None;
+        var hasSpeaker = SpeakerEffectController.HasRegistryBackend || DtsAudioRpc.IsConfirmedAvailable;
+        var hasAudio = hasMic || hasSpeaker;
+
+        // CU-06: rebuild when availability changes in either direction so losing the last
+        // backend withdraws the Audio navigation item instead of leaving a dead page behind.
+        if (hasAudio != _hasAudioNav)
         {
             var currentKind = _selected >= 0 && _selected < _entries.Count
                 ? _entries[_selected].Kind
                 : PanelPageKind.Overview;
-            BeginRebuild(currentKind);
+            BeginRebuild(!hasAudio && currentKind == PanelPageKind.Audio
+                ? PanelPageKind.Overview
+                : currentKind);
             return;
         }
 
         var audioPage = _pages.OfType<AudioPage>().FirstOrDefault();
         if (audioPage is null
-            || ((!hasMic || audioPage.HasMicrophoneCard) && (!hasDts || audioPage.HasSpeakerCard)))
+            || (audioPage.HasMicrophoneCard == hasMic && audioPage.HasSpeakerCard == hasSpeaker))
             return;
 
         var index = _pages.IndexOf(audioPage);

@@ -11,13 +11,67 @@ internal static class AudioController
     // the native call forever; wait only this long for UI responsiveness and keep the
     // single-flight flag set until the native call exits so threads cannot pile up or race.
     private static readonly TimeSpan DtsOperationTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MicrophoneOperationTimeout = TimeSpan.FromSeconds(5);
     private static int _dtsWriteInFlight;
+    private static int _microphoneWriteInFlight;
+
+    /// <summary>
+    /// Raised on a background thread after an in-flight DTS:X Ultra user-mode write exits
+    /// (including after a 5 s UI timeout), so open pages can reconcile late results.
+    /// </summary>
+    internal static event Action<AudioProfile, SpeakerWriteStatus>? DtsWriteCompleted;
 
     internal static bool TryBeginDtsWrite()
         => Interlocked.CompareExchange(ref _dtsWriteInFlight, 1, 0) == 0;
 
     internal static void EndDtsWrite()
         => Volatile.Write(ref _dtsWriteInFlight, 0);
+
+    internal static bool TryBeginMicrophoneWrite()
+        => Interlocked.CompareExchange(ref _microphoneWriteInFlight, 1, 0) == 0;
+
+    internal static void EndMicrophoneWrite()
+        => Volatile.Write(ref _microphoneWriteInFlight, 0);
+
+    internal static (HardwareApplyOutcome Outcome, string? Error) MapDtsWriteException(Exception exception)
+        => exception is TimeoutException
+            ? (HardwareApplyOutcome.Busy, L.T(
+                "Служба DTS:X Ultra ещё применяет профиль звука. Результат пока не подтверждён.",
+                "DTS:X Ultra is still applying the audio profile. The result is not confirmed yet.",
+                "DTS:X Ultra 仍在应用该音效模式，结果尚未确认。"))
+            : (HardwareApplyOutcome.Failed, L.T(
+                "Не удалось применить звуковой профиль.",
+                "Could not apply the audio profile.",
+                "无法应用音效模式。"));
+
+    internal static (HardwareApplyOutcome Outcome, string? Error) MapMicrophoneWriteException(Exception exception)
+        => exception is TimeoutException
+            ? (HardwareApplyOutcome.Busy, L.T(
+                "Служба микрофона не отвечает. Результат пока не подтверждён.",
+                "The microphone service is not responding. The result is not confirmed yet.",
+                "麦克风服务未响应，结果尚未确认。"))
+            : (HardwareApplyOutcome.Failed, L.T(
+                "Драйвер не принял режим микрофона.",
+                "The driver did not accept the microphone mode.",
+                "驱动没有接受麦克风拾音模式。"));
+
+    private static void RaiseDtsWriteCompleted(AudioProfile profile, SpeakerWriteStatus status)
+    {
+        if (DtsWriteCompleted is not { } handlers)
+            return;
+
+        foreach (var handler in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action<AudioProfile, SpeakerWriteStatus>)handler)(profile, status);
+            }
+            catch (Exception exception)
+            {
+                AppLog.Error("DTS write completion handler failed", exception);
+            }
+        }
+    }
 
     private static Task<SpeakerWriteStatus> StartDtsWriteWithTimeout(AudioProfile profile)
     {
@@ -26,13 +80,16 @@ internal static class AudioController
         {
             task = Task.Run(() =>
             {
+                var status = SpeakerWriteStatus.Failed;
                 try
                 {
-                    return SpeakerEffectController.WriteDirect(profile);
+                    status = SpeakerEffectController.WriteDirect(profile);
+                    return status;
                 }
                 finally
                 {
                     EndDtsWrite();
+                    RaiseDtsWriteCompleted(profile, status);
                 }
             });
         }
@@ -43,6 +100,32 @@ internal static class AudioController
         }
 
         return task.WaitAsync(DtsOperationTimeout);
+    }
+
+    private static Task<MicrophoneWriteStatus> StartMicrophoneWriteWithTimeout(MicrophoneScene scene)
+    {
+        Task<MicrophoneWriteStatus> task;
+        try
+        {
+            task = Task.Run(() =>
+            {
+                try
+                {
+                    return MicrophoneSceneController.WriteDirect(scene);
+                }
+                finally
+                {
+                    EndMicrophoneWrite();
+                }
+            });
+        }
+        catch
+        {
+            EndMicrophoneWrite();
+            throw;
+        }
+
+        return task.WaitAsync(MicrophoneOperationTimeout);
     }
 
     /// <summary>
@@ -83,21 +166,15 @@ internal static class AudioController
             {
                 status = await StartDtsWriteWithTimeout(profile);
             }
-            catch (TimeoutException)
+            catch (TimeoutException exception)
             {
-                AppLog.Error($"DTS:X Ultra profile write timed out: {profile}");
-                return (HardwareApplyOutcome.Failed, L.T(
-                    "Служба DTS:X Ultra не приняла профиль звука.",
-                    "DTS:X Ultra did not accept the audio profile.",
-                    "DTS:X Ultra 没有接受该音效模式。"));
+                AppLog.Error($"DTS:X Ultra profile write timed out (unconfirmed): {profile}");
+                return MapDtsWriteException(exception);
             }
             catch (Exception exception)
             {
                 AppLog.Error($"Could not change DTS:X Ultra profile to {profile}", exception);
-                return (HardwareApplyOutcome.Failed, L.T(
-                    "Не удалось применить звуковой профиль.",
-                    "Could not apply the audio profile.",
-                    "无法应用音效模式。"));
+                return MapDtsWriteException(exception);
             }
 
             if (status == SpeakerWriteStatus.Applied)
@@ -135,7 +212,13 @@ internal static class AudioController
         {
             if (!TryBeginDtsWrite())
             {
+                var busyMessage = L.T(
+                    "Предыдущее изменение звука ещё выполняется.",
+                    "The previous audio change is still running.",
+                    "上一项音效切换仍在进行中。");
                 AppLog.Info($"DTS:X Ultra profile write from menu skipped because a previous write is still in progress: {profile}");
+                MessageBox.Show(busyMessage, "Honor MagicBook Helper",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
@@ -144,9 +227,12 @@ internal static class AudioController
             {
                 status = await StartDtsWriteWithTimeout(profile);
             }
-            catch (TimeoutException)
+            catch (TimeoutException exception)
             {
-                AppLog.Error($"DTS:X Ultra profile write timed out from menu: {profile}");
+                AppLog.Error($"DTS:X Ultra profile write timed out from menu (unconfirmed): {profile}");
+                var (_, message) = MapDtsWriteException(exception);
+                MessageBox.Show(message ?? string.Empty, "Honor MagicBook Helper",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             catch (Exception exception)
@@ -202,18 +288,29 @@ internal static class AudioController
     internal static async Task<(HardwareApplyOutcome Outcome, string? Error)> ApplyMicrophoneAsync(MicrophoneScene scene)
     {
         AppLog.Info($"Microphone pickup scene requested: {scene}");
+        if (!TryBeginMicrophoneWrite())
+        {
+            AppLog.Info($"Microphone scene write skipped because a previous write is still in progress: {scene}");
+            return (HardwareApplyOutcome.Busy, L.T(
+                "Предыдущее изменение режима микрофона ещё выполняется.",
+                "The previous microphone change is still running.",
+                "上一项麦克风模式切换仍在进行中。"));
+        }
+
         MicrophoneWriteStatus status;
         try
         {
-            status = await Task.Run(() => MicrophoneSceneController.WriteDirect(scene));
+            status = await StartMicrophoneWriteWithTimeout(scene);
+        }
+        catch (TimeoutException exception)
+        {
+            AppLog.Error($"Microphone scene write timed out (unconfirmed): {scene}");
+            return MapMicrophoneWriteException(exception);
         }
         catch (Exception exception)
         {
             AppLog.Error($"Could not change microphone scene to {scene}", exception);
-            return (HardwareApplyOutcome.Failed, L.T(
-                "Драйвер не принял режим микрофона.",
-                "The driver did not accept the microphone mode.",
-                "驱动没有接受麦克风拾音模式。"));
+            return MapMicrophoneWriteException(exception);
         }
 
         return status switch
@@ -233,10 +330,29 @@ internal static class AudioController
     internal static async Task ApplyMicrophoneFromMenuAsync(MicrophoneScene scene)
     {
         AppLog.Info($"Microphone pickup scene requested from menu: {scene}");
+        if (!TryBeginMicrophoneWrite())
+        {
+            AppLog.Info($"Microphone scene write from menu skipped because a previous write is still in progress: {scene}");
+            MessageBox.Show(L.T(
+                "Предыдущее изменение режима микрофона ещё выполняется.",
+                "The previous microphone change is still running.",
+                "上一项麦克风模式切换仍在进行中。"),
+                "Honor MagicBook Helper", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
         MicrophoneWriteStatus status;
         try
         {
-            status = await Task.Run(() => MicrophoneSceneController.WriteDirect(scene));
+            status = await StartMicrophoneWriteWithTimeout(scene);
+        }
+        catch (TimeoutException exception)
+        {
+            AppLog.Error($"Microphone scene write timed out from menu (unconfirmed): {scene}");
+            var (_, message) = MapMicrophoneWriteException(exception);
+            MessageBox.Show(message ?? string.Empty, "Honor MagicBook Helper",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
         }
         catch (Exception exception)
         {

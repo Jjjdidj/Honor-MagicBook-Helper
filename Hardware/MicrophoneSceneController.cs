@@ -66,18 +66,41 @@ internal static class MicrophoneSceneController
     private static long _probeStartedTick;
     private static int _activeProbeId;
     private static int _stuckProbeCount;
+    private static int _readInFlight;
     private static int _cachedScene = -1;
     private const long FalseProbeCooldownMilliseconds = 5_000;
     internal const long ProbeStuckThresholdMilliseconds = 15_000;
     internal const int MaxStuckBackgroundProbes = 2;
 
-    /// <summary>Raised outside the lock when probing discovers a supported microphone backend.</summary>
+    /// <summary>Raised outside the lock when probing discovers or replaces the microphone backend.</summary>
     internal static event Action? BackendResolved;
 
     internal static bool ShouldAllowBackgroundProbeRetry(long startedTick, long nowTick, int stuckCount)
         => startedTick > 0
            && nowTick - startedTick >= ProbeStuckThresholdMilliseconds
            && stuckCount < MaxStuckBackgroundProbes;
+
+    internal static bool ShouldAcceptProbeResult(
+        int probeId,
+        int activeProbeId,
+        MicrophoneBackendKind currentCached)
+        => currentCached == MicrophoneBackendKind.None
+           && (probeId == 0 || probeId == activeProbeId);
+
+    internal static MicrophoneBackendKind ReconcileSelfTestBackend(
+        MicrophoneBackendKind cached,
+        MicrophoneBackendKind fresh,
+        out bool replaceCache)
+    {
+        if (fresh != MicrophoneBackendKind.None)
+        {
+            replaceCache = fresh != cached;
+            return fresh;
+        }
+
+        replaceCache = false;
+        return cached;
+    }
 
     internal static MicrophoneScene? CachedScene
     {
@@ -168,7 +191,7 @@ internal static class MicrophoneSceneController
         {
             try
             {
-                ResolveBackend();
+                ResolveBackend(probeId);
             }
             catch (Exception exception)
             {
@@ -193,16 +216,20 @@ internal static class MicrophoneSceneController
     internal static string ProbeDiagnosticsSummary() => ProbeForSelfTest().Detail;
 
     /// <summary>
-    /// Fresh synchronous probe for the self-test: ignores the failure cooldown, probes each
-    /// backend once, and returns the classification and detail from that same observation.
+    /// Fresh synchronous probe for the self-test: ignores the failure cooldown, supersedes any
+    /// stalled background probe, and keeps the reported backend aligned with the cache that
+    /// Read/Write actually use.
     /// </summary>
     internal static MicrophoneSelfTestProbe ProbeForSelfTest()
     {
+        lock (ProbeStateGate)
+            _activeProbeId++;
+
         var realtek = ProbeRealtekSupport();
         var (elevocSupported, elevocSummary) = SenaryElevocRpc.ProbeDiagnostics();
         var (propSupported, propSummary) = SenaryPropertyStore.ProbeDiagnostics();
         var (forteSupported, forteSummary) = ForteMediaRpc.ProbeDiagnostics();
-        var backend = realtek
+        var fresh = realtek
             ? MicrophoneBackendKind.RealtekCom
             : elevocSupported
                 ? MicrophoneBackendKind.SenaryElevocRpc
@@ -213,48 +240,61 @@ internal static class MicrophoneSceneController
                         : MicrophoneBackendKind.None;
         var detail = $"realtek={(realtek ? "ok" : "no")}; elevoc=({elevocSummary}); senaryProps=({propSummary}); fortemedia=({forteSummary})";
 
-        if (backend != MicrophoneBackendKind.None)
+        MicrophoneBackendKind effective;
+        var notify = false;
+        lock (Gate)
         {
-            var newlyResolved = false;
-            lock (Gate)
+            var cached = (MicrophoneBackendKind)Volatile.Read(ref _cachedBackendRaw);
+            effective = ReconcileSelfTestBackend(cached, fresh, out var replaceCache);
+            if (replaceCache)
             {
-                if (Volatile.Read(ref _cachedBackendRaw) == (int)MicrophoneBackendKind.None)
-                {
-                    Volatile.Write(ref _cachedBackendRaw, (int)backend);
-                    Interlocked.Exchange(ref _lastFalseProbeTick, 0);
-                    AppLog.Info($"Microphone pickup backend selected: {BackendDisplayName(backend)}");
-                    newlyResolved = true;
-                }
+                Volatile.Write(ref _cachedBackendRaw, (int)fresh);
+                Interlocked.Exchange(ref _lastFalseProbeTick, 0);
+                AppLog.Info($"Microphone pickup backend selected: {BackendDisplayName(fresh)}");
+                notify = true;
             }
-
-            if (newlyResolved)
-                NotifyBackendResolved();
+            else if (fresh == MicrophoneBackendKind.None)
+            {
+                Interlocked.Exchange(ref _lastFalseProbeTick, Environment.TickCount64);
+                if (cached != MicrophoneBackendKind.None)
+                    detail = $"cached={BackendDisplayName(cached)} (re-probe failed); {detail}";
+            }
         }
-        else
-        {
-            Interlocked.Exchange(ref _lastFalseProbeTick, Environment.TickCount64);
-        }
 
-        return new MicrophoneSelfTestProbe(backend, detail);
+        if (notify)
+            NotifyBackendResolved();
+
+        return new MicrophoneSelfTestProbe(effective, detail);
     }
 
     /// <summary>The mode reported by the active microphone backend.</summary>
     internal static MicrophoneScene? Read()
     {
-        var backend = ResolveBackend();
-        var scene = backend switch
+        // DI-A1: ncalrpc timeouts are ineffective, so avoid stacking blocked read threads.
+        if (Interlocked.Exchange(ref _readInFlight, 1) != 0)
+            return CachedScene;
+
+        try
         {
-            MicrophoneBackendKind.RealtekCom => ReadRealtek(),
-            MicrophoneBackendKind.SenaryElevocRpc => SenaryElevocRpc.Read(),
-            MicrophoneBackendKind.SenaryPropertyStore => SenaryPropertyStore.Read(),
-            MicrophoneBackendKind.ForteMediaRpc => ForteMediaRpc.Read(),
-            _ => null
-        };
+            var backend = ResolveBackend();
+            var scene = backend switch
+            {
+                MicrophoneBackendKind.RealtekCom => ReadRealtek(),
+                MicrophoneBackendKind.SenaryElevocRpc => SenaryElevocRpc.Read(),
+                MicrophoneBackendKind.SenaryPropertyStore => SenaryPropertyStore.Read(),
+                MicrophoneBackendKind.ForteMediaRpc => ForteMediaRpc.Read(),
+                _ => null
+            };
 
-        if (scene is { } resolved)
-            Volatile.Write(ref _cachedScene, (int)resolved);
-
-        return scene;
+            // HB-F10: clear stale cached selection when the backend reports an unmapped mode
+            // (such as Elevoc special/voiceid) or when the read fails.
+            Volatile.Write(ref _cachedScene, scene is { } resolved ? (int)resolved : -1);
+            return scene;
+        }
+        finally
+        {
+            Volatile.Write(ref _readInFlight, 0);
+        }
     }
 
     /// <summary>
@@ -284,7 +324,7 @@ internal static class MicrophoneSceneController
     /// <summary>Convenience wrapper returning true only when the write was applied and verified.</summary>
     internal static bool Write(MicrophoneScene scene) => WriteDirect(scene) == MicrophoneWriteStatus.Applied;
 
-    private static MicrophoneBackendKind ResolveBackend()
+    private static MicrophoneBackendKind ResolveBackend(int probeId = 0)
     {
         lock (Gate)
         {
@@ -305,8 +345,15 @@ internal static class MicrophoneSceneController
         lock (Gate)
         {
             var cached = (MicrophoneBackendKind)Volatile.Read(ref _cachedBackendRaw);
+            var activeProbeId = Volatile.Read(ref _activeProbeId);
             if (cached != MicrophoneBackendKind.None)
             {
+                result = cached;
+            }
+            else if (!ShouldAcceptProbeResult(probeId, activeProbeId, cached))
+            {
+                // HB-F09: drop results from a superseded background probe that finished after
+                // a retry or self-test probe already became active.
                 result = cached;
             }
             else if (detected != MicrophoneBackendKind.None)

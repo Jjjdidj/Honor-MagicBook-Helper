@@ -576,16 +576,17 @@ internal static class DtsAudioRpc
     }
 
     /// <summary>
-    /// Records a profile confirmed by the privileged task's verified write. User-mode RPC can
-    /// still be denied on Proc 0, so the tray menu must keep the new value even when Read fails.
+    /// Records a profile confirmed by the privileged task's verified write and marks the
+    /// backend ready again, superseding any earlier NotReady/Stopped observation so UI and
+    /// menu caches stay usable without waiting out the failure cooldown.
     /// </summary>
     internal static void RecordConfirmedProfile(AudioProfile profile)
     {
-        lock (CacheGate)
-        {
-            _state = _state with { Profile = profile };
-            _profileGeneration++;
-        }
+        _ = StoreProbe(
+            0,
+            DtsProbeOutcome.Ready,
+            $"ready (confirmed, profile={profile})",
+            profile);
     }
 
     private static void StoreReadObservation(
@@ -594,7 +595,7 @@ internal static class DtsAudioRpc
         string summary,
         AudioProfile? profile)
     {
-        bool becameAvailable;
+        bool availabilityChanged;
         lock (CacheGate)
         {
             if (!ShouldStoreCachedProfile(profileGeneration, _profileGeneration))
@@ -605,16 +606,16 @@ internal static class DtsAudioRpc
             var next = ApplyProbeOutcome(previous, outcome, summary, profile, Environment.TickCount64);
             _state = next;
             _profileGeneration++;
-            becameAvailable = !previous.Available && next.Available;
+            availabilityChanged = previous.Available != next.Available;
         }
 
-        if (becameAvailable)
+        if (availabilityChanged)
             RaiseBackendResolved();
     }
 
     private static DtsAvailabilityState? StoreProbe(int probeId, DtsProbeOutcome outcome, string summary, AudioProfile? profile)
     {
-        bool becameAvailable;
+        bool availabilityChanged;
         DtsAvailabilityState next;
         lock (CacheGate)
         {
@@ -629,10 +630,10 @@ internal static class DtsAudioRpc
             next = ApplyProbeOutcome(previous, outcome, summary, profile, Environment.TickCount64);
             _state = next;
             _profileGeneration++;
-            becameAvailable = !previous.Available && next.Available;
+            availabilityChanged = previous.Available != next.Available;
         }
 
-        if (becameAvailable)
+        if (availabilityChanged)
             RaiseBackendResolved();
 
         return next;
