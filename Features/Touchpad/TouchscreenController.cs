@@ -55,7 +55,7 @@ internal static class TouchscreenController
         if (!Locate(controllerId, out var deviceInstance))
             return null;
 
-        return !IsDisabled(deviceInstance);
+        return IsDisabled(deviceInstance) is { } disabled ? !disabled : null;
     }
 
     // Executed in the privileged instance of the application.
@@ -175,20 +175,28 @@ internal static class TouchscreenController
         try
         {
             var stored = ReadStoredControllerId();
-            if (!string.IsNullOrEmpty(stored)
-                && Locate(stored, out var deviceInstance)
-                && IsDisabled(deviceInstance))
+            if (!string.IsNullOrEmpty(stored) && Locate(stored, out var deviceInstance))
             {
-                var enableResult = NativeMethods.CM_Enable_DevNode(deviceInstance, 0);
-                if (enableResult != 0)
+                var disabled = IsDisabled(deviceInstance);
+                if (disabled is null)
                 {
                     AppLog.Error(
-                        $"Could not re-enable touchscreen controller '{stored}' during cleanup (code {enableResult}); " +
-                        "keeping HKLM record so it can still be recovered");
+                        $"Could not read touchscreen controller '{stored}' state during cleanup; keeping HKLM record");
                     return false;
                 }
+                if (disabled == true)
+                {
+                    var enableResult = NativeMethods.CM_Enable_DevNode(deviceInstance, 0);
+                    if (enableResult != 0)
+                    {
+                        AppLog.Error(
+                            $"Could not re-enable touchscreen controller '{stored}' during cleanup (code {enableResult}); " +
+                            "keeping HKLM record so it can still be recovered");
+                        return false;
+                    }
 
-                ReenumerateSubDevices(deviceInstance);
+                    ReenumerateSubDevices(deviceInstance);
+                }
             }
 
             using var key = Registry.LocalMachine.OpenSubKey(MachineRegistryPath, writable: true);
@@ -276,7 +284,7 @@ internal static class TouchscreenController
                 var parentId = ParentIdOf(info.DevInst);
                 if (parentId is not null
                     && Locate(parentId, out var parentInstance)
-                    && IsDisabled(parentInstance))
+                    && IsDisabled(parentInstance) == true)
                 {
                     return parentId;
                 }
@@ -315,13 +323,17 @@ internal static class TouchscreenController
         }
     }
 
-    private static bool IsDisabled(uint deviceInstance)
+    internal static bool? MapDevNodeDisabledState(uint configRet, uint status, uint problem)
+        => configRet != 0
+            ? null
+            : (status & NativeMethods.DnHasProblem) != 0 && problem == NativeMethods.CmProbDisabled;
+
+    private static bool? IsDisabled(uint deviceInstance)
     {
-        // A disabled device stays in the tree but gets the
-        // CM_PROB_DISABLED problem - that is how the state for the menu checkmark is read.
-        return NativeMethods.CM_Get_DevNode_Status(out var status, out var problem, deviceInstance, 0) == 0
-            && (status & NativeMethods.DnHasProblem) != 0
-            && problem == NativeMethods.CmProbDisabled;
+        // A disabled device stays in the tree with CM_PROB_DISABLED; a failed status query
+        // must remain unknown (null) rather than being reported as enabled.
+        var ret = NativeMethods.CM_Get_DevNode_Status(out var status, out var problem, deviceInstance, 0);
+        return MapDevNodeDisabledState(ret, status, problem);
     }
 
     private static IReadOnlyList<string> ReadHardwareIds(IntPtr set, ref NativeMethods.SpDevInfoData info)

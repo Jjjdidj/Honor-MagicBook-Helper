@@ -474,8 +474,13 @@ internal sealed class KeyboardPage : ControlPanelPage
 
     internal override void RefreshState()
     {
-        if (IsDisposed || _busy)
+        if (IsDisposed)
             return;
+        if (_busy)
+        {
+            _refreshPending = true;
+            return;
+        }
 
         var state = DeviceState.Read();
         _updating = true;
@@ -537,10 +542,8 @@ internal sealed class KeyboardPage : ControlPanelPage
 
         if (outcome == HardwareApplyOutcome.Applied)
         {
-            HardwareSettings.KeyboardBacklight = level;
-            HardwareSettings.PreferredKeyboardBacklight = level;
             // Otherwise the schedule would overwrite the person's choice at the next boundary.
-            _schedule.SetManualOverride();
+            _schedule.CommitManualBacklight(level);
         }
 
         FinishBusy();
@@ -715,7 +718,7 @@ internal sealed class KeyboardPage : ControlPanelPage
             {
                 SetApplied(_scheduleStatus);
                 Owner.RefreshOverview();
-                RefreshState();
+                _refreshPending = true;
             }
             else
             {
@@ -742,13 +745,25 @@ internal sealed class KeyboardPage : ControlPanelPage
     /// Merged rather than queued: several quick changes need one trip to the
     /// schedule service, not one per change.
     /// </summary>
+    private bool _refreshPending;
+
     private void FinishBusy()
     {
         _busy = false;
-        if (IsDisposed || !_scheduleApplyPending)
+        if (IsDisposed)
             return;
 
-        _scheduleApplyPending = false;
-        _ = ApplyScheduleAsync();
+        if (_scheduleApplyPending)
+        {
+            _scheduleApplyPending = false;
+            _ = ApplyScheduleAsync();
+            return;
+        }
+
+        if (_refreshPending)
+        {
+            _refreshPending = false;
+            RefreshState();
+        }
     }
 }

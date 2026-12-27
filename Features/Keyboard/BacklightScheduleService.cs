@@ -30,11 +30,24 @@ internal sealed class BacklightScheduleService : IDisposable
     internal void PrepareResumeRestore()
     {
         lock (_timerLock)
-            _manualOverrideUntil = null;
+        {
+            // IN-K02: only clear an expired override; preserve an active manual choice
+            // across display-off, lock screen, or sleep until the next schedule boundary.
+            if (_manualOverrideUntil is { } until && until <= DateTime.Now)
+                _manualOverrideUntil = null;
+        }
     }
 
     internal KeyboardBacklightLevel? DesiredResumeLevel()
-        => _disposed || ManualOverrideActive ? null : DesiredLevel(DateTime.Now);
+    {
+        if (_disposed)
+            return null;
+        // IN-K02: keep restoring the user's manual level after wake instead of skipping
+        // hardware restoration or snapping back to the schedule level.
+        if (ManualOverrideActive)
+            return HardwareSettings.PreferredKeyboardBacklight ?? HardwareSettings.KeyboardBacklight;
+        return DesiredLevel(DateTime.Now);
+    }
 
     internal KeyboardBacklightLevel? DesiredStartupLevel()
         => _disposed ? null : DesiredLevel(DateTime.Now);
@@ -78,8 +91,8 @@ internal sealed class BacklightScheduleService : IDisposable
             generation = _manualOverrideGeneration;
         }
 
-        if (restored && appliedLevel is { } level && !ManualOverrideActive)
-            HardwareSettings.KeyboardBacklight = level;
+        if (restored && appliedLevel is { } level)
+            TryCommitBacklightIfNoOverride(level);
 
         lock (_timerLock)
         {
@@ -147,8 +160,8 @@ internal sealed class BacklightScheduleService : IDisposable
                 () => PrivilegedHardware.TryRunBacklightTaskAsync(level),
                 "--set-keyboard-backlight",
                 level.ToString());
-            if (outcome == HardwareApplyOutcome.Applied && !ManualOverrideActive)
-                HardwareSettings.KeyboardBacklight = level;
+            if (outcome == HardwareApplyOutcome.Applied)
+                TryCommitBacklightIfNoOverride(level);
 
             ScheduleNextCheck(DateTime.Now);
             if (_pendingSettingsChange && !_disposed)
@@ -166,6 +179,48 @@ internal sealed class BacklightScheduleService : IDisposable
         }
     }
 
+    internal static DateTime? ComputeManualOverrideUntil(
+        bool scheduleEnabled,
+        int onHour,
+        int offHour,
+        DateTime now)
+    {
+        if (!scheduleEnabled)
+            return null;
+        // IN-K03: all-day schedule (on == off) has no boundary transition to reset a manual choice.
+        return onHour == offHour ? DateTime.MaxValue : GetNextBoundary(now, onHour, offHour);
+    }
+
+    internal bool TryCommitBacklightIfNoOverride(KeyboardBacklightLevel level)
+    {
+        // IN-K04: check override and commit cached backlight atomically under _timerLock.
+        lock (_timerLock)
+        {
+            if (_manualOverrideUntil is { } until && until > DateTime.Now)
+                return false;
+
+            HardwareSettings.KeyboardBacklight = level;
+            return true;
+        }
+    }
+
+    internal void CommitManualBacklight(KeyboardBacklightLevel level)
+    {
+        var now = DateTime.Now;
+        lock (_timerLock)
+        {
+            HardwareSettings.KeyboardBacklight = level;
+            HardwareSettings.PreferredKeyboardBacklight = level;
+            if (!HardwareSettings.BacklightScheduleEnabled)
+                return;
+
+            _manualOverrideUntil = ComputeManualOverrideUntil(
+                true, HardwareSettings.BacklightOnHour, HardwareSettings.BacklightOffHour, now);
+            _manualOverrideGeneration++;
+            ScheduleNextCheckLocked(now);
+        }
+    }
+
     internal void SetManualOverride()
     {
         if (!HardwareSettings.BacklightScheduleEnabled)
@@ -174,7 +229,8 @@ internal sealed class BacklightScheduleService : IDisposable
         var now = DateTime.Now;
         lock (_timerLock)
         {
-            _manualOverrideUntil = GetNextBoundary(now);
+            _manualOverrideUntil = ComputeManualOverrideUntil(
+                true, HardwareSettings.BacklightOnHour, HardwareSettings.BacklightOffHour, now);
             _manualOverrideGeneration++;
             ScheduleNextCheckLocked(now);
         }
@@ -237,14 +293,11 @@ internal sealed class BacklightScheduleService : IDisposable
                 try
                 {
                     var needed = force || rerun || HardwareSettings.KeyboardBacklight != level;
-                    if (needed && await PrivilegedHardware.TryRunBacklightTaskAsync(level, elevation)
-                        && !ManualOverrideActive)
+                    if (needed && await PrivilegedHardware.TryRunBacklightTaskAsync(level, elevation))
                     {
-                        // A manual choice made while the command was in flight wins. The
-                        // restore path below checks this too - without it, a person who
-                        // pressed Fn+Space during a slow privileged command would see the
-                        // stored level jump back to the schedule's.
-                        HardwareSettings.KeyboardBacklight = level;
+                        // A manual choice made while the command was in flight wins. Check and
+                        // commit under _timerLock so a concurrent SetManualOverride cannot lose.
+                        TryCommitBacklightIfNoOverride(level);
                     }
                 }
                 catch (Exception exception)
@@ -310,15 +363,16 @@ internal sealed class BacklightScheduleService : IDisposable
             return;
 
         DateTime next;
-        if (_manualOverrideUntil is { } until && until > now)
+        if (HardwareSettings.BacklightOnHour == HardwareSettings.BacklightOffHour)
         {
-            next = until;
-        }
-        else if (HardwareSettings.BacklightOnHour == HardwareSettings.BacklightOffHour)
-        {
-            // Equal hours mean all-day backlight with no scheduled boundary transition.
+            // Equal hours mean all-day backlight with no scheduled boundary transition,
+            // even when a manual override is active.
             _timer.Change(Timeout.Infinite, Timeout.Infinite);
             return;
+        }
+        else if (_manualOverrideUntil is { } until && until > now)
+        {
+            next = until;
         }
         else
         {
@@ -341,9 +395,12 @@ internal sealed class BacklightScheduleService : IDisposable
     }
 
     private static DateTime GetNextBoundary(DateTime now)
+        => GetNextBoundary(now, HardwareSettings.BacklightOnHour, HardwareSettings.BacklightOffHour);
+
+    private static DateTime GetNextBoundary(DateTime now, int onHour, int offHour)
     {
-        var on = now.Date.AddHours(HardwareSettings.BacklightOnHour);
-        var off = now.Date.AddHours(HardwareSettings.BacklightOffHour);
+        var on = now.Date.AddHours(onHour);
+        var off = now.Date.AddHours(offHour);
         if (on <= now)
             on = on.AddDays(1);
         if (off <= now)

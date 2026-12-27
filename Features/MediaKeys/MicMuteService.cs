@@ -126,16 +126,28 @@ internal sealed class MicMuteService : IDisposable
             var decision = UpdateLed(target, force: false, allowElevation: true, epoch);
             if (!ShouldReportToggle(decision))
             {
-                // Another mute transition raced with ours; do not report a state that may
-                // already be stale. The responsible path updates the LED and notification.
-                AppLog.Info($"Microphone toggle to {(target ? "muted" : "unmuted")} was superseded by a newer state change");
-                return null;
+                // IN-M02: a delayed pre-Toggle COM notification can advance _stateEpoch without
+                // changing the live endpoint. Verify outside OnNotify before suppressing the card.
+                bool? liveMute = null;
+                lock (_gate)
+                {
+                    if (!_disposed && Resolve() is { } volume && volume.GetMute(out var currentMuted) == 0)
+                        liveMute = currentMuted;
+                }
+                if (!ShouldKeepToggleAfterSupersede(liveMute, target))
+                {
+                    AppLog.Info($"Microphone toggle to {(target ? "muted" : "unmuted")} was superseded by a newer state change");
+                    return null;
+                }
             }
 
             AppLog.Info($"Microphone {(target ? "muted" : "unmuted")} by Fn key");
             return target;
         }
     }
+
+    internal static bool ShouldKeepToggleAfterSupersede(bool? liveMute, bool target)
+        => liveMute.HasValue && liveMute.Value == target;
 
     public void Dispose()
     {

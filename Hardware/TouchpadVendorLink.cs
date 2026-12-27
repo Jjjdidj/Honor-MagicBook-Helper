@@ -436,25 +436,31 @@ internal static class TouchpadVendorLink
     /// Writes a subcommand to the firmware. Throws an exception if the device
     /// is not found or the report could not be written.
     /// </summary>
+    private static readonly Lock SendLock = new();
+
     internal static void Send(byte command, byte value)
     {
-        // The first attempt uses the cached path; if the device was reconnected
-        // in the meantime, the path is dead - the cached path is dropped and the
-        // attempt is repeated with a fresh enumeration.
-        for (var attempt = 0; ; attempt++)
+        // CCL-05: serialize panel writes and wake/reconnect Reapply calls across the HID wire.
+        lock (SendLock)
         {
-            var device = FindDevice()
-                ?? throw new InvalidOperationException(L.T(
-                    "Совместимый тачпад Honor не найден.",
-                    "No compatible Honor touchpad was found.",
-                    "未找到兼容的荣耀触控板。"));
+            // The first attempt uses the cached path; if the device was reconnected
+            // in the meantime, the path is dead - the cached path is dropped and the
+            // attempt is repeated with a fresh enumeration.
+            for (var attempt = 0; ; attempt++)
+            {
+                var device = FindDevice()
+                    ?? throw new InvalidOperationException(L.T(
+                        "Совместимый тачпад Honor не найден.",
+                        "No compatible Honor touchpad was found.",
+                        "未找到兼容的荣耀触控板。"));
 
-            if (TrySend(device, command, value, out var error))
-                return;
+                if (TrySend(device, command, value, out var error))
+                    return;
 
-            InvalidateDevicePath();
-            if (attempt > 0)
-                throw error;
+                InvalidateDevicePath();
+                if (attempt > 0)
+                    throw error;
+            }
         }
     }
 
