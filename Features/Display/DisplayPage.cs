@@ -273,12 +273,14 @@ internal sealed class DisplayPage : ControlPanelPage
             section.Controls.Add(CreateRateRow(
                 L.T("От батареи", "On battery", "使用电池"), PanelIcon.Battery, rates, _batteryRates,
                 () => HardwareSettings.ResolveBatteryRefreshRate(rates),
-                rate => HardwareSettings.BatteryRefreshRate = rate));
+                rate => HardwareSettings.BatteryRefreshRate = rate,
+                PowerLineStatus.Offline));
 
             section.Controls.Add(CreateRateRow(
                 L.T("От сети", "On AC power", "接通电源"), PanelIcon.Plug, rates, _acRates,
                 () => HardwareSettings.ResolveAcRefreshRate(rates),
-                rate => HardwareSettings.AcRefreshRate = rate));
+                rate => HardwareSettings.AcRefreshRate = rate,
+                PowerLineStatus.Online));
         }
 
         _savedUnavailable = new Label
@@ -754,17 +756,29 @@ internal sealed class DisplayPage : ControlPanelPage
                     "无法切换刷新率，详情见日志。"), AppTheme.Danger);
                 break;
             default:
-                SetStatus(_status, L.T(
-                    "Сохранено. Частота изменится при следующем событии питания.",
-                    "Saved. The rate will follow on the next power event.",
-                    "已保存。将在下次电源变化时切换刷新率。"));
+                // DI-D3: never promise "switches on next power event" while auto-switch is off.
+                if (!HardwareSettings.RefreshRateSwitch)
+                {
+                    SetStatus(_status, L.T(
+                        "Сохранено. Автопереключение выключено.",
+                        "Saved. Automatic switching is off.",
+                        "已保存，自动切换已关闭。"));
+                }
+                else
+                {
+                    SetStatus(_status, L.T(
+                        "Сохранено. Частота изменится при следующем событии питания.",
+                        "Saved. The rate will follow on the next power event.",
+                        "已保存。将在下次电源变化时切换刷新率。"));
+                }
                 break;
         }
     }
 
     private TableLayoutPanel CreateRateRow(
         string caption, PanelIcon icon, IReadOnlyList<uint> rates,
-        List<(uint Rate, RadioButton Button)> target, Func<uint> read, Action<uint> save)
+        List<(uint Rate, RadioButton Button)> target, Func<uint> read, Action<uint> save,
+        PowerLineStatus rowPowerLine)
     {
         var choices = new List<RadioButton>();
         var compact = rates.Count > 3;
@@ -777,6 +791,16 @@ internal sealed class DisplayPage : ControlPanelPage
                 if (_updating || !button.Checked)
                     return;
                 save(value);
+                // CS-12: editing the inactive power source's row only saves the preference.
+                if (SystemInformation.PowerStatus.PowerLineStatus != rowPowerLine)
+                {
+                    SetStatus(_status, L.T(
+                        "Сохранено.",
+                        "Saved.",
+                        "已保存。"));
+                    RefreshState();
+                    return;
+                }
                 await ApplyRefreshRateAsync(allowMultiDisplay: true);
             };
             target.Add((value, button));
@@ -919,6 +943,23 @@ internal sealed class DisplayPage : ControlPanelPage
             _titleStatus.Text = L.T("экран не найден", "no display", "未找到内置屏幕");
             _modeLabel.Text = string.Empty;
             _modeLabel.Visible = false;
+        }
+
+        var ratesChanged = _batteryRates.Count > 0 && rates.Count > 0
+            && !_batteryRates.Select(pair => pair.Rate).SequenceEqual(rates);
+        if (ratesChanged)
+        {
+            // DI-D1: disable stale rate buttons when the panel's mode list changed while open.
+            foreach (var (_, button) in _batteryRates)
+                button.Enabled = false;
+            foreach (var (_, button) in _acRates)
+                button.Enabled = false;
+            _savedUnavailable.Text = L.T(
+                "Список частот экрана изменился. Закройте и снова откройте панель.",
+                "Available display rates changed. Close and reopen the panel.",
+                "屏幕可用刷新率已变化，请关闭并重新打开面板。");
+            _savedUnavailable.Visible = true;
+            return;
         }
 
         var missing = new List<string>();

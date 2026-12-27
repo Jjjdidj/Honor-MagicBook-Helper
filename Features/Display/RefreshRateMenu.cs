@@ -7,13 +7,18 @@ internal static class RefreshRateMenu
     /// whether the screen has two rates (60/120 Hz) or more (48/60/90/120/144/165/240 Hz),
     /// the menu mirrors what the panel reports.
     /// </summary>
-    internal static void Build(NativePopupMenu menu, Action onChanged, Action<uint> applyManual)
+    internal static void Build(
+        NativePopupMenu menu,
+        Action onChanged,
+        Action<uint> applyManual,
+        Action? onSwitchToggled = null)
     {
         var mode = RefreshRateController.Query();
         IReadOnlyList<uint> rates = mode is { } current
             ? RefreshRateController.AvailableRates(current)
             : Array.Empty<uint>();
         var singleDisplay = RefreshRateController.IsSingleDisplay();
+        var currentLine = SystemInformation.PowerStatus.PowerLineStatus;
 
         if (mode is { } live && rates.Count > 1)
         {
@@ -30,7 +35,8 @@ internal static class RefreshRateMenu
             () =>
             {
                 HardwareSettings.RefreshRateSwitch = !HardwareSettings.RefreshRateSwitch;
-                onChanged();
+                // DI-D2: toggling auto-switch keeps the single-display guard.
+                (onSwitchToggled ?? onChanged)();
             },
             @checked: HardwareSettings.RefreshRateSwitch,
             tooltip: mode is { } active
@@ -53,12 +59,14 @@ internal static class RefreshRateMenu
                     "A lower rate saves battery.",
                     "数值越低越省电。"));
             AddRates(batterySub, rates, HardwareSettings.ResolveBatteryRefreshRate(rates),
-                value => HardwareSettings.BatteryRefreshRate = value, onChanged);
+                value => HardwareSettings.BatteryRefreshRate = value,
+                currentLine == PowerLineStatus.Offline ? onChanged : null);
 
             var acSub = menu.AddSubMenu(
                 L.T("От сети", "On AC power", "接通电源"));
             AddRates(acSub, rates, HardwareSettings.ResolveAcRefreshRate(rates),
-                value => HardwareSettings.AcRefreshRate = value, onChanged);
+                value => HardwareSettings.AcRefreshRate = value,
+                currentLine == PowerLineStatus.Online ? onChanged : null);
         }
 
         menu.AddItem(

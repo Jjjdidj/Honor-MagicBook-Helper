@@ -1785,6 +1785,9 @@ internal sealed class ControlPanelForm : Form
         {
             BeginInvoke(async () =>
             {
+                // CU-04: refresh BatteryPage immediately on AC/battery transitions.
+                if (!IsDisposed && _selected >= 0 && _pages[_selected] is BatteryPage)
+                    _pages[_selected]!.RefreshState();
                 // Wait briefly for the display driver to settle before re-reading the rate.
                 await Task.Delay(2000);
                 if (!IsDisposed && _selected >= 0 && _pages[_selected] is DisplayPage)

@@ -82,7 +82,9 @@ internal static class RefreshRateController
         var result = new List<uint>(sorted.Count);
         foreach (var rate in sorted)
         {
-            if (sorted.Contains(rate + 1))
+            // DI-D7: fold only known NTSC-truncated twins (e.g. 59/60, 119/120), never
+            // distinct adjacent video rates such as 24p and 25p.
+            if (rate is 59 or 119 or 143 or 164 or 239 && sorted.Contains(rate + 1))
                 continue;
             result.Add(rate);
         }

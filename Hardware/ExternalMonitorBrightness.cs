@@ -48,11 +48,18 @@ internal static class ExternalMonitorBrightness
                 continue;
 
             if (!GetNumberOfPhysicalMonitorsFromHMONITOR(handle, out var count) || count == 0)
+            {
+                // HWD-06: log enumeration failure instead of silently dropping the external display.
+                AppLog.Error($"GetNumberOfPhysicalMonitorsFromHMONITOR failed for {deviceName} (error {Marshal.GetLastWin32Error()})");
                 continue;
+            }
 
             var physicals = new PhysicalMonitor[count];
             if (!GetPhysicalMonitorsFromHMONITOR(handle, count, physicals))
+            {
+                AppLog.Error($"GetPhysicalMonitorsFromHMONITOR failed for {deviceName} (error {Marshal.GetLastWin32Error()})");
                 continue;
+            }
 
             try
             {
@@ -162,7 +169,7 @@ internal static class ExternalMonitorBrightness
                     {
                         verifiedReadback = true;
                         actualPercent = ToPercent(rbCurrent, rbMin, rbMax);
-                        if (Math.Abs(actualPercent - clamped) <= 3)
+                        if (IsReadbackAccepted(clamped, rbCurrent, rbMin, rbMax))
                             return (true, actualPercent, null);
                     }
                 }
@@ -178,6 +185,22 @@ internal static class ExternalMonitorBrightness
         }
 
         return (false, clamped, "Monitor handle not found.");
+    }
+
+    /// <summary>
+    /// Compares DDC/CI readback against expected brightness, allowing at least one raw step
+    /// on coarse-range monitors (e.g. 0..10) so nearest representable values are accepted.
+    /// </summary>
+    internal static bool IsReadbackAccepted(int requestedPercent, uint actualRaw, uint min, uint max)
+    {
+        if (max <= min)
+            return false;
+        var expectedRaw = FromPercent(requestedPercent, min, max);
+        var actualPercent = ToPercent(actualRaw, min, max);
+        if (Math.Abs(actualPercent - requestedPercent) <= 3)
+            return true;
+        var stepDiff = actualRaw >= expectedRaw ? actualRaw - expectedRaw : expectedRaw - actualRaw;
+        return stepDiff <= 1;
     }
 
     internal static int ToPercent(uint current, uint min, uint max)

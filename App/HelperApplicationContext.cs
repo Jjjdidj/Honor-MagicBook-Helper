@@ -722,7 +722,8 @@ internal sealed class HelperApplicationContext : ApplicationContext
         RefreshRateMenu.Build(
             displaySub,
             () => _ = _refreshRate.ApplyAsync("menu", force: true, allowMultiDisplay: true),
-            rate => _ = _refreshRate.ApplyManualAsync(rate, "menu-now"));
+            rate => _ = _refreshRate.ApplyManualAsync(rate, "menu-now"),
+            () => _ = _refreshRate.ApplyAsync("menu", force: true, allowMultiDisplay: false));
 
         var eyeCareSub = menu.AddSubMenu(
             L.T("Экран и зрение", "Display & eye comfort", "屏幕与护眼"));
@@ -1581,6 +1582,8 @@ internal sealed class HelperApplicationContext : ApplicationContext
     {
         try
         {
+            // DI-D6: stamp before changing internal brightness so an early WMI echo is suppressed.
+            _externalBrightness.NoteManualStepStarting();
             if (!HonorAcpiBrightness.TryStep(up))
                 BrightnessController.Change(up ? 10 : -10);
             _externalBrightness.StepAllIfSynced(up ? 10 : -10);
@@ -1756,22 +1759,12 @@ internal sealed class HelperApplicationContext : ApplicationContext
         {
             try
             {
-                if (RefreshRateController.Query() is not { } mode)
-                    return;
-
-                var rates = RefreshRateController.AvailableRates(mode);
-                if (rates.Count < 2)
-                    return;
-
-                var next = rates.FirstOrDefault(rate => rate > mode.Hertz);
-                if (next == 0)
-                    next = rates[0];
-
-                var outcome = await _refreshRate.ApplyManualAsync(next, "function-key");
+                // CCL-01: cycle through RefreshRateService._applyLock so Fn+R serializes with auto-switches.
+                var (outcome, next, rates) = await _refreshRate.CycleToNextAsync("function-key");
                 if (outcome != RefreshRateApplyOutcome.Applied)
                 {
                     if (outcome == RefreshRateApplyOutcome.Failed)
-                        AppLog.Error($"Refresh rate switch to {next} Hz by a function key failed at {mode.Width}x{mode.Height}");
+                        AppLog.Error($"Refresh rate switch to {next} Hz by a function key failed");
                     return;
                 }
 

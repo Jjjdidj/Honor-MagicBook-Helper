@@ -131,6 +131,40 @@ internal sealed class RefreshRateService
         }
     }
 
+    /// <summary>Cycles the internal display to the next reported rate under _applyLock.</summary>
+    internal async Task<(RefreshRateApplyOutcome Outcome, uint Rate, IReadOnlyList<uint> Rates)> CycleToNextAsync(string trigger)
+    {
+        if (!await _applyLock.WaitAsync(InteractiveWaitMilliseconds))
+            return (RefreshRateApplyOutcome.Busy, 0, []);
+
+        try
+        {
+            if (RefreshRateController.Query() is not { } mode)
+                return (RefreshRateApplyOutcome.Skipped, 0, []);
+
+            var rates = RefreshRateController.AvailableRates(mode);
+            if (rates.Count < 2)
+                return (RefreshRateApplyOutcome.Skipped, 0, rates);
+
+            var next = rates.FirstOrDefault(rate => rate > mode.Hertz);
+            if (next == 0)
+                next = rates[0];
+
+            Interlocked.Exchange(ref _lastApply, Environment.TickCount64);
+            var outcome = await SwitchToRateAsync(mode, next, trigger);
+            return (outcome, next, rates);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("Refresh rate cycle failed", exception);
+            return (RefreshRateApplyOutcome.Failed, 0, []);
+        }
+        finally
+        {
+            _applyLock.Release();
+        }
+    }
+
     private static async Task<RefreshRateApplyOutcome> SwitchToRateAsync(
         RefreshRateController.DisplayMode mode, uint hertz, string trigger)
     {

@@ -88,9 +88,19 @@ internal static class BrightnessController
                     return false;
 
                 var target = (byte)Math.Clamp(level, 0, 100);
+                var anyApplied = false;
                 foreach (var monitor in _methods)
-                    monitor.InvokeMethod("WmiSetBrightness", new object[] { 0u, target });
-                return true;
+                {
+                    var result = monitor.InvokeMethod("WmiSetBrightness", new object[] { 0u, target });
+                    // DI-D8: check WMI method return status rather than assuming void success.
+                    if (result is uint status && status != 0)
+                    {
+                        AppLog.Error($"WmiSetBrightness({target}) returned status {status}");
+                        continue;
+                    }
+                    anyApplied = true;
+                }
+                return anyApplied;
             }
             catch (ManagementException)
             {

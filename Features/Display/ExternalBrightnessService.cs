@@ -339,6 +339,14 @@ internal sealed class ExternalBrightnessService : IDisposable
         }
     }
 
+    internal void NoteManualStepStarting()
+        => Interlocked.Exchange(ref _lastManualStepTick, Environment.TickCount64);
+
+    internal static (int SyncResult, string? LastError) AggregateBatchWriteResult(
+        bool anyFailure,
+        string? firstError)
+        => anyFailure ? (0, firstError) : (1, null);
+
     private async Task WriteWorkerLoopAsync(CancellationToken token)
     {
         while (!token.IsCancellationRequested && !_disposed)
@@ -376,6 +384,8 @@ internal sealed class ExternalBrightnessService : IDisposable
                 continue;
 
             var anyChanged = false;
+            var anyFailure = false;
+            string? firstError = null;
             foreach (var item in batch)
             {
                 if (token.IsCancellationRequested)
@@ -385,19 +395,35 @@ internal sealed class ExternalBrightnessService : IDisposable
                     item.DeviceName, item.PhysicalIndex, item.Percent);
                 lock (_stateLock)
                 {
-                    if (success)
+                    // DI-D4: write back the actual applied/readback percent so rejected or
+                    // clamped writes never leave sliders stuck on the optimistic target.
+                    var list = _monitors.ToArray();
+                    for (var index = 0; index < list.Length; index++)
                     {
-                        _syncWriteResult = 1;
-                        _lastWriteError = null;
+                        if (string.Equals(list[index].Key, item.Key, StringComparison.Ordinal))
+                        {
+                            list[index] = list[index] with { Percent = Math.Clamp(applied, 0, 100) };
+                            _monitors = list;
+                            break;
+                        }
                     }
-                    else
+
+                    if (!success)
                     {
-                        _syncWriteResult = 0;
-                        _lastWriteError = error;
+                        anyFailure = true;
+                        firstError ??= error;
                         AppLog.Info($"External DDC/CI brightness set failed for {item.DeviceName}#{item.PhysicalIndex}: {error}");
                     }
                 }
                 anyChanged = true;
+            }
+
+            // DI-D5: aggregate batch outcomes so a later success cannot mask an earlier failure.
+            lock (_stateLock)
+            {
+                var (syncResult, aggregatedError) = AggregateBatchWriteResult(anyFailure, firstError);
+                _syncWriteResult = syncResult;
+                _lastWriteError = aggregatedError;
             }
 
             if (anyChanged)
