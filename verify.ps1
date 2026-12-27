@@ -81,6 +81,7 @@ internal static class VerifyMain
         Run("SpeakerEffectBackends", VerifySpeakerEffectBackends);
         Run("BiosColorCalibration", VerifyBiosColorCalibration);
         Run("Batch1AuditFixes", VerifyBatch1AuditFixes);
+        Run("Batch2AuditFixes", VerifyBatch2AuditFixes);
 
         Console.WriteLine($"ALL {_passed} VERIFICATION SUITES PASSED.");
         return 0;
@@ -2657,6 +2658,89 @@ internal static class VerifyMain
         // Still fresh state is returned unchanged.
         var stillFresh = freshState with { SampledAt = now.AddSeconds(-5) };
         AssertEqual(OverviewPage.ExpireIfStale(stillFresh, now).CpuTemperature, (int?)62, "Fresh state keeps firmware readings");
+    }
+
+    private static void VerifyBatch2AuditFixes()
+    {
+        // IN-K01: cross-mode Down/Repeat/Up sequences must keep OS Down and Up paired.
+        var filter = new WinKeyHookFilter();
+        var nDown = filter.ProcessKey(WinKeyLockMode.Normal, true, WinKeyHookFilter.VkLWin, true, false, false, 0, false, false, false, false);
+        Assert(!nDown.Suppress, "IN-K01: Normal LWin down passes through");
+        var bRepeat = filter.ProcessKey(WinKeyLockMode.BlockAll, true, WinKeyHookFilter.VkLWin, true, false, false, 0, false, false, false, true);
+        Assert(bRepeat.Suppress, "IN-K01: BlockAll repeat after Normal down may be swallowed");
+        var bUpAfterN = filter.ProcessKey(WinKeyLockMode.BlockAll, true, WinKeyHookFilter.VkLWin, false, true, false, 0, false, false, false, true);
+        Assert(!bUpAfterN.Suppress, "IN-K01: KeyUp after Normal down must pass through under BlockAll");
+
+        filter.Reset();
+        var bDown = filter.ProcessKey(WinKeyLockMode.BlockAll, true, WinKeyHookFilter.VkRWin, true, false, false, 0, false, false, false, false);
+        Assert(bDown.Suppress, "IN-K01: BlockAll RWin down suppressed");
+        var nRepeat = filter.ProcessKey(WinKeyLockMode.Normal, true, WinKeyHookFilter.VkRWin, true, false, false, 0, false, false, false, true);
+        Assert(nRepeat.Suppress, "IN-K01: Normal repeat after BlockAll down stays suppressed");
+        var nUpAfterB = filter.ProcessKey(WinKeyLockMode.Normal, true, WinKeyHookFilter.VkRWin, false, true, false, 0, false, false, false, true);
+        Assert(nUpAfterB.Suppress, "IN-K01: KeyUp after BlockAll down stays suppressed under Normal");
+
+        // IN-K01: Ctrl+Win held in Normal, Ctrl lifted toggles to BlockAll, Win Up still releases + masks.
+        filter.Reset();
+        _ = filter.ProcessKey(WinKeyLockMode.Normal, true, WinKeyHookFilter.VkLWin, true, false, false, 0, true, false, false, false);
+        var ctrlToggle = filter.ProcessKey(WinKeyLockMode.Normal, true, WinKeyHookFilter.VkLControl, false, true, false, 0, false, false, false, false);
+        Assert(ctrlToggle.ToggleLockMode, "IN-K01: Ctrl release triggers toggle");
+        var winUpAfterToggle = filter.ProcessKey(WinKeyLockMode.BlockAll, true, WinKeyHookFilter.VkLWin, false, true, false, 0, false, false, false, true);
+        Assert(!winUpAfterToggle.Suppress && winUpAfterToggle.EmitMaskKeyBeforePassThrough,
+            "IN-K01: Win Up after Ctrl+Win toggle to BlockAll releases and masks");
+
+        // IN-M01: absent ASvidDMFT rejects writes loudly.
+        CameraMuteController.EnsureSupported(true);
+        var camUnsupportedThrew = false;
+        try { CameraMuteController.EnsureSupported(false); }
+        catch (PrivilegedCommandException) { camUnsupportedThrew = true; }
+        Assert(camUnsupportedThrew, "IN-M01: unsupported camera throws PrivilegedCommandException");
+
+        // IN-T01: cold-plug I2C touchpad path is accepted and remembered when present in live enumeration.
+        var learned = new List<string>();
+        var i2cPath = @"\\?\HID#TOPS010&COL07#5&12345678&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        var foreignPath = @"\\?\HID#OTHERDEV&COL01#5&12345678&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        var matched = TouchpadBrightnessService.IsSupportedDevicePath(
+            i2cPath,
+            [(0x27C6, 0x0F9A)],
+            Array.Empty<string>(),
+            () => [i2cPath],
+            paths => learned.AddRange(paths));
+        Assert(matched && learned.Count == 1, "IN-T01: cold-plug I2C touchpad matched and remembered");
+        var foreignMatched = TouchpadBrightnessService.IsSupportedDevicePath(
+            foreignPath,
+            [(0x27C6, 0x0F9A)],
+            Array.Empty<string>(),
+            () => [i2cPath]);
+        Assert(!foreignMatched, "IN-T01: foreign I2C device remains rejected");
+
+        // HWT-F01: initial WMI subscribe failure schedules reconnect only when throwOnError is false.
+        Assert(ResilientWmiWatcher.ShouldScheduleInitialReconnect(throwOnError: false, maxAttempts: 5),
+            "HWT-F01: non-throwing initial subscribe schedules reconnect");
+        Assert(!ResilientWmiWatcher.ShouldScheduleInitialReconnect(throwOnError: true, maxAttempts: 5),
+            "HWT-F01: throwing initial subscribe delegates retry to caller");
+        Assert(!ResilientWmiWatcher.ShouldScheduleInitialReconnect(throwOnError: false, maxAttempts: 0),
+            "HWT-F01: zero retry budget does not schedule");
+
+        // CU-05: stale DDC/CI probe must not overwrite optimistic or pending monitor brightness.
+        var cur = new[]
+        {
+            new ExternalMonitorBrightness.MonitorSnapshot("mon-1", "Ext 1", @"\\.\DISPLAY2", 0, true, 0, 100, 80, null),
+            new ExternalMonitorBrightness.MonitorSnapshot("mon-2", "Ext 2", @"\\.\DISPLAY3", 0, true, 0, 100, 50, null)
+        };
+        var probed = new[]
+        {
+            new ExternalMonitorBrightness.MonitorSnapshot("mon-1", "Ext 1", @"\\.\DISPLAY2", 0, true, 0, 100, 30, null),
+            new ExternalMonitorBrightness.MonitorSnapshot("mon-2", "Ext 2", @"\\.\DISPLAY3", 0, true, 0, 100, 60, null),
+            new ExternalMonitorBrightness.MonitorSnapshot("mon-3", "Ext 3", @"\\.\DISPLAY4", 0, true, 0, 100, 45, null)
+        };
+        var mergedGen = ExternalBrightnessService.MergeProbeResults(cur, probed, preserveCurrentPercents: true, Array.Empty<string>());
+        AssertEqual(mergedGen[0].Percent, 80, "CU-05: write generation preserves mon-1 optimistic value");
+        AssertEqual(mergedGen[1].Percent, 50, "CU-05: write generation preserves mon-2 current value");
+        AssertEqual(mergedGen[2].Percent, 45, "CU-05: newly attached mon-3 keeps probed value");
+
+        var mergedPending = ExternalBrightnessService.MergeProbeResults(cur, probed, preserveCurrentPercents: false, ["mon-1"]);
+        AssertEqual(mergedPending[0].Percent, 80, "CU-05: pending key preserves mon-1 value");
+        AssertEqual(mergedPending[1].Percent, 60, "CU-05: non-pending mon-2 adopts probed value");
     }
 }
 '@
