@@ -22,7 +22,7 @@
     <!-- The app supplies its own UI strings; localized resources of the
          dependencies would only make the portable file larger. -->
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
-    <DefaultItemExcludes>$(DefaultItemExcludes);reverse_work\**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);reverse_work\**;media_work\**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>

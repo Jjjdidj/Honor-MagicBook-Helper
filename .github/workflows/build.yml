@@ -87,7 +87,7 @@ jobs:
             }
           }
           if ($start -lt 0) { throw "RELEASE_NOTES.md has no '## ' section" }
-          if (-not $lines[$start].Contains($version)) {
+          if ($lines[$start] -notmatch "(?<![0-9.])$([regex]::Escape($version))(?![0-9.])") {
             throw "The first section of RELEASE_NOTES.md is '$($lines[$start])', which does not name $version"
           }
           $body = (@($lines[$start..($end - 1)]) -join "`n").TrimEnd()
