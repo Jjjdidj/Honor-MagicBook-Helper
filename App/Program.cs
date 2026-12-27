@@ -371,7 +371,7 @@ internal static class Program
 
     private static bool SetBatteryMode(string? value)
     {
-        if (!Enum.TryParse<BatteryProtectionMode>(value, true, out var mode))
+        if (!PrivilegedHardware.TryParseDefined<BatteryProtectionMode>(value, out var mode))
             return false;
 
         new BatteryProtectionController().SetMode(mode);
@@ -385,7 +385,7 @@ internal static class Program
 
     private static bool ApplyBatteryMode(string? value)
     {
-        if (!Enum.TryParse<BatteryProtectionMode>(value, true, out var mode))
+        if (!PrivilegedHardware.TryParseDefined<BatteryProtectionMode>(value, out var mode))
             return false;
 
         new BatteryProtectionController().SetMode(mode);
@@ -419,7 +419,7 @@ internal static class Program
     /// <summary>The speaker preset: written under HKLM by the active audio backend, hence the elevation.</summary>
     private static bool SetAudioProfile(string? value)
     {
-        if (!Enum.TryParse<AudioProfile>(value, true, out var profile))
+        if (!PrivilegedHardware.TryParseDefined<AudioProfile>(value, out var profile))
             return false;
 
         SpeakerEffectController.Write(profile);
@@ -451,7 +451,10 @@ internal static class Program
     /// </summary>
     private static bool WriteBatteryReport(string? path)
     {
-        BatteryReport.Write(string.IsNullOrWhiteSpace(path) ? BatteryReport.OutputPath : path);
+        if (!string.IsNullOrWhiteSpace(path) && !BatteryReport.IsAllowedOutputPath(path))
+            return false;
+
+        BatteryReport.Write(BatteryReport.OutputPath);
         return true;
     }
 
@@ -476,7 +479,7 @@ internal static class Program
 
     private static bool SetKeyboardBacklight(string? value)
     {
-        if (!Enum.TryParse<KeyboardBacklightLevel>(value, true, out var level))
+        if (!PrivilegedHardware.TryParseDefined<KeyboardBacklightLevel>(value, out var level))
             return false;
 
         new KeyboardBacklightController().SetLevel(level);

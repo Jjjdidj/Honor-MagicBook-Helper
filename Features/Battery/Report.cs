@@ -47,6 +47,32 @@ internal static class BatteryReport
     internal static string OutputPath => Path.Combine(Path.GetDirectoryName(AppLog.FilePath)!, FileName);
 
     /// <summary>
+    /// Accepts only the canonical report path owned by this application, preventing a
+    /// writable HKCU command slot from deleting or overwriting arbitrary files as admin.
+    /// </summary>
+    internal static bool IsAllowedOutputPath(string? candidate)
+    {
+        if (string.IsNullOrWhiteSpace(candidate))
+            return false;
+
+        if (candidate.StartsWith(@"\\?\", StringComparison.Ordinal)
+            || candidate.StartsWith(@"\\.\", StringComparison.Ordinal))
+            return false;
+
+        try
+        {
+            return string.Equals(
+                Path.GetFullPath(candidate),
+                Path.GetFullPath(OutputPath),
+                StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Whether the report is blocked by the one cause the card can repair: the service is
     /// disabled. A stopped but enabled service is not a problem, because powercfg starts
     /// it on demand; only a disabled one makes that start impossible.
@@ -94,11 +120,21 @@ internal static class BatteryReport
     /// </summary>
     internal static void Write(string path)
     {
+        if (!IsAllowedOutputPath(path))
+        {
+            throw new InvalidOperationException(L.T(
+                "Недопустимый путь для сохранения отчёта о батарее.",
+                "Invalid battery report output path.",
+                "电池报告输出路径无效。"));
+        }
+
+        var targetPath = Path.GetFullPath(OutputPath);
         if (UnavailableReason() is { } reason)
             throw new InvalidOperationException(reason);
 
-        TryDelete(path);
-        var startInfo = new ProcessStartInfo("powercfg.exe")
+        TryDelete(targetPath);
+        var powercfgPath = Path.Combine(Environment.SystemDirectory, "powercfg.exe");
+        var startInfo = new ProcessStartInfo(powercfgPath)
         {
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -109,7 +145,7 @@ internal static class BatteryReport
         startInfo.ArgumentList.Add("/duration");
         startInfo.ArgumentList.Add(DurationDays.ToString());
         startInfo.ArgumentList.Add("/output");
-        startInfo.ArgumentList.Add(path);
+        startInfo.ArgumentList.Add(targetPath);
 
         using var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException(L.T(
@@ -126,7 +162,7 @@ internal static class BatteryReport
 
         var output = stdoutTask.GetAwaiter().GetResult() + stderrTask.GetAwaiter().GetResult();
 
-        if (process.ExitCode != 0 || !File.Exists(path))
+        if (process.ExitCode != 0 || !File.Exists(targetPath))
             throw new InvalidOperationException(
                 L.T("powercfg не смог создать отчёт: ", "powercfg could not create the report: ",
                     "powercfg 生成报告失败：") + FirstLine(output));
@@ -192,7 +228,8 @@ internal static class BatteryReport
     /// <summary>Runs sc.exe and throws with its first output line when the command failed.</summary>
     private static void RunSc(params string[] arguments)
     {
-        var startInfo = new ProcessStartInfo("sc.exe")
+        var scPath = Path.Combine(Environment.SystemDirectory, "sc.exe");
+        var startInfo = new ProcessStartInfo(scPath)
         {
             UseShellExecute = false,
             CreateNoWindow = true,

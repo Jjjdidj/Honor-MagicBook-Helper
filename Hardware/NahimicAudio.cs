@@ -43,7 +43,8 @@ internal static class NahimicAudio
         AudioProfile.Movie => "{77F15D11-D6B9-11E7-8F1A-0800200C9A66}",
         AudioProfile.Music => "{77F15D10-D6B9-11E7-8F1A-0800200C9A66}",
         AudioProfile.Game => "{77F18421-D6B9-11E7-8F1A-0800200C9A66}",
-        _ => "{77F18420-D6B9-11E7-8F1A-0800200C9A66}"
+        AudioProfile.Call => "{77F18420-D6B9-11E7-8F1A-0800200C9A66}",
+        _ => throw new ArgumentOutOfRangeException(nameof(profile), profile, "Undefined audio profile.")
     };
 
     internal static string Name(AudioProfile profile) => profile switch

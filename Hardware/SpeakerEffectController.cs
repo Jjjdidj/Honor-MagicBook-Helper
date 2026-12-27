@@ -110,7 +110,8 @@ internal static class SpeakerEffectController
         AudioProfile.Game => 2,
         AudioProfile.Movie => 3,
         AudioProfile.Call => 4,
-        _ => 5 // StandardStyle
+        AudioProfile.Smart => 5, // StandardStyle
+        _ => throw new ArgumentOutOfRangeException(nameof(profile), profile, "Undefined audio profile.")
     };
 
     /// <summary>Decodes <c>HonorAlgoMode</c> / Awinic IDs back into a preset, or null for unknown/extended values.</summary>

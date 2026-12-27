@@ -529,7 +529,8 @@ internal static class PrivilegedHardware
     /// command slot always carries three parts.
     /// </summary>
     internal static Task<bool> TryRunEnableDiagnosticsTaskAsync()
-        => Task.Run(() => TryRunTask(Elevation.Interactive, BatteryReport.EnableDiagnosticServiceArgument, "1"));
+        => Task.Run(() => TryRunTask(Elevation.Interactive, BatteryReport.EnableDiagnosticServiceArgument, "1",
+            LongRunningResultTimeoutMilliseconds));
 
     /// <summary>An arbitrary pair of thresholds: level holding writes thresholds to the EC, not a mode.</summary>
     internal static Task<bool> TryRunBatteryThresholdsAsync(int start, int end)
@@ -814,11 +815,29 @@ internal static class PrivilegedHardware
         _ => null
     };
 
+    /// <summary>
+    /// Parses a single named or numeric enum value while rejecting undefined numbers and
+    /// comma-separated flag combinations (Enum.TryParse combines those even without [Flags]).
+    /// </summary>
+    internal static bool TryParseDefined<T>(string? value, out T result) where T : struct, Enum
+        => TryParseDefined(value.AsSpan(), out result);
+
+    internal static bool TryParseDefined<T>(ReadOnlySpan<char> value, out T result) where T : struct, Enum
+    {
+        if (value.IsEmpty || value.Contains(','))
+        {
+            result = default;
+            return false;
+        }
+
+        return Enum.TryParse(value, true, out result) && Enum.IsDefined(result);
+    }
+
     internal static Func<HardwareSensorSnapshot, HardwareSensorSnapshot>? SnapshotPatchFor(string argument, string value)
     {
         switch (argument)
         {
-            case "--apply-keyboard-backlight" when Enum.TryParse<KeyboardBacklightLevel>(value, true, out var level):
+            case "--apply-keyboard-backlight" when TryParseDefined<KeyboardBacklightLevel>(value, out var level):
                 return ToBacklightMode(level) is { } m ? s => s with { KeyboardBacklightMode = m } : null;
 
             case "--apply-keyboard-backlight-timeout" when ushort.TryParse(value, out var timeoutSeconds):
@@ -850,7 +869,7 @@ internal static class PrivilegedHardware
                     return s;
                 };
 
-            case "--apply-battery-mode" when Enum.TryParse<BatteryProtectionMode>(value, true, out var batteryMode):
+            case "--apply-battery-mode" when TryParseDefined<BatteryProtectionMode>(value, out var batteryMode):
                 var (start, end) = BatteryProtectionController.Thresholds(batteryMode);
                 return s => s with { ChargeStart = start, ChargeEnd = end };
 
@@ -873,7 +892,7 @@ internal static class PrivilegedHardware
     {
         switch (argument)
         {
-            case "--apply-keyboard-backlight" when Enum.TryParse<KeyboardBacklightLevel>(value, true, out var level):
+            case "--apply-keyboard-backlight" when TryParseDefined<KeyboardBacklightLevel>(value, out var level):
                 new KeyboardBacklightController().SetLevel(level);
                 return true;
             case "--apply-keyboard-backlight-timeout" when ushort.TryParse(value, out var seconds):
@@ -903,7 +922,7 @@ internal static class PrivilegedHardware
             case ReadChargerWattsArgument:
                 HardwareSettings.LastChargerWatts = HardwareSensorController.ReadChargerWatts();
                 return true;
-            case "--apply-battery-mode" when Enum.TryParse<BatteryProtectionMode>(value, true, out var mode):
+            case "--apply-battery-mode" when TryParseDefined<BatteryProtectionMode>(value, out var mode):
                 new BatteryProtectionController().SetMode(mode);
                 return true;
             case BatteryThresholdsArgument when BatteryProtectionController.TryParseThresholds(value, out var start, out var end):
@@ -942,7 +961,7 @@ internal static class PrivilegedHardware
                             "Could not disable QiAnXin protection.",
                             "无法禁用奇安信防护。"));
                 return true;
-            case "--apply-audio-profile" when Enum.TryParse<AudioProfile>(value, true, out var audioProfile):
+            case "--apply-audio-profile" when TryParseDefined<AudioProfile>(value, out var audioProfile):
                 SpeakerEffectController.Write(audioProfile);
                 return true;
             case "--apply-microphone-scene" when Enum.TryParse<MicrophoneScene>(value, true, out var microphoneScene) && Enum.IsDefined(microphoneScene):
@@ -967,8 +986,8 @@ internal static class PrivilegedHardware
             // powercfg writes the battery report only with administrator rights. The value
             // is the destination path, so the elevated instance and the caller agree on the
             // file even when the data folder is redirected.
-            case BatteryReport.Argument when !string.IsNullOrWhiteSpace(value):
-                BatteryReport.Write(value);
+            case BatteryReport.Argument when string.IsNullOrWhiteSpace(value) || BatteryReport.IsAllowedOutputPath(value):
+                BatteryReport.Write(BatteryReport.OutputPath);
                 return true;
             case BatteryReport.EnableDiagnosticServiceArgument:
                 BatteryReport.EnableDiagnosticService();
@@ -984,7 +1003,7 @@ internal static class PrivilegedHardware
         seconds = 0;
         var separator = value.IndexOf(',');
         return separator > 0
-            && Enum.TryParse(value.AsSpan(0, separator), true, out level)
+            && TryParseDefined(value.AsSpan(0, separator), out level)
             && ushort.TryParse(value.AsSpan(separator + 1), out seconds);
     }
 
@@ -1013,14 +1032,14 @@ internal static class PrivilegedHardware
 
         if (!string.Equals(parts[0], "none", StringComparison.OrdinalIgnoreCase))
         {
-            if (!Enum.TryParse<KeyboardBacklightLevel>(parts[0], true, out var parsedLevel))
+            if (!TryParseDefined<KeyboardBacklightLevel>(parts[0], out var parsedLevel))
                 return false;
             level = parsedLevel;
         }
 
         if (!string.Equals(parts[2], "none", StringComparison.OrdinalIgnoreCase))
         {
-            if (!Enum.TryParse<BatteryProtectionMode>(parts[2], true, out var parsedBattery))
+            if (!TryParseDefined<BatteryProtectionMode>(parts[2], out var parsedBattery))
                 return false;
             batteryMode = parsedBattery;
         }
