@@ -518,6 +518,7 @@ internal static class Program
         if (!bool.TryParse(value, out var off))
             return false;
 
+        CameraMuteController.EnsureSupported(CameraMuteController.IsSupported());
         CameraMuteController.SetCameraOff(off);
         return true;
     }

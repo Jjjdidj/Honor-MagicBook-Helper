@@ -27,6 +27,21 @@ internal static class CameraMuteController
     private const string SettingsPath = @"SOFTWARE\HONOR\ASvidDMFT\Settings";
     private const string CameraStatusValue = "CameraStatus";
 
+    internal static string UnsupportedMessage => L.T(
+        "Драйвер не поддерживает выключатель камеры.",
+        "The camera switch is not supported by this driver.",
+        "当前驱动不支持摄像头开关。");
+
+    /// <summary>
+    /// Rejects writes when ASvidDMFT is absent so CLI and privileged task paths never
+    /// create an unused registry key and falsely report the camera as disabled.
+    /// </summary>
+    internal static void EnsureSupported(bool isSupported)
+    {
+        if (!isSupported)
+            throw new PrivilegedCommandException(UnsupportedMessage);
+    }
+
     /// <summary>
     /// true when HONOR's camera privacy filter registry key is present. Without ASvidDMFT
     /// installed, writing CameraStatus would leave the live video feed untouched while
@@ -119,31 +134,30 @@ internal static class CameraMuteController
     // Runs in the privileged instance of the application.
     internal static void SetCameraOff(bool off)
     {
-        using var key = Registry.LocalMachine.CreateSubKey(SettingsPath, true)
-            ?? throw new InvalidOperationException(L.T(
-                "Не удалось открыть ветку выключателя камеры.",
-                "Could not open the camera switch key.",
-                "无法打开摄像头开关注册表项。"));
+        EnsureSupported(IsSupported());
+        using var key = Registry.LocalMachine.OpenSubKey(
+            SettingsPath,
+            RegistryKeyPermissionCheck.ReadWriteSubTree,
+            RegistryRights.SetValue)
+            ?? throw new PrivilegedCommandException(UnsupportedMessage);
         key.SetValue(CameraStatusValue, off ? 0 : 1, RegistryValueKind.DWord);
     }
 
     // Runs in the privileged instance of the application.
     internal static void GrantAccess()
     {
+        EnsureSupported(IsSupported());
         var sid = WindowsIdentity.GetCurrent().User
             ?? throw new InvalidOperationException("Не удалось определить SID пользователя.");
 
-        // The key is created by the camera driver installer, but on a fresh system it
-        // may not exist yet: create it first, then grant the rights.
-        Registry.LocalMachine.CreateSubKey(SettingsPath, true)?.Dispose();
-
         // Changing the access list requires a separate right; normal write access
-        // does not include it.
+        // does not include it. Only existing ASvidDMFT keys are granted access; an
+        // absent key means the machine lacks HONOR's camera privacy filter.
         using var key = Registry.LocalMachine.OpenSubKey(
             SettingsPath,
             RegistryKeyPermissionCheck.ReadWriteSubTree,
             RegistryRights.ReadPermissions | RegistryRights.ChangePermissions)
-            ?? throw new InvalidOperationException("Не удалось открыть ветку выключателя камеры.");
+            ?? throw new PrivilegedCommandException(UnsupportedMessage);
 
         // The rights are granted narrowly - for reading and writing the values of this key:
         // the rest of its contents is configured by the camera driver.
