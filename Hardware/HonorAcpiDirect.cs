@@ -219,9 +219,10 @@ internal static class HonorAcpiDirect
             }
             finally
             {
-                // The permission may not have been granted - after a few minutes one can
-                // try again without waiting for an application restart.
-                Interlocked.Exchange(ref _nextGrantAttempt, Environment.TickCount64 + GrantRetryDelayMilliseconds);
+                // HWT-F02: only start the five-minute retry cooldown for explicit user-driven
+                // attempts so a background Elevation.Never failure cannot suppress a hotkey press.
+                if (allowElevation)
+                    Interlocked.Exchange(ref _nextGrantAttempt, Environment.TickCount64 + GrantRetryDelayMilliseconds);
                 _grantRequested = false;
             }
             lock (Gate)
@@ -235,6 +236,14 @@ internal static class HonorAcpiDirect
             AppLog.Info("Honor ACPI direct access granted");
         });
     }
+
+    private const string HelperMachineKeyPath = @"SOFTWARE\HonorMagicBookHelper";
+    private const string GrantedSidValueName = "GrantedAcpiSid";
+
+    internal static bool ShouldRevokeRecordedAce(string? recordedSid, string? candidateSid)
+        => !string.IsNullOrEmpty(recordedSid)
+           && !string.IsNullOrEmpty(candidateSid)
+           && string.Equals(recordedSid, candidateSid, StringComparison.OrdinalIgnoreCase);
 
     // Runs in the privileged instance of the application.
     internal static void GrantAccess()
@@ -281,6 +290,9 @@ internal static class HonorAcpiDirect
             descriptor.DiscretionaryAcl.InsertAce(
                 descriptor.DiscretionaryAcl.Count,
                 new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, 0x2001f, sid, false, null));
+            // CSB-04 / HWT-F07: record the SID only when this helper actually added the ACE so
+            // uninstall cleans up the right account without removing pre-existing entries.
+            RecordGrantedSid(GrantedSidValueName, sid.Value);
         }
 
         var binary = new byte[descriptor.BinaryLength];
@@ -288,17 +300,20 @@ internal static class HonorAcpiDirect
         key.SetValue(DataBlockGuid, binary, RegistryValueKind.Binary);
     }
 
-    // Runs in the elevated uninstall cleanup instance: removes the user ACE added by GrantAccess
+    // Runs in the elevated uninstall cleanup instance: removes only the ACE recorded by GrantAccess
     // while keeping SYSTEM, Administrators, and any pre-existing entries intact.
     internal static void RevokeAccess()
     {
-        var sid = WindowsIdentity.GetCurrent().User;
-        if (sid is null)
+        var recordedSid = ReadGrantedSid(GrantedSidValueName);
+        if (string.IsNullOrEmpty(recordedSid))
             return;
 
         using var key = Registry.LocalMachine.OpenSubKey(SecurityKeyPath, true);
         if (key?.GetValue(DataBlockGuid) is not byte[] existing || existing.Length == 0)
+        {
+            ClearGrantedSid(GrantedSidValueName);
             return;
+        }
 
         RawSecurityDescriptor descriptor;
         try
@@ -319,7 +334,7 @@ internal static class HonorAcpiDirect
         {
             if (dacl[i] is CommonAce ace
                 && ace.AceType == AceType.AccessAllowed
-                && ace.SecurityIdentifier == sid
+                && ShouldRevokeRecordedAce(recordedSid, ace.SecurityIdentifier?.Value)
                 && ace.AceFlags == AceFlags.None
                 && ace.AccessMask == 0x2001f)
             {
@@ -328,12 +343,52 @@ internal static class HonorAcpiDirect
             }
         }
 
-        if (!removed)
-            return;
+        if (removed)
+        {
+            var binary = new byte[descriptor.BinaryLength];
+            descriptor.GetBinaryForm(binary, 0);
+            key.SetValue(DataBlockGuid, binary, RegistryValueKind.Binary);
+        }
 
-        var binary = new byte[descriptor.BinaryLength];
-        descriptor.GetBinaryForm(binary, 0);
-        key.SetValue(DataBlockGuid, binary, RegistryValueKind.Binary);
+        ClearGrantedSid(GrantedSidValueName);
+    }
+
+    internal static void RecordGrantedSid(string valueName, string sid)
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.CreateSubKey(HelperMachineKeyPath, true);
+            key?.SetValue(valueName, sid, RegistryValueKind.String);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error($"Could not record granted SID ({valueName})", exception);
+        }
+    }
+
+    internal static string? ReadGrantedSid(string valueName)
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(HelperMachineKeyPath, false);
+            return key?.GetValue(valueName) as string;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    internal static void ClearGrantedSid(string valueName)
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(HelperMachineKeyPath, true);
+            key?.DeleteValue(valueName, throwOnMissingValue: false);
+        }
+        catch (Exception)
+        {
+        }
     }
 
     private static RawSecurityDescriptor CreateDefaultDescriptor()

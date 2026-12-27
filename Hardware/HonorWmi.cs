@@ -32,25 +32,48 @@ internal sealed class HonorWmiSession : IDisposable
     internal static ManagementObject? SelectInstance(IEnumerable<ManagementObject> instances)
     {
         ManagementObject? chosen = null;
-        foreach (var instance in instances)
+        ManagementObject? current = null;
+        try
         {
-            if (chosen is null || (!IsPreferred(chosen) && IsPreferred(instance)))
+            foreach (var instance in instances)
             {
-                chosen?.Dispose();
-                chosen = instance;
+                current = instance;
+                if (chosen is null || (!IsPreferred(chosen) && IsPreferred(instance)))
+                {
+                    chosen?.Dispose();
+                    chosen = instance;
+                    current = null;
+                }
+                else
+                {
+                    current = null;
+                    instance.Dispose();
+                }
             }
-            else
-            {
-                instance.Dispose();
-            }
-        }
 
-        return chosen;
+            var result = chosen;
+            chosen = null;
+            return result;
+        }
+        finally
+        {
+            current?.Dispose();
+            chosen?.Dispose();
+        }
     }
 
     private static bool IsPreferred(ManagementObject instance)
-        => instance["InstanceName"] is string name
-            && name.EndsWith(PreferredInstance, StringComparison.OrdinalIgnoreCase);
+    {
+        try
+        {
+            return instance["InstanceName"] is string name
+                && name.EndsWith(PreferredInstance, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (ManagementException)
+        {
+            return false;
+        }
+    }
 
     private ManagementObject GetInstance()
     {
@@ -59,6 +82,7 @@ internal sealed class HonorWmiSession : IDisposable
 
         var scope = new ManagementScope(@"\\.\root\wmi");
         scope.Options.EnablePrivileges = true;
+        scope.Options.Timeout = CallTimeout;
         scope.Connect();
 
         using var searcher = new ManagementObjectSearcher(

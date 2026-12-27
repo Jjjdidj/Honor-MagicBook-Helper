@@ -176,7 +176,11 @@ internal static class LocalRpcClient
                 return true;
 
             if (message.Buffer == IntPtr.Zero || message.BufferLength > maxResponseBytes)
+            {
+                // HWT-F05: never leave status == RpcSuccess when rejecting an invalid response.
+                status = 1734; // RPC_S_INVALID_BOUND
                 return false;
+            }
 
             responsePayload = new byte[message.BufferLength];
             new ReadOnlySpan<byte>((void*)message.Buffer, (int)message.BufferLength).CopyTo(responsePayload);

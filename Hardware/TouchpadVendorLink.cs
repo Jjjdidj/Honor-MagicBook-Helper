@@ -484,13 +484,22 @@ internal static class TouchpadVendorLink
         report[1] = command;
         report[2] = value;
 
-        if (!NativeMethods.WriteFile(handle, report, (uint)report.Length, out var written, IntPtr.Zero)
-            || written != report.Length)
+        if (!NativeMethods.WriteFile(handle, report, (uint)report.Length, out var written, IntPtr.Zero))
         {
             error = new Win32Exception(Marshal.GetLastWin32Error(), L.T(
                 "Не удалось записать настройку в тачпад.",
                 "Could not write the setting to the touchpad.",
                 "设置未能写入触控板。"));
+            return false;
+        }
+
+        if (written != report.Length)
+        {
+            // HWT-F06: WriteFile returned true, so last-error is stale; report the exact byte count.
+            error = new Win32Exception(29 /* ERROR_WRITE_FAULT */, L.T(
+                $"Не удалось полностью записать настройку в тачпад ({written}/{report.Length} байт).",
+                $"Short write to the touchpad ({written}/{report.Length} bytes).",
+                $"写入触控板不完整（{written}/{report.Length} 字节）。"));
             return false;
         }
 

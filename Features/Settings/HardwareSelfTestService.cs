@@ -289,6 +289,7 @@ internal static class HardwareSelfTestService
         try
         {
             var scope = new ManagementScope(@"\\.\root\wmi");
+            scope.Options.Timeout = TimeSpan.FromSeconds(20);
             scope.Connect();
             using var searcher = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT * FROM OemWMIMethod"));
             using var instances = searcher.Get();

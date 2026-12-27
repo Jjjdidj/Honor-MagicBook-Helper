@@ -88,7 +88,9 @@ internal sealed class ResilientWmiWatcher : IDisposable
 
     private void StartLocked(bool throwOnError)
     {
-        var watcher = new ManagementEventWatcher(new ManagementScope(_scopePath), new WqlEventQuery(_query));
+        var scope = new ManagementScope(_scopePath);
+        scope.Options.Timeout = TimeSpan.FromSeconds(20);
+        var watcher = new ManagementEventWatcher(scope, new WqlEventQuery(_query));
         watcher.EventArrived += _onEventArrived;
         watcher.Stopped += OnWatcherStopped;
 

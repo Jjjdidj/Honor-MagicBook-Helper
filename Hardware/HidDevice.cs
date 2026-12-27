@@ -35,7 +35,14 @@ internal static class HidDevice
                 };
                 if (!NativeMethods.SetupDiEnumDeviceInterfaces(
                         set, IntPtr.Zero, ref hidGuid, index, ref interfaceData))
-                    break;
+                {
+                    var error = Marshal.GetLastWin32Error();
+                    // HWT-F04: only ERROR_NO_MORE_ITEMS (259) marks end of enumeration; throw
+                    // other errors so callers do not cache an empty list as "device absent".
+                    if (error == 259)
+                        break;
+                    throw new Win32Exception(error);
+                }
 
                 // A node can disappear between the enumeration and the detail query -
                 // a device unplugged during boot is the usual case. Skipping it keeps the

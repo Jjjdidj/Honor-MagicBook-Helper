@@ -143,6 +143,8 @@ internal static class CameraMuteController
         key.SetValue(CameraStatusValue, off ? 0 : 1, RegistryValueKind.DWord);
     }
 
+    private const string GrantedSidValueName = "GrantedCameraSid";
+
     // Runs in the privileged instance of the application.
     internal static void GrantAccess()
     {
@@ -162,20 +164,38 @@ internal static class CameraMuteController
         // The rights are granted narrowly - for reading and writing the values of this key:
         // the rest of its contents is configured by the camera driver.
         var security = key.GetAccessControl(AccessControlSections.Access);
-        security.AddAccessRule(new RegistryAccessRule(
-            sid,
-            RegistryRights.QueryValues | RegistryRights.SetValue,
-            InheritanceFlags.None,
-            PropagationFlags.None,
-            AccessControlType.Allow));
-        key.SetAccessControl(security);
+        var desiredRights = RegistryRights.QueryValues | RegistryRights.SetValue;
+        var hasRule = false;
+        foreach (RegistryAccessRule rule in security.GetAccessRules(true, false, typeof(SecurityIdentifier)))
+        {
+            if (rule.AccessControlType == AccessControlType.Allow
+                && rule.IdentityReference is SecurityIdentifier existingSid
+                && existingSid == sid
+                && (rule.RegistryRights & desiredRights) == desiredRights)
+            {
+                hasRule = true;
+                break;
+            }
+        }
+
+        if (!hasRule)
+        {
+            security.AddAccessRule(new RegistryAccessRule(
+                sid,
+                desiredRights,
+                InheritanceFlags.None,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            key.SetAccessControl(security);
+            HonorAcpiDirect.RecordGrantedSid(GrantedSidValueName, sid.Value);
+        }
     }
 
-    // Runs in the elevated uninstall cleanup instance: removes the user ACE added by GrantAccess.
+    // Runs in the elevated uninstall cleanup instance: removes only the ACE recorded by GrantAccess.
     internal static void RevokeAccess()
     {
-        var sid = WindowsIdentity.GetCurrent().User;
-        if (sid is null)
+        var recordedSid = HonorAcpiDirect.ReadGrantedSid(GrantedSidValueName);
+        if (string.IsNullOrEmpty(recordedSid))
             return;
 
         using var key = Registry.LocalMachine.OpenSubKey(
@@ -183,15 +203,19 @@ internal static class CameraMuteController
             RegistryKeyPermissionCheck.ReadWriteSubTree,
             RegistryRights.ReadPermissions | RegistryRights.ChangePermissions);
         if (key is null)
+        {
+            HonorAcpiDirect.ClearGrantedSid(GrantedSidValueName);
             return;
+        }
 
         var security = key.GetAccessControl(AccessControlSections.Access);
         security.RemoveAccessRule(new RegistryAccessRule(
-            sid,
+            new SecurityIdentifier(recordedSid),
             RegistryRights.QueryValues | RegistryRights.SetValue,
             InheritanceFlags.None,
             PropagationFlags.None,
             AccessControlType.Allow));
         key.SetAccessControl(security);
+        HonorAcpiDirect.ClearGrantedSid(GrantedSidValueName);
     }
 }
