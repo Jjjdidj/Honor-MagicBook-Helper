@@ -29,7 +29,7 @@ internal sealed class KeepAwakeService : IDisposable
     private bool _active;
     private int _stateGeneration;
     private KeepAwakeDuration _duration = KeepAwakeDuration.Indefinite;
-    private DateTime? _expiresAtUtc;
+    private long? _expiresAtTick;
     private bool _disposed;
 
     internal KeepAwakeService(Action<Action> runOnUiThread, Action<string> notify)
@@ -51,17 +51,22 @@ internal sealed class KeepAwakeService : IDisposable
         get { lock (_gate) return _duration; }
     }
 
+    internal static bool IsExpiredAt(long nowTick, long expiresAtTick) => nowTick >= expiresAtTick;
+
+    internal static TimeSpan? RemainingAt(bool active, long? expiresAtTick, long nowTick)
+    {
+        if (!active || expiresAtTick is not { } end)
+            return null;
+        var leftMs = end - nowTick;
+        return leftMs > 0 ? TimeSpan.FromMilliseconds(leftMs) : TimeSpan.Zero;
+    }
+
     internal TimeSpan? Remaining
     {
         get
         {
             lock (_gate)
-            {
-                if (!_active || _expiresAtUtc is not { } end)
-                    return null;
-                var left = end - DateTime.UtcNow;
-                return left > TimeSpan.Zero ? left : TimeSpan.Zero;
-            }
+                return RemainingAt(_active, _expiresAtTick, Environment.TickCount64);
         }
     }
 
@@ -78,13 +83,13 @@ internal sealed class KeepAwakeService : IDisposable
             _duration = duration;
             if (duration == KeepAwakeDuration.Indefinite)
             {
-                _expiresAtUtc = null;
+                _expiresAtTick = null;
                 _timer.Change(Timeout.Infinite, Timeout.Infinite);
             }
             else
             {
                 var span = TimeSpan.FromMinutes((int)duration);
-                _expiresAtUtc = DateTime.UtcNow + span;
+                _expiresAtTick = Environment.TickCount64 + (long)span.TotalMilliseconds;
                 _timer.Change(span, Timeout.InfiniteTimeSpan);
             }
         }
@@ -103,7 +108,7 @@ internal sealed class KeepAwakeService : IDisposable
             wasActive = _active;
             _active = false;
             generation = ++_stateGeneration;
-            _expiresAtUtc = null;
+            _expiresAtTick = null;
             if (!_disposed)
                 _timer.Change(Timeout.Infinite, Timeout.Infinite);
         }
@@ -169,7 +174,7 @@ internal sealed class KeepAwakeService : IDisposable
             wasActive = _active;
             _active = false;
             generation = ++_stateGeneration;
-            _expiresAtUtc = null;
+            _expiresAtTick = null;
             _timer.Dispose();
         }
 
@@ -183,15 +188,21 @@ internal sealed class KeepAwakeService : IDisposable
         int generation;
         lock (_gate)
         {
-            if (_disposed
-                || !_active
-                || _expiresAtUtc is not { } expiry
-                || expiry > DateTime.UtcNow)
+            if (_disposed || !_active || _expiresAtTick is not { } expiry)
                 return;
+
+            var now = Environment.TickCount64;
+            if (!IsExpiredAt(now, expiry))
+            {
+                // Re-arm on an early wake so a one-shot timer can never leave keep-awake stuck on.
+                _timer.Change(expiry - now, Timeout.Infinite);
+                return;
+            }
+
             wasActive = _active;
             _active = false;
             generation = ++_stateGeneration;
-            _expiresAtUtc = null;
+            _expiresAtTick = null;
         }
 
         if (!wasActive)
