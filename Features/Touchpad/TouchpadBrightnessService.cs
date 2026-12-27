@@ -66,7 +66,30 @@ internal sealed class TouchpadBrightnessService : IDisposable
     // at startup are matched as well.
     internal static bool IsSupportedDevicePath(string devicePath)
     {
-        if (TouchpadVendorLink.GetCandidateDevices().Any(device =>
+        var allowed = TouchpadVendorLink.GetCandidateDevices();
+        string[] known;
+        lock (KnownDeviceIdsLock)
+            known = KnownDeviceIds.ToArray();
+
+        return IsSupportedDevicePath(
+            devicePath,
+            allowed,
+            known,
+            enumerateCandidatePaths: () => HidDevice.Enumerate()
+                .Where(device => allowed.Contains((device.VendorId, device.ProductId)))
+                .Where(device => device.UsagePage >= 0xFF00)
+                .Select(device => device.Path),
+            rememberPaths: RememberDeviceIds);
+    }
+
+    internal static bool IsSupportedDevicePath(
+        string devicePath,
+        IReadOnlyCollection<(ushort Vendor, ushort Product)> allowedDevices,
+        IReadOnlyCollection<string> knownPrefixes,
+        Func<IEnumerable<string>>? enumerateCandidatePaths = null,
+        Action<IEnumerable<string>>? rememberPaths = null)
+    {
+        if (allowedDevices.Any(device =>
                 devicePath.Contains($"vid_{device.Vendor:x4}", StringComparison.OrdinalIgnoreCase)
                 && devicePath.Contains($"pid_{device.Product:x4}", StringComparison.OrdinalIgnoreCase)))
             return true;
@@ -75,8 +98,29 @@ internal sealed class TouchpadBrightnessService : IDisposable
         if (prefix is null)
             return false;
 
-        lock (KnownDeviceIdsLock)
-            return KnownDeviceIds.Contains(prefix);
+        if (knownPrefixes.Contains(prefix, StringComparer.OrdinalIgnoreCase))
+            return true;
+
+        // Cold-plug I2C touchpads have no VID/PID in the interface path; if StartCore() ran
+        // before the device first appeared, learn its prefix from live candidate enumeration.
+        if (enumerateCandidatePaths is null)
+            return false;
+
+        try
+        {
+            var candidatePaths = enumerateCandidatePaths().ToArray();
+            if (candidatePaths.Length == 0)
+                return false;
+
+            rememberPaths?.Invoke(candidatePaths);
+            return candidatePaths.Any(path =>
+                string.Equals(ExtractDeviceIdPrefix(path), prefix, StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("Failed to check arrived HID device against touchpad candidates", exception);
+            return false;
+        }
     }
 
     /// <summary>

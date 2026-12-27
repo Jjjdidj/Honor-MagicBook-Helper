@@ -516,9 +516,13 @@ internal static class TouchpadVendorLink
 
             try
             {
-                _cachedDevice = FindDeviceCore();
-                _cacheValid = true;
-                return _cachedDevice;
+                var found = FindDeviceCore();
+                _cachedDevice = found;
+                if (found is not null)
+                    _cacheValid = true;
+                else
+                    _nextEnumeration = now + EnumerationRetryDelayMilliseconds;
+                return found;
             }
             catch (Exception exception)
             {
