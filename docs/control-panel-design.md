@@ -3792,3 +3792,13 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
   - 版本号与 `RELEASE_NOTES.md`：按 §5 新规则，日常开发提交不提前改 `<Version>`，待发版时统一按相对 `v3.0.0` 的提交数计算。
 - **验证边界**：待在替换运行版本后于真机查看设置页三按钮宽度、靠左滑出动画与任务栏/屏幕边缘留白（离屏测试未覆盖多屏与不同缩放比例下的实际视觉效果）。
 
+
+## 139. 审计修复第 1 批：概览快照新鲜度与恢复回退参数
+
+- **背景**：按 `verification/code-audit-2026-12-27/FIX_PLAN.md` 推进第 1 批止血与高性价比修复。控制面板侧涉及 `MPI-01`（概览页停留超 30 s 后固件读数冻结为实时值）、`MPI-02`（返回概览时 `OnVisibleChanged` 先读旧 `_state` 跳过刷新请求）与 `CC2-04`（BIOS 校色恢复二级 UAC 回退误传 `--apply-` 静默参数）。
+- **改动**：
+  - `State/HardwareSensors.cs`：抽出纯函数 `HardwareSensorSnapshot.IsFreshAt(sampledAt, utcNow)`，`IsFresh` 复用同一 30 s 窗口判定。
+  - `ControlPanel/OverviewPage.cs`：新增 `HasFreshSnapshot` 与 `ExpireIfStale` 纯函数；每秒 `_systemTimer.Tick` 仅在缓存 `_state` 跨过 30 s 窗口时轻量重读 `DeviceState.Read()`（不调用 `RefreshRateController.Query()`），确认仍过期后清空固件读数、检查任务绑定并触发一次 `RequestSensorRefreshIfStale()`（避免失败后每 5 s 反复刷特权任务）；`RequestSensorRefreshIfStale()` 先按 `HasFreshSnapshot` 校验并重读 `DeviceState.Read()`，使 `OnVisibleChanged` 在 `ShowPage` 调用 `RefreshState()` 之前也能识别过期快照并避免托盘刚刷新后的重复请求；`UpdateSensorValues()` 统一经过 `ExpireIfStale` 绘制。
+  - `Features/EyeCare/EyeCarePage.cs`：`RestoreBiosColorProfileAsync` 传给 `HardwareCommand.ApplyInlineAsync` 的参数改为 `BiosColorCalibration.RestoreInteractiveArgument`（`--set-bios-color-profile`），确保二级 UAC 回退展示具体 BIOS 错误并顺带注册任务。
+  - 同期第 1 批其他非面板修复：`CI-F01`（排除 `media_work\**`）、`CI-F02`（CI 版本正则精确边界）、`PH-01`/`CSB-03`（电池报告固定路径 + 系统工具绝对路径）、`PH-05`/`RS-F7`（`TryParseDefined` 拒未定义数值与逗号组合 + 默认分支抛 `ArgumentOutOfRangeException`）、`BC-REP-01`（启用 DPS 改为 120 s 长超时）、`DR-F09`（取消重抛前观察 `driverTask`）、`KA-05`（保持亮屏改用单调时钟 `Environment.TickCount64` 并在早醒时重排定时器）。
+- **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 32 个套件（含新增 `Batch1AuditFixes`）通过，Debug DLL 已确认不含 `DshRec`，`CI-F02` 正则已通过正负例验证。概览页停留超 30 s 自动重读与切回概览页恢复仍待在替换运行版本后于真机目视确认。
