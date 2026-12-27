@@ -286,7 +286,7 @@ internal sealed class EyeCarePage : ControlPanelPage
         {
             var (outcome, error) = await HardwareCommand.ApplyInlineAsync(
                 PrivilegedHardware.TryRunBiosColorProfileRestoreTaskAsync,
-                BiosColorCalibration.RestoreArgument,
+                BiosColorCalibration.RestoreInteractiveArgument,
                 "restore");
             if (IsDisposed)
                 return;
