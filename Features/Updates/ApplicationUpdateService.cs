@@ -156,6 +156,7 @@ internal sealed class ApplicationUpdateService
     private static readonly object ProxiedHttpLock = new();
     private static HttpClient? _proxiedHttp;
     private static Uri? _proxiedHttpFor;
+    private static string? _proxiedHttpOverrides;
 
     private static string UpdateRoot => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -433,45 +434,52 @@ internal sealed class ApplicationUpdateService
     /// </summary>
     private static async Task<HttpResponseMessage> GetAsync(Uri url, CancellationToken cancellationToken)
     {
-        var proxy = SystemProxyRoute.Read(url);
-        if (proxy is not null && !await SystemProxyRoute.IsListeningAsync(proxy, ProxyProbeTimeout))
+        var route = SystemProxyRoute.ReadSettings(url);
+        if (route is not null && !await SystemProxyRoute.IsListeningAsync(route.Proxy, ProxyProbeTimeout))
         {
-            AppLog.Info($"Nothing listens on the system proxy {proxy}; update requests connect directly");
-            proxy = null;
+            AppLog.Info($"Nothing listens on the system proxy {route.Proxy}; update requests connect directly");
+            route = null;
         }
 
-        if (proxy is null)
+        if (route is null)
             return await DirectHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
 
         try
         {
             using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             attempt.CancelAfter(ProxyAttemptTimeout);
-            AppLog.Info($"Update request to {url.Host} goes through the system proxy {proxy}");
-            return await ProxiedHttp(proxy)
+            // Keep the full bypass table on the client so every redirect hop is evaluated
+            // independently (e.g. github.com bypassed while release-assets goes via proxy).
+            AppLog.Info(route.IsBypassed(url)
+                ? $"Update request to {url.Host} bypasses the system proxy {route.Proxy} (redirects remain proxy-aware)"
+                : $"Update request to {url.Host} goes through the system proxy {route.Proxy}");
+            return await ProxiedHttp(route)
                 .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, attempt.Token);
         }
         catch (Exception exception) when (SystemProxyRoute.IsConnectionFailure(exception, cancellationToken))
         {
-            AppLog.Info($"The system proxy {proxy} did not answer ({exception.GetType().Name}: "
+            AppLog.Info($"The system proxy {route.Proxy} did not answer ({exception.GetType().Name}: "
                 + $"{exception.Message}); retrying directly");
             return await DirectHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         }
     }
 
     /// <summary>
-    /// One client per proxy address, kept for the process. The previous one is left to the
-    /// garbage collector instead of being disposed: a download may still be reading its
-    /// response body, and the address changes at most a handful of times per session.
+    /// One client per proxy address and bypass rule set, kept for the process. The previous
+    /// one is left to the garbage collector instead of being disposed: a download may still
+    /// be reading its response body, and the settings change at most a handful of times.
     /// </summary>
-    private static HttpClient ProxiedHttp(Uri proxy)
+    private static HttpClient ProxiedHttp(SystemProxyRoute route)
     {
         lock (ProxiedHttpLock)
         {
-            if (_proxiedHttp is null || !Equals(_proxiedHttpFor, proxy))
+            if (_proxiedHttp is null
+                || !Equals(_proxiedHttpFor, route.Proxy)
+                || !string.Equals(_proxiedHttpOverrides, route.Overrides, StringComparison.OrdinalIgnoreCase))
             {
-                _proxiedHttp = CreateHttpClient(new WebProxy(proxy));
-                _proxiedHttpFor = proxy;
+                _proxiedHttp = CreateHttpClient(route);
+                _proxiedHttpFor = route.Proxy;
+                _proxiedHttpOverrides = route.Overrides;
             }
 
             return _proxiedHttp;
@@ -563,27 +571,99 @@ internal sealed class ApplicationUpdateService
     private async Task ApplyUpdateAsync(string downloadedPath, string sha256, CancellationToken cancellationToken)
     {
         var targetPath = ResolveTargetPath();
-        var backupPath = ChooseBackupPath(targetPath);
+        var versionText = CurrentVersion.ToString(3);
+        var defaultBackupPath = $"{targetPath}.{versionText}{BackupSuffix}";
+        string? restoreBackupPath = null;
 
-        if (!TryReplaceInPlace(downloadedPath, targetPath, backupPath))
-            await ReplaceElevatedAsync(downloadedPath, targetPath, backupPath, sha256, cancellationToken);
+        // Restore any orphaned backup BEFORE ChooseBackupPath deletes the default .old file;
+        // otherwise retrying after an interrupted replace can erase the only copy of the old exe.
+        var restoreCandidate = FindRestoreCandidate(
+            targetPath,
+            defaultBackupPath,
+            File.Exists,
+            EnumerateBackups);
+        if (restoreCandidate is not null)
+        {
+            try
+            {
+                File.Move(restoreCandidate, targetPath);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Protected folder: keep the backup intact and let the elevated script restore it first.
+                restoreBackupPath = restoreCandidate;
+            }
+            catch (Exception exception)
+            {
+                AppLog.Error("Could not restore the previous application build before updating", exception);
+                throw;
+            }
+        }
+
+        var backupPath = restoreBackupPath is not null
+            ? restoreBackupPath
+            : SelectBackupPath(
+                targetPath,
+                versionText,
+                Environment.TickCount64.ToString("x", CultureInfo.InvariantCulture),
+                targetExists: File.Exists(targetPath),
+                tryDelete: TryDeleteFileReturn,
+                exists: File.Exists);
+
+        if (restoreBackupPath is not null || !TryReplaceInPlace(downloadedPath, targetPath, backupPath))
+            await ReplaceElevatedAsync(downloadedPath, targetPath, backupPath, sha256, restoreBackupPath, cancellationToken);
 
         HideBackup(backupPath);
         TryDeleteDirectory(Path.GetDirectoryName(downloadedPath));
     }
 
-    /// <summary>
-    /// The name for the previous build. The version is usually enough, but if the file from the previous
-    /// update is still in use, we take a unique name - otherwise the rename
-    /// would fail and the application would request administrator rights for nothing.
-    /// </summary>
-    private string ChooseBackupPath(string targetPath)
+    internal static string? FindRestoreCandidate(
+        string targetPath,
+        string defaultBackupPath,
+        Func<string, bool> exists,
+        Func<string, IEnumerable<string>> enumerateBackups)
     {
-        var backupPath = $"{targetPath}.{CurrentVersion.ToString(3)}{BackupSuffix}";
-        TryDeleteFile(backupPath);
-        return File.Exists(backupPath)
-            ? $"{targetPath}.{CurrentVersion.ToString(3)}-{Environment.TickCount64:x}{BackupSuffix}"
-            : backupPath;
+        if (exists(targetPath))
+            return null;
+        if (exists(defaultBackupPath))
+            return defaultBackupPath;
+        return enumerateBackups(targetPath).FirstOrDefault(exists);
+    }
+
+    internal static string SelectBackupPath(
+        string targetPath,
+        string versionText,
+        string tickSuffix,
+        bool targetExists,
+        Func<string, bool> tryDelete,
+        Func<string, bool> exists)
+    {
+        var defaultBackupPath = $"{targetPath}.{versionText}{BackupSuffix}";
+        if (!targetExists)
+            return exists(defaultBackupPath)
+                ? $"{targetPath}.{versionText}-{tickSuffix}{BackupSuffix}"
+                : defaultBackupPath;
+
+        _ = tryDelete(defaultBackupPath);
+        return exists(defaultBackupPath)
+            ? $"{targetPath}.{versionText}-{tickSuffix}{BackupSuffix}"
+            : defaultBackupPath;
+    }
+
+    private static IEnumerable<string> EnumerateBackups(string targetPath)
+    {
+        var directory = Path.GetDirectoryName(targetPath);
+        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
+            return [];
+        return Directory.EnumerateFiles(directory, $"{Path.GetFileName(targetPath)}.*{BackupSuffix}")
+            .OrderByDescending(path => File.GetLastWriteTimeUtc(path))
+            .ToArray();
+    }
+
+    private static bool TryDeleteFileReturn(string path)
+    {
+        TryDeleteFile(path);
+        return !File.Exists(path);
     }
 
     private static string ResolveTargetPath()
@@ -650,12 +730,18 @@ internal sealed class ApplicationUpdateService
         string targetPath,
         string backupPath,
         string sha256,
+        string? restoreBackupPath,
         CancellationToken cancellationToken)
     {
         static string PsLiteral(string value) => "'" + value.Replace("'", "''") + "'";
         var tempPath = targetPath + TempSuffix;
+        var restoreClause = restoreBackupPath is null
+            ? string.Empty
+            : $"if (-not (Test-Path -LiteralPath {PsLiteral(targetPath)}) -and (Test-Path -LiteralPath {PsLiteral(restoreBackupPath)})) {{ Move-Item -LiteralPath {PsLiteral(restoreBackupPath)} -Destination {PsLiteral(targetPath)} -Force }};"
+                + $"if (-not (Test-Path -LiteralPath {PsLiteral(targetPath)})) {{ throw 'missing-target' }};";
         var script = "$ErrorActionPreference='Stop';"
             + "try {"
+            + restoreClause
             + $"Copy-Item -LiteralPath {PsLiteral(downloadedPath)} -Destination {PsLiteral(tempPath)} -Force;"
             + $"if ((Get-FileHash -LiteralPath {PsLiteral(tempPath)} -Algorithm SHA256).Hash -ne {PsLiteral(sha256.ToUpperInvariant())}) {{ throw 'hash' }};"
             + $"Move-Item -LiteralPath {PsLiteral(targetPath)} -Destination {PsLiteral(backupPath)} -Force;"

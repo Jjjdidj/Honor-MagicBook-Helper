@@ -19,12 +19,29 @@ namespace HonorMagicBookHelper;
 /// Only the decisions live here - no HTTP client, no sockets beyond one loopback probe - so
 /// <c>verify.ps1</c> can exercise them without a network.
 /// </summary>
-internal static class SystemProxyRoute
+internal sealed class SystemProxyRoute : IWebProxy
 {
     internal const string InternetSettingsKey = @"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
 
-    /// <summary>The proxy to use for this target, or null when the request should go direct.</summary>
-    internal static Uri? Read(Uri target)
+    private readonly Uri _proxy;
+    private readonly string? _overrides;
+
+    internal SystemProxyRoute(Uri proxy, string? overrides)
+    {
+        _proxy = proxy;
+        _overrides = overrides;
+    }
+
+    public ICredentials? Credentials { get; set; }
+    internal Uri Proxy => _proxy;
+    internal string? Overrides => _overrides;
+
+    public Uri? GetProxy(Uri destination) => IsBypassed(destination) ? destination : _proxy;
+
+    public bool IsBypassed(Uri host) => IsBypassed(_overrides, host);
+
+    /// <summary>The proxy settings for all hops, or null when the system proxy is disabled/PAC/SOCKS.</summary>
+    internal static SystemProxyRoute? ReadSettings(Uri sampleTarget)
     {
         try
         {
@@ -43,10 +60,11 @@ internal static class SystemProxyRoute
             if (key.GetValue("ProxyEnable") is not { } enabled || !IsEnabledValue(enabled))
                 return null;
 
-            if (IsBypassed(key.GetValue("ProxyOverride") as string, target))
+            var proxy = ParseProxyServer(key.GetValue("ProxyServer") as string, sampleTarget);
+            if (proxy is null)
                 return null;
 
-            return ParseProxyServer(key.GetValue("ProxyServer") as string, target);
+            return new SystemProxyRoute(proxy, key.GetValue("ProxyOverride") as string);
         }
         catch (Exception exception)
         {
@@ -54,6 +72,13 @@ internal static class SystemProxyRoute
             AppLog.Info($"Could not read the system proxy settings: {exception.Message}");
             return null;
         }
+    }
+
+    /// <summary>The proxy to use for this target, or null when the request should go direct.</summary>
+    internal static Uri? Read(Uri target)
+    {
+        var settings = ReadSettings(target);
+        return settings is null || settings.IsBypassed(target) ? null : settings.Proxy;
     }
 
     /// <summary>
