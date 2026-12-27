@@ -85,6 +85,7 @@ internal static class VerifyMain
         Run("Batch3AuditFixes", VerifyBatch3AuditFixes);
         Run("Batch4AuditFixes", VerifyBatch4AuditFixes);
         Run("Batch5AuditFixes", VerifyBatch5AuditFixes);
+        Run("Batch6AuditFixes", VerifyBatch6AuditFixes);
 
         Console.WriteLine($"ALL {_passed} VERIFICATION SUITES PASSED.");
         return 0;
@@ -1713,7 +1714,29 @@ internal static class VerifyMain
         Assert(AmdAdlWhitePoint.SelectRemapKeyForDisplay(duplicateSaved, duplicateSecond, duplicateCurrentKeys) is null,
             "Second duplicate-identity display does not steal a backup at another current display's key");
         duplicateSaved[(0, 1)] = SavedAdl("A", 0, 1);
-        AssertEqual(duplicateSaved.Count, 2, "Duplicate-identity displays keep one backup each");
+        // CI-F04 / HB-F03: verify production key retention instead of counting test inserts.
+        var keptDupKeys = AmdAdlWhitePoint.SelectSavedKeysToKeepForApply(
+            duplicateSaved,
+            [duplicateFirst, duplicateSecond],
+            duplicateCurrentKeys);
+        Assert(keptDupKeys.Contains((0, 1)) && keptDupKeys.Contains((0, 2)) && keptDupKeys.Count == 2,
+            "CI-F04: duplicate-identity displays keep both own backup keys");
+
+        var renumberedSaved = new Dictionary<(int AdapterIndex, int DisplayIndex), AmdAdlWhitePoint.SavedDisplay>
+        {
+            [(0, 1)] = SavedAdl("A", 0, 1),
+            [(0, 2)] = SavedAdl("A", 0, 2)
+        };
+        var renumberedTargets = new[]
+        {
+            new AmdAdlWhitePoint.EnumeratedDisplay(0, 3, "A", true),
+            new AmdAdlWhitePoint.EnumeratedDisplay(0, 4, "A", true)
+        };
+        var renumberedCurrent = new HashSet<(int AdapterIndex, int DisplayIndex)> { (0, 3), (0, 4) };
+        var keptRenumbered = AmdAdlWhitePoint.SelectSavedKeysToKeepForApply(
+            renumberedSaved, renumberedTargets, renumberedCurrent);
+        Assert(keptRenumbered.Contains((0, 1)) && keptRenumbered.Contains((0, 2)) && keptRenumbered.Count == 2,
+            "HB-F03: two renumbered duplicate-identity displays claim distinct backup keys");
 
         var staleKeySaved = new Dictionary<(int AdapterIndex, int DisplayIndex), AmdAdlWhitePoint.SavedDisplay>
         {
@@ -3170,6 +3193,38 @@ internal static class VerifyMain
         Assert(KeepAwakeService.ShouldEmitExpiryEffects(3, 3, false), "KA-04: current inactive expiry emits effects");
         Assert(!KeepAwakeService.ShouldEmitExpiryEffects(3, 4, false), "KA-04: superseded generation skips effects");
         Assert(!KeepAwakeService.ShouldEmitExpiryEffects(3, 4, true), "KA-04: restarted session skips effects");
+    }
+
+    private static void VerifyBatch6AuditFixes()
+    {
+        // HWD-01 / HWD-04 / HWD-10: GammaRamp outcome classification distinguishes write failure from HDR mismatch.
+        AssertEqual(GammaRamp.ClassifyApplyResult(0, 0, 0), GammaRampOutcome.NoDisplay, "HWD-04: 0 screens is NoDisplay");
+        AssertEqual(GammaRamp.ClassifyApplyResult(2, 1, 1), GammaRampOutcome.WriteFailed, "HWD-04: 1 DC/Set failure is WriteFailed");
+        AssertEqual(GammaRamp.ClassifyApplyResult(2, 0, 1), GammaRampOutcome.Unsupported, "HWD-01: readback mismatch is Unsupported");
+        AssertEqual(GammaRamp.ClassifyApplyResult(2, 0, 2), GammaRampOutcome.Applied, "HWD-04: all verified is Applied");
+        Assert(!string.Equals(
+            EyeCareService.DescribeGammaFailure(GammaRampOutcome.WriteFailed),
+            EyeCareService.DescribeGammaFailure(GammaRampOutcome.Unsupported),
+            StringComparison.Ordinal), "HWD-10: write failure does not reuse HDR/ACM message");
+
+        // DI-D7: NormalizeRates keeps 24 Hz and 25 Hz distinct while folding NTSC twins.
+        var keptVideoRates = RefreshRateController.NormalizeRates([24u, 25u, 30u, 59u, 60u, 119u, 120u, 239u, 240u]);
+        Assert(keptVideoRates.SequenceEqual([24u, 25u, 30u, 60u, 120u, 240u]),
+            "DI-D7: 24/25 kept while NTSC twins folded");
+
+        // DI-D5: batch DDC aggregation preserves failure when a later display succeeds.
+        var (aggFail, aggErr) = ExternalBrightnessService.AggregateBatchWriteResult(anyFailure: true, firstError: "timeout");
+        AssertEqual(aggFail, 0, "DI-D5: any failure yields failed aggregate");
+        AssertEqual(aggErr, "timeout", "DI-D5: first failure message preserved");
+        var (aggOk, okErr) = ExternalBrightnessService.AggregateBatchWriteResult(anyFailure: false, firstError: null);
+        AssertEqual(aggOk, 1, "DI-D5: all success yields success aggregate");
+        AssertEqual(okErr, (string?)null, "DI-D5: success has no error");
+
+        // HWD-07: coarse 0..10 DDC range accepts nearest representable raw step (45% -> raw 4 -> 40%).
+        Assert(ExternalMonitorBrightness.IsReadbackAccepted(45, 4, 0, 10), "HWD-07: coarse 0..10 accepts nearest raw step");
+        Assert(!ExternalMonitorBrightness.IsReadbackAccepted(45, 2, 0, 10), "HWD-07: coarse 0..10 rejects distant step");
+        Assert(ExternalMonitorBrightness.IsReadbackAccepted(50, 50, 0, 100), "HWD-07: 0..100 exact match accepted");
+        Assert(!ExternalMonitorBrightness.IsReadbackAccepted(50, 45, 0, 100), "HWD-07: 0..100 5% error rejected");
     }
 }
 '@
