@@ -83,6 +83,7 @@ internal static class VerifyMain
         Run("Batch1AuditFixes", VerifyBatch1AuditFixes);
         Run("Batch2AuditFixes", VerifyBatch2AuditFixes);
         Run("Batch3AuditFixes", VerifyBatch3AuditFixes);
+        Run("Batch4AuditFixes", VerifyBatch4AuditFixes);
 
         Console.WriteLine($"ALL {_passed} VERIFICATION SUITES PASSED.");
         return 0;
@@ -2855,6 +2856,249 @@ internal static class VerifyMain
         // RS-F6: large sampling gap triggers baseline reset.
         Assert(!SystemStateReader.ShouldResetForGap(1_000), "RS-F6: 1s gap keeps baseline");
         Assert(SystemStateReader.ShouldResetForGap(600_000), "RS-F6: 10m gap resets baseline");
+    }
+
+    private static void VerifyBatch4AuditFixes()
+    {
+        // CSB-01: DriverArchive rejects symlink/reparse attributes and refuses overwriting existing files.
+        Assert(DriverArchive.IsUnsafeEntryAttributes(unchecked((int)0xA1FF0000)), "CSB-01: Unix symlink rejected");
+        Assert(DriverArchive.IsUnsafeEntryAttributes((int)System.IO.FileAttributes.ReparsePoint), "CSB-01: Windows reparse point rejected");
+        Assert(!DriverArchive.IsUnsafeEntryAttributes(unchecked((int)0x81A40000)), "CSB-01: regular Unix file allowed");
+        Assert(!DriverArchive.IsUnsafeEntryAttributes((int)System.IO.FileAttributes.Archive), "CSB-01: regular Windows file allowed");
+
+        var csbDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "HonorCsb01_" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(csbDir);
+        try
+        {
+            var zipPath = System.IO.Path.Combine(csbDir, "sample.zip");
+            using (var zip = System.IO.Compression.ZipFile.Open(zipPath, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                var entry = zip.CreateEntry("driver.inf");
+                using var s = entry.Open();
+                s.Write(System.Text.Encoding.UTF8.GetBytes("data"));
+            }
+            var destDir = System.IO.Path.Combine(csbDir, "out");
+            System.IO.Directory.CreateDirectory(destDir);
+            System.IO.File.WriteAllText(System.IO.Path.Combine(destDir, "driver.inf"), "existing");
+            var overwriteThrew = false;
+            try { DriverArchive.Extract(zipPath, destDir); }
+            catch (System.IO.IOException) { overwriteThrew = true; }
+            Assert(overwriteThrew, "CSB-01: CreateNew refuses to overwrite existing file");
+            AssertEqual(System.IO.File.ReadAllText(System.IO.Path.Combine(destDir, "driver.inf")), "existing",
+                "CSB-01: pre-existing file untouched");
+
+            // Symlink entry is rejected before creating output file.
+            var symZip = System.IO.Path.Combine(csbDir, "sym.zip");
+            using (var zip = System.IO.Compression.ZipFile.Open(symZip, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                var entry = zip.CreateEntry("link");
+                entry.ExternalAttributes = unchecked((int)0xA1FF0000);
+                using var s = entry.Open();
+                s.Write(System.Text.Encoding.UTF8.GetBytes("target"));
+            }
+            var symDest = System.IO.Path.Combine(csbDir, "symout");
+            System.IO.Directory.CreateDirectory(symDest);
+            var symThrew = false;
+            try { DriverArchive.Extract(symZip, symDest); }
+            catch (System.IO.InvalidDataException) { symThrew = true; }
+            Assert(symThrew, "CSB-01: symlink zip entry rejected");
+            Assert(!System.IO.File.Exists(System.IO.Path.Combine(symDest, "link")), "CSB-01: symlink entry not extracted");
+
+            // DR-F06: shared ExtractionBudget fails across multiple nested zips whose sum exceeds the budget.
+            var nestedRoot = System.IO.Path.Combine(csbDir, "nested");
+            System.IO.Directory.CreateDirectory(nestedRoot);
+            for (var i = 0; i < 2; i++)
+            {
+                var innerZip = System.IO.Path.Combine(nestedRoot, $"part{i}.zip");
+                using var zip = System.IO.Compression.ZipFile.Open(innerZip, System.IO.Compression.ZipArchiveMode.Create);
+                var entry = zip.CreateEntry("blob.bin");
+                using var s = entry.Open();
+                s.Write(new byte[60]);
+            }
+            var sharedBudget = new DriverArchive.ExtractionBudget(maxTotalBytes: 100);
+            var budgetThrew = false;
+            try { DriverUpdateService.ExtractNestedArchivesSafely(nestedRoot, sharedBudget); }
+            catch (System.IO.InvalidDataException) { budgetThrew = true; }
+            Assert(budgetThrew, "DR-F06: combined nested zip bytes exceeding shared budget throws");
+            Assert(sharedBudget.TotalBytes > 100, "DR-F06: budget tracked combined bytes across zips");
+        }
+        finally
+        {
+            try { System.IO.Directory.Delete(csbDir, recursive: true); } catch { }
+        }
+
+        // DR-F11: transfer lock liveness rejects dead and recycled PIDs.
+        var baseTime = new DateTime(2026, 12, 27, 10, 0, 0, DateTimeKind.Utc);
+        Assert(DriverTransferService.IsTransferLockActive(42, baseTime, _ => baseTime.AddSeconds(1)),
+            "DR-F11: matching live PID start time is active");
+        Assert(!DriverTransferService.IsTransferLockActive(42, baseTime, _ => null),
+            "DR-F11: dead PID is inactive");
+        Assert(!DriverTransferService.IsTransferLockActive(42, baseTime, _ => baseTime.AddMinutes(10)),
+            "DR-F11: recycled PID with distant start time is inactive");
+        Assert(!DriverTransferService.IsTransferLockActive(0, baseTime, _ => baseTime),
+            "DR-F11: zero PID is inactive");
+
+        // DR-F12: trusted owner SIDs and authoritative exit-code check.
+        var adminSid = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid, null);
+        var sysSid = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null);
+        var usersSid = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinUsersSid, null);
+        Assert(DriverTransferService.IsTrustedOwnerSid(adminSid), "DR-F12: Administrators trusted");
+        Assert(DriverTransferService.IsTrustedOwnerSid(sysSid), "DR-F12: SYSTEM trusted");
+        Assert(!DriverTransferService.IsTrustedOwnerSid(usersSid), "DR-F12: Users untrusted");
+        Assert(!DriverTransferService.IsTrustedOwnerSid(null), "DR-F12: null owner untrusted");
+
+        var startUtc = new DateTime(2026, 12, 27, 10, 0, 0, DateTimeKind.Utc);
+        var forgedSuccess = new DriverTransferResult(true, 10, false, null, startUtc.AddSeconds(1));
+        Assert(!DriverTransferService.ShouldAcceptResult(forgedSuccess, processExitCode: 1, startUtc),
+            "DR-F12: success JSON rejected when exit code is non-zero");
+        Assert(DriverTransferService.ShouldAcceptResult(forgedSuccess, processExitCode: 0, startUtc),
+            "DR-F12: success JSON accepted when exit code is zero");
+        Assert(!DriverTransferService.ShouldAcceptResult(forgedSuccess with { WrittenAtUtc = startUtc.AddSeconds(-1) }, 0, startUtc),
+            "DR-F12: stale JSON rejected");
+        Assert(DriverTransferService.ShouldAcceptResult(new DriverTransferResult(false, 0, false, "err", startUtc.AddSeconds(1)), 1, startUtc),
+            "DR-F12: failure JSON accepted with failing exit code");
+
+        // SV-F01 / SV-F03 / SV-F04: uninstall cleanup refuses when any in-flight work is active.
+        Assert(!UninstallService.HasInFlightWork(false, false, false), "SV: idle allows uninstall");
+        Assert(UninstallService.HasInFlightWork(true, false, false), "SV-F03: pending command blocks uninstall");
+        Assert(UninstallService.HasInFlightWork(false, true, false), "SV-F01: applying update blocks uninstall");
+        Assert(UninstallService.HasInFlightWork(false, false, true), "SV-F04: active transfer blocks uninstall");
+
+        // DR-F01: restore candidate discovery runs before deleting backups.
+        var target = @"C:\Apps\Honor.exe";
+        var defOld = @"C:\Apps\Honor.exe.3.1.0.old";
+        var uniqOld = @"C:\Apps\Honor.exe.3.1.0-abc.old";
+        AssertEqual(ApplicationUpdateService.FindRestoreCandidate(target, defOld, p => p == target || p == defOld, _ => [defOld]),
+            (string?)null, "DR-F01: existing target needs no restore");
+        AssertEqual(ApplicationUpdateService.FindRestoreCandidate(target, defOld, p => p == defOld, _ => [uniqOld]),
+            defOld, "DR-F01: missing target prefers default .old");
+        AssertEqual(ApplicationUpdateService.FindRestoreCandidate(target, defOld, p => p == uniqOld, _ => [uniqOld]),
+            uniqOld, "DR-F01: missing target falls back to unique .old");
+
+        var deletedPaths = new List<string>();
+        var keptOnMissing = ApplicationUpdateService.SelectBackupPath(
+            target, "3.1.0", "ff", targetExists: false,
+            tryDelete: p => { deletedPaths.Add(p); return true; },
+            exists: p => p == defOld);
+        AssertEqual(deletedPaths.Count, 0, "DR-F01: missing target must never delete default backup");
+        AssertEqual(keptOnMissing, @"C:\Apps\Honor.exe.3.1.0-ff.old", "DR-F01: missing target picks unique backup name");
+
+        var chosenNormal = ApplicationUpdateService.SelectBackupPath(
+            target, "3.1.0", "ff", targetExists: true,
+            tryDelete: p => { deletedPaths.Add(p); return true; },
+            exists: _ => false);
+        AssertEqual(deletedPaths.Count, 1, "DR-F01: existing target cleans old default backup");
+        AssertEqual(chosenNormal, defOld, "DR-F01: existing target reuses default backup name");
+
+        var chosenLocked = ApplicationUpdateService.SelectBackupPath(
+            target, "3.1.0", "ff", targetExists: true,
+            tryDelete: _ => false,
+            exists: p => p == defOld);
+        AssertEqual(chosenLocked, @"C:\Apps\Honor.exe.3.1.0-ff.old", "DR-F01: locked default backup picks unique name");
+
+        // DR-F10: SystemProxyRoute evaluates bypass rules per redirect hop.
+        var route = new SystemProxyRoute(new Uri("http://127.0.0.1:7890"), "github.com");
+        Assert(route.IsBypassed(new Uri("https://github.com/releases")), "DR-F10: first hop bypassed");
+        Assert(!route.IsBypassed(new Uri("https://release-assets.githubusercontent.com/asset")), "DR-F10: redirected asset hop NOT bypassed");
+        AssertEqual(route.GetProxy(new Uri("https://release-assets.githubusercontent.com/asset")),
+            new Uri("http://127.0.0.1:7890"), "DR-F10: redirected hop gets proxy");
+
+        // DR-F03: TryParsePlatformResponse distinguishes valid empty response from rejections/malformed JSON.
+        using (var okDoc = System.Text.Json.JsonDocument.Parse("{\"status\":\"0\",\"components\":[]}"))
+            Assert(DriverUpdateService.TryParsePlatformResponse(okDoc.RootElement, out _, out _), "DR-F03: valid empty accepted");
+        foreach (var badJson in new[]
+        {
+            "[]",
+            "{\"components\":[]}",
+            "{\"status\":\"1\",\"components\":[]}",
+            "{\"status\":0,\"components\":[]}",
+            "{\"status\":null,\"components\":[]}",
+            "{\"status\":\"0\"}",
+            "{\"status\":\"0\",\"components\":null}",
+            "{\"status\":\"0\",\"components\":{}}"
+        })
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(badJson);
+            Assert(!DriverUpdateService.TryParsePlatformResponse(doc.RootElement, out _, out var reason) && !string.IsNullOrEmpty(reason),
+                $"DR-F03: rejected malformed JSON {badJson}");
+        }
+
+        // DR-F02: partial coverage does not mark unanswered components as fully checked/updated.
+        var reqComps = new[]
+        {
+            new DriverComponent(23, "bios", "BIOS", "1.0", "BIOS"),
+            new DriverComponent(10, "gpu", "GPU", "2.0", "DRV")
+        };
+        var answeredPartial = DriverUpdateService.CollectAnsweredComponentIds([10]);
+        Assert(!DriverUpdateService.AreAllComponentsAnswered(reqComps, answeredPartial), "DR-F02: missing BIOS is not fully answered");
+        Assert(DriverUpdateService.AreAllComponentsAnswered(reqComps, DriverUpdateService.CollectAnsweredComponentIds([10, 23])),
+            "DR-F02: all requested components answered");
+        Assert(!DriverUpdateService.ShouldPaintRowAsUpdated(locallyReadable: true, updateAvailable: false, componentAnswered: false, fullyChecked: false),
+            "DR-F02: unanswered row must not paint green");
+        Assert(DriverUpdateService.ShouldPaintRowAsUpdated(locallyReadable: true, updateAvailable: false, componentAnswered: true, fullyChecked: false),
+            "DR-F02: answered row paints green even on partial check");
+        Assert(!DriverUpdateService.ShouldPaintRowAsUpdated(locallyReadable: false, updateAvailable: false, componentAnswered: true, fullyChecked: true),
+            "DR-F02: unreadable local version never paints green");
+        Assert(!DriverUpdateService.ShouldPaintRowAsUpdated(locallyReadable: true, updateAvailable: true, componentAnswered: true, fullyChecked: true),
+            "DR-F02: row with update never paints green");
+
+        // DR-F04: CopyFileAtomically leaves existing destination untouched on copy/replace failure and cleans temp files.
+        var atomDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "HonorAtom_" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(atomDir);
+        try
+        {
+            var src = System.IO.Path.Combine(atomDir, "src.bin");
+            var dst = System.IO.Path.Combine(atomDir, "dst.bin");
+            var newDst = System.IO.Path.Combine(atomDir, "new.bin");
+            System.IO.File.WriteAllText(src, "NEW_CONTENT");
+            System.IO.File.WriteAllText(dst, "OLD_CONTENT");
+
+            var copyFailThrew = false;
+            try
+            {
+                DriverUpdateService.CopyFileAtomically(src, dst,
+                    copyAction: (_, tmp) => { System.IO.File.WriteAllText(tmp, "HALF"); throw new System.IO.IOException("disk"); });
+            }
+            catch (System.IO.IOException) { copyFailThrew = true; }
+            Assert(copyFailThrew && System.IO.File.ReadAllText(dst) == "OLD_CONTENT", "DR-F04: copy failure keeps original");
+            AssertEqual(System.IO.Directory.GetFiles(atomDir, "*.tmp").Length, 0, "DR-F04: temp deleted after copy failure");
+
+            var replaceFailThrew = false;
+            try
+            {
+                DriverUpdateService.CopyFileAtomically(src, dst,
+                    replaceAction: (_, _) => throw new System.IO.IOException("replace failed"));
+            }
+            catch (System.IO.IOException) { replaceFailThrew = true; }
+            Assert(replaceFailThrew && System.IO.File.ReadAllText(dst) == "OLD_CONTENT", "DR-F04: replace failure keeps original");
+            AssertEqual(System.IO.Directory.GetFiles(atomDir, "*.tmp").Length, 0, "DR-F04: temp deleted after replace failure");
+
+            var newFailThrew = false;
+            try
+            {
+                DriverUpdateService.CopyFileAtomically(src, newDst,
+                    copyAction: (_, tmp) => { System.IO.File.WriteAllText(tmp, "HALF"); throw new System.IO.IOException("disk"); });
+            }
+            catch (System.IO.IOException) { newFailThrew = true; }
+            Assert(newFailThrew && !System.IO.File.Exists(newDst), "DR-F04: new target failure leaves no half file");
+            AssertEqual(System.IO.Directory.GetFiles(atomDir, "*.tmp").Length, 0, "DR-F04: temp deleted after new target failure");
+
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            var cancelThrew = false;
+            try { DriverUpdateService.CopyFileAtomically(src, dst, cancellationToken: cts.Token); }
+            catch (OperationCanceledException) { cancelThrew = true; }
+            Assert(cancelThrew && System.IO.File.ReadAllText(dst) == "OLD_CONTENT", "DR-F04: cancel keeps original");
+            AssertEqual(System.IO.Directory.GetFiles(atomDir, "*.tmp").Length, 0, "DR-F04: temp deleted after cancel");
+
+            DriverUpdateService.CopyFileAtomically(src, dst);
+            AssertEqual(System.IO.File.ReadAllText(dst), "NEW_CONTENT", "DR-F04: atomic replace updates target");
+            AssertEqual(System.IO.Directory.GetFiles(atomDir, "*.tmp").Length, 0, "DR-F04: temp deleted after success");
+        }
+        finally
+        {
+            try { System.IO.Directory.Delete(atomDir, recursive: true); } catch { }
+        }
     }
 }
 '@
