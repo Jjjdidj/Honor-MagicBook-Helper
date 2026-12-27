@@ -3838,3 +3838,19 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
     - `Infrastructure/PanelSlideAnimator.cs`（`MPI-09`）：`Start()` 改为先写 `_origin` 再递增 `_generation`。
     - `State/SystemStateReader.cs`、`ControlPanel/OverviewPage.cs`（`RS-F6`）：可见采样会话开始时调用 `SystemSensors.ResetBaselines()`，并增加 `ShouldResetForGap` 兜底长间隔基线重建。
 - **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 34 个套件（含新增 `Batch3AuditFixes`）通过。混合 DPI 双屏菜单/壁纸格渲染、全屏 layered 通知失败分支、深浅主题开关/徽标视觉观感、读屏器实际朗读与俄语最小浮动窗排版仍待真机目视/工具核验。
+
+## 142. 审计修复第 4 批：自更新、卸载清理互斥与驱动传输/下载加固（16 条）
+
+- **背景**：按 `verification/code-audit-2026-12-27/FIX_PLAN.md` 完成第 4 批全部 16 条（组合 3 `SV-F01`/`SV-F03`/`SV-F04`、组合 5 `DR-F02`/`DR-F03`、`DR-F01`、`DR-F04`–`DR-F08`、`DR-F10`–`DR-F12`、`CU-09` 与 `CSB-01`）。
+- **改动**：
+  - **解压与提权传输加固（`CSB-01`、`DR-F11`、`DR-F12`）**：
+    - `Features/Drivers/DriverArchive.cs`：新增跨外层与嵌套包共享的 `ExtractionBudget`（字节/条目/归档数上限），拒绝 Unix symlink 与 Windows 重解析点条目，逐级检查 `EnsureNoReparsePoints`，解包文件改用 `FileMode.CreateNew` 拒绝覆盖既有文件，并响应 `CancellationToken`。
+    - `Features/Drivers/DriverTransferService.cs`：提权暂存目录迁至 `%ProgramData%\HonorMagicBookHelper\Staging` 并设受保护 DACL（仅 `SYSTEM`/`Administrators`）；结果目录设 `SYSTEM`/`Administrators` 完全控制、`Users` 只读，创建/复用前校验非重解析点且 Owner 可信；`ReadResult` 校验重解析点、Owner/ACL 及子进程退出码（禁止成功 JSON 覆盖非零退出码）；新增带 PID 与启动时间的跨进程锁文件 `driver-transfer.lock`（提权端独占 `FileShare.Read` 持有，`HasActiveTransfer` 跨进程检查且防 PID 复用）。
+  - **卸载清理互斥与设置页更新同步（`SV-F01`、`SV-F03`、`SV-F04`、`CU-09`）**：
+    - `Features/Settings/UninstallService.cs`、`Privileged/PrivilegedHardware.cs`、`App/Program.cs`：新增 `HasInFlightWork` 统一检查硬件命令（含 UAC 回退在途计数 `_activeElevatedFallbackCount`）、自更新（`ApplicationUpdateService.IsApplying`）与驱动传输（`HasActiveTransfer()`）；清理流程在提权前、提权端 `--remove-privileged-task`（忙返回专用退出码 `3`）与提权返回后均复查，`RemoveApplicationState` 在最终退出删除前再次复核；`CleanupProgramData` 发现活动传输时跳过并保护结果目录。
+    - `Features/Settings/SettingsPage.cs`：订阅/退订 `ApplicationUpdateWatcher.Changed`，移除 `OnCheckForUpdates` 开头冗余的 `_pendingUpdate = null`，并在 `finally` 中调用 `AdoptCachedUpdate()`，确保顶栏与关于卡状态一致且手动检查失败时回落保留的后台缓存。
+  - **自更新备份恢复顺序与逐跳代理绕过（`DR-F01`、`DR-F10`）**：
+    - `Features/Updates/ApplicationUpdateService.cs`、`Features/Updates/SystemProxyRoute.cs`：`ApplyUpdateAsync` 在任何删除/选名之前先通过 `FindRestoreCandidate` 恢复遗留 `.old` 备份（受保护目录由提权脚本开头先恢复，失败即中止且不删备份）；`SelectBackupPath` 仅在目标存在时清理默认备份。`SystemProxyRoute` 实现 `IWebProxy` 并保留完整 `ProxyOverride` 绕过表，使 `SocketsHttpHandler` 在跨主机重定向（如 `github.com` → `release-assets.githubusercontent.com`）每一跳独立判定代理绕过。
+  - **驱动检查覆盖、原子另存、无 Content-Length 进度与取消守卫（`DR-F02`–`DR-F08`）**：
+    - `Features/Drivers/DriverUpdateService.cs`、`Features/Drivers/DriverManagerForm.cs`：新增 `TryParsePlatformResponse` 拒绝业务拒绝或畸形 JSON（空数组 + `status="0"` 仍合法）；支持站零行返回 `IsComplete = false`，缺失 `responseData`/`catalogList`/`detailList` 标记为不完整；`DriverCheckResult` 增加 `AnsweredComponentIds`，每行按是否被任一来源实际回答决定绿色「已更新」；`DownloadAsync` 改用 `DriverDownloadProgress`（阶段 + 已下载字节 + 总字节回退 `update.Size`，未知总长切 Marquee 显示 MB），下载与嵌套解压共享同一 `ExtractionBudget`，失败时整目录清理 `packageDirectory`（覆盖魔数改写扩展名后的残留），另存改用 `CopyFileAtomically` 同目录临时文件 + 替换/移动；`ScanAsync` 的 `OperationCanceledException` 分支补充 `!IsDisposed && !_busyWithTransfer && ReferenceEquals(_scanCancellation, scanCts)` 守卫。
+- **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 35 个套件（含新增 `Batch4AuditFixes`）通过。提权 DACL 跨管理员 UAC 读写与低权限预建拒绝、无 `Content-Length` 实际分块/gzip 驱动下载 UI、受保护目录自更新 `.old` 提权恢复与真实 `ProxyOverride` 跨主机重定向仍待对应环境真机复测。
