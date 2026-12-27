@@ -82,6 +82,7 @@ internal static class VerifyMain
         Run("BiosColorCalibration", VerifyBiosColorCalibration);
         Run("Batch1AuditFixes", VerifyBatch1AuditFixes);
         Run("Batch2AuditFixes", VerifyBatch2AuditFixes);
+        Run("Batch3AuditFixes", VerifyBatch3AuditFixes);
 
         Console.WriteLine($"ALL {_passed} VERIFICATION SUITES PASSED.");
         return 0;
@@ -2741,6 +2742,119 @@ internal static class VerifyMain
         var mergedPending = ExternalBrightnessService.MergeProbeResults(cur, probed, preserveCurrentPercents: false, ["mon-1"]);
         AssertEqual(mergedPending[0].Percent, 80, "CU-05: pending key preserves mon-1 value");
         AssertEqual(mergedPending[1].Percent, 60, "CU-05: non-pending mon-2 adopts probed value");
+    }
+
+    private static void VerifyBatch3AuditFixes()
+    {
+        // CT-F01: RangeBar 95-100% and narrow edge ranges never overlap across panel widths.
+        foreach (var width in new[] { 487, 609, 730, 974, 1096 })
+        {
+            var startX = (int)Math.Round((width - 1) * 0.95);
+            var endX = width - 1;
+            var (startRect, endRect) = RangeBar.ResolveLabelLayout(width, startX, endX, 29, 35, 16, 6);
+            Assert(!startRect.IntersectsWith(endRect), $"CT-F01: 95-100% labels must not overlap at width {width}");
+            Assert(startRect.Left >= 0 && endRect.Right <= width, $"CT-F01: 95-100% labels stay inside width {width}");
+        }
+        var (zeroS, zeroE) = RangeBar.ResolveLabelLayout(487, 0, 24, 22, 22, 16, 6);
+        Assert(!zeroS.IntersectsWith(zeroE) && zeroS.Left >= 0 && zeroE.Right <= 487, "CT-F01: 0-5% separated");
+        var (fullS, fullE) = RangeBar.ResolveLabelLayout(487, 0, 486, 22, 35, 16, 6);
+        Assert(!fullS.IntersectsWith(fullE), "CT-F01: 0-100% separated");
+
+        // CT-F02: FlatSwitch enabled-off knob/border maintain >= 3:1 contrast in dark and light themes.
+        var darkOff = FlatSwitch.ResolveColors(
+            enabled: true, position: 0f, hovered: false, isDark: true,
+            card: Color.FromArgb(38, 38, 38), surface: Color.FromArgb(48, 48, 48),
+            background: Color.FromArgb(32, 32, 32), separator: Color.FromArgb(52, 52, 52),
+            muted: Color.FromArgb(160, 160, 160), accent: Color.FromArgb(96, 205, 255));
+        Assert(StatusLine.ContrastRatio(darkOff.Knob, darkOff.TrackFill) >= 3.0, "CT-F02: dark off knob >= 3:1");
+        Assert(StatusLine.ContrastRatio(darkOff.TrackBorder, Color.FromArgb(38, 38, 38)) >= 3.0, "CT-F02: dark off border >= 3:1");
+
+        var lightOff = FlatSwitch.ResolveColors(
+            enabled: true, position: 0f, hovered: false, isDark: false,
+            card: Color.White, surface: Color.FromArgb(232, 232, 232),
+            background: Color.FromArgb(243, 243, 243), separator: Color.FromArgb(224, 224, 224),
+            muted: Color.FromArgb(96, 96, 96), accent: Color.FromArgb(0, 95, 184));
+        Assert(StatusLine.ContrastRatio(lightOff.Knob, lightOff.TrackFill) >= 3.0, "CT-F02: light off knob >= 3:1");
+        Assert(StatusLine.ContrastRatio(lightOff.TrackBorder, Color.White) >= 3.0, "CT-F02: light off border >= 3:1");
+
+        // CT-F03: StatusLine badge inner mark chooses the higher-contrast polarity.
+        var darkCyan = Color.FromArgb(96, 205, 255);
+        var markOnCyan = StatusLine.BadgeMarkColor(darkCyan, Color.FromArgb(32, 32, 32), Color.White);
+        AssertEqual(markOnCyan, Color.FromArgb(32, 32, 32), "CT-F03: dark mark on bright cyan accent");
+        Assert(StatusLine.ContrastRatio(darkCyan, markOnCyan) >= 3.0, "CT-F03: dark cyan badge mark >= 3:1");
+        var markOnBlue = StatusLine.BadgeMarkColor(Color.FromArgb(0, 95, 184), Color.FromArgb(32, 32, 32), Color.White);
+        AssertEqual(markOnBlue, Color.White, "CT-F03: white mark on light-theme blue accent");
+
+        // CT-F08: InfoRow exposes Text, AccessibleName, and StaticText role.
+        using var infoRow = new InfoRow();
+        infoRow.SetText("Battery limited to 80%");
+        AssertEqual(infoRow.Text, "Battery limited to 80%", "CT-F08: InfoRow.Text updated");
+        AssertEqual(infoRow.AccessibleName, "Battery limited to 80%", "CT-F08: InfoRow.AccessibleName updated");
+        AssertEqual(infoRow.AccessibleRole, AccessibleRole.StaticText, "CT-F08: InfoRow role is StaticText");
+
+        // OV-F02: DecodeDwmAccent preserves negative REG_DWORD without OverflowException.
+        var negDwm = unchecked((int)0xFFD06B10);
+        AssertEqual(NotificationOverlay.DecodeDwmAccent(negDwm), (int?)negDwm, "OV-F02: negative DWORD preserved");
+        AssertEqual(NotificationOverlay.DecodeDwmAccent(0xFFD06B10u), (int?)negDwm, "OV-F02: uint DWORD preserved");
+        AssertEqual(NotificationOverlay.DecodeDwmAccent(null), (int?)null, "OV-F02: null returns null");
+        AssertEqual(NotificationOverlay.DecodeDwmAccent("bad"), (int?)null, "OV-F02: non-numeric returns null");
+
+        // OV-F04: menu pixel font size scales proportionally.
+        Assert(Math.Abs(NativePopupMenu.FontPixelSize(9.5F, 1.5F) - NativePopupMenu.FontPixelSize(9.5F, 1.0F) * 1.5F) < 0.01F,
+            "OV-F04: menu font scales linearly with DPI");
+
+        // OV-F05: browse tile layout clamps caption inside height even on mixed DPI.
+        var (_, captionRect) = WallpaperPickerPopup.LayoutBrowseTile(width: 80, height: 45, iconSize: 20, gap: 4, captionHeight: 32);
+        Assert(captionRect.Top >= 0 && captionRect.Bottom <= 45, "OV-F05: caption rect clamped within tile height");
+
+        // MPI-03: ClampBoundsToWorkingArea raises to MinimumSize and re-clamps location inside screen.
+        var raised = ControlPanelForm.ClampBoundsToWorkingArea(
+            desired: new Rectangle(1800, 1000, 500, 350),
+            minimumSize: new Size(900, 645),
+            workingArea: new Rectangle(0, 0, 1920, 1040));
+        AssertEqual(raised.Width, 900, "MPI-03: raised to min width");
+        AssertEqual(raised.Height, 645, "MPI-03: raised to min height");
+        Assert(raised.Right <= 1920 && raised.Bottom <= 1040, "MPI-03: pulled back inside working area");
+
+        // MPI-07: failed rotation rolls back .rotating to active log and preserves existing history.
+        var logDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "HonorLogRotate_" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(logDir);
+        try
+        {
+            var logFile = System.IO.Path.Combine(logDir, "app.log");
+            var log1 = logFile + ".1";
+            var log2 = logFile + ".2";
+            System.IO.File.WriteAllText(logFile, new string('A', 64));
+            System.IO.File.WriteAllText(log1, "hist1");
+            System.IO.File.WriteAllText(log2, "hist2");
+            using (var lockStream = new System.IO.FileStream(log2, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.None))
+            {
+                AppLog.TryRotateLog(logFile, 32);
+            }
+            Assert(System.IO.File.Exists(logFile) && System.IO.File.ReadAllText(logFile).Length == 64,
+                "MPI-07: active log restored after mid-rotation failure");
+            Assert(!System.IO.File.Exists(logFile + ".rotating"),
+                "MPI-07: no leftover .rotating after rollback");
+            AssertEqual(System.IO.File.ReadAllText(log1), "hist1", "MPI-07: .1 preserved");
+
+            // Once unlocked, rotation succeeds cleanly.
+            AppLog.TryRotateLog(logFile, 32);
+            AssertEqual(System.IO.File.ReadAllText(log1).Length, 64, "MPI-07: rotated active log becomes .1");
+            AssertEqual(System.IO.File.ReadAllText(log2), "hist1", "MPI-07: old .1 becomes .2");
+        }
+        finally
+        {
+            try { System.IO.Directory.Delete(logDir, recursive: true); } catch { }
+        }
+
+        // MPI-08: WM_SETTINGCHANGE returning 0 without ERROR_TIMEOUT is not a failure.
+        Assert(!SystemTheme.IsBroadcastTimeout(IntPtr.Zero, 0), "MPI-08: zero result without timeout is not error");
+        Assert(SystemTheme.IsBroadcastTimeout(IntPtr.Zero, 1460), "MPI-08: zero result with ERROR_TIMEOUT is timeout");
+        Assert(!SystemTheme.IsBroadcastTimeout((IntPtr)1, 1460), "MPI-08: non-zero result is success");
+
+        // RS-F6: large sampling gap triggers baseline reset.
+        Assert(!SystemStateReader.ShouldResetForGap(1_000), "RS-F6: 1s gap keeps baseline");
+        Assert(SystemStateReader.ShouldResetForGap(600_000), "RS-F6: 10m gap resets baseline");
     }
 }
 '@
