@@ -498,16 +498,16 @@ internal static class HardwareSelfTestService
             addUnsupported("Panel colour profile (ICC)", $"fileExists={hasIcc}, primariesParsed={hasPrimaries}{extra}");
         }
 
-        if (SafeCall(PixelTransformation.IsAvailable, out _))
+        if (SafeCall(PixelTransformation.ProbeUncached, out _))
         {
-            var has1d = SafeCall(PixelTransformation.IsOneDLutAvailable, out _);
+            var has1d = SafeCall(PixelTransformation.ProbeOneDLutUncached, out _);
             var modeCount = Enum.GetValues<EyeCareColorSpace>().Count(ColorModeController.IsModeAvailable);
             addOk("Intel 3D LUT (ControlLib)",
                 $"available (1D LUT={(has1d ? "yes" : "no")}), supported colour modes={modeCount}/{Enum.GetValues<EyeCareColorSpace>().Length}");
         }
         else
         {
-            var has1d = SafeCall(PixelTransformation.IsOneDLutAvailable, out _);
+            var has1d = SafeCall(PixelTransformation.ProbeOneDLutUncached, out _);
             addUnsupported("Intel 3D LUT (ControlLib)", has1d ? "3D LUT unavailable (1D LUT available)" : "unavailable (GDI Gamma fallback)");
         }
 

@@ -53,13 +53,19 @@ internal static class PixelTransformation
     private static readonly Lock ProbeGate = new();
     private static bool? _lutAvailable;
     private static long _lutLastFalseTick;
+    private static int _lutProbeGeneration;
     private static bool? _oneDLutAvailable;
     private static long _oneDLutLastFalseTick;
+    private static int _oneDLutProbeGeneration;
     private const long FalseProbeCooldownMilliseconds = 5_000;
+
+    internal static bool ProbeUncached() => ProbeBlock(BlockTypeLut, "Pixel transformation probe failed");
+    internal static bool ProbeOneDLutUncached() => ProbeBlock(BlockTypeOneDLut, "1D-LUT probe failed");
 
     /// <summary>True when an Intel 3D-LUT block is present. False anywhere else, silently.</summary>
     internal static bool IsAvailable()
     {
+        int generation;
         lock (ProbeGate)
         {
             if (_lutAvailable == true)
@@ -67,14 +73,22 @@ internal static class PixelTransformation
             if (_lutAvailable == false
                 && Environment.TickCount64 - _lutLastFalseTick < FalseProbeCooldownMilliseconds)
                 return false;
+            generation = _lutProbeGeneration;
         }
 
         var available = ProbeBlock(BlockTypeLut, "Pixel transformation probe failed");
         lock (ProbeGate)
         {
-            _lutAvailable = available;
-            if (!available)
+            if (available)
+            {
+                _lutAvailable = true;
+                _lutProbeGeneration++;
+            }
+            else if (_lutAvailable != true && generation == _lutProbeGeneration)
+            {
+                _lutAvailable = false;
                 _lutLastFalseTick = Environment.TickCount64;
+            }
         }
         return available;
     }
@@ -82,6 +96,7 @@ internal static class PixelTransformation
     /// <summary>True when an Intel 3-channel 1D-LUT block (1D LUT B) is present.</summary>
     internal static bool IsOneDLutAvailable()
     {
+        int generation;
         lock (ProbeGate)
         {
             if (_oneDLutAvailable == true)
@@ -89,14 +104,22 @@ internal static class PixelTransformation
             if (_oneDLutAvailable == false
                 && Environment.TickCount64 - _oneDLutLastFalseTick < FalseProbeCooldownMilliseconds)
                 return false;
+            generation = _oneDLutProbeGeneration;
         }
 
         var available = ProbeBlock(BlockTypeOneDLut, "1D-LUT probe failed");
         lock (ProbeGate)
         {
-            _oneDLutAvailable = available;
-            if (!available)
+            if (available)
+            {
+                _oneDLutAvailable = true;
+                _oneDLutProbeGeneration++;
+            }
+            else if (_oneDLutAvailable != true && generation == _oneDLutProbeGeneration)
+            {
+                _oneDLutAvailable = false;
                 _oneDLutLastFalseTick = Environment.TickCount64;
+            }
         }
         return available;
     }
@@ -162,15 +185,21 @@ internal static class PixelTransformation
 
         var readback = session.Read();
         if (readback.Status != LutReadStatus.Custom || readback.Values is null)
+        {
+            // HB-F01: roll back accepted writes whose readback failed so the panel is not left tinted.
+            _ = session.RestoreNative(verifyDefault: false);
             return new PixelTransformationResult(PixelTransformationOutcome.Rejected, double.NaN);
+        }
 
         var error = 0.0;
         for (var i = 0; i < lut.Length; i++)
             error = Math.Max(error, Math.Abs(readback.Values[i] - lut[i]));
 
-        return error <= QuantizationTolerance
-            ? new PixelTransformationResult(PixelTransformationOutcome.Applied, error)
-            : new PixelTransformationResult(PixelTransformationOutcome.Rejected, error);
+        if (error <= QuantizationTolerance)
+            return new PixelTransformationResult(PixelTransformationOutcome.Applied, error);
+
+        _ = session.RestoreNative(verifyDefault: false);
+        return new PixelTransformationResult(PixelTransformationOutcome.Rejected, error);
     }
 
     /// <summary>
@@ -200,15 +229,20 @@ internal static class PixelTransformation
 
         var readback = session.ReadOneDLut();
         if (readback is null || readback.Length != lut.Length)
+        {
+            _ = session.RestoreNative(verifyDefault: false);
             return new PixelTransformationResult(PixelTransformationOutcome.Rejected, double.NaN);
+        }
 
         var error = 0.0;
         for (var i = 0; i < lut.Length; i++)
             error = Math.Max(error, Math.Abs(readback[i] - lut[i]));
 
-        return error <= QuantizationTolerance
-            ? new PixelTransformationResult(PixelTransformationOutcome.Applied, error)
-            : new PixelTransformationResult(PixelTransformationOutcome.Rejected, error);
+        if (error <= QuantizationTolerance)
+            return new PixelTransformationResult(PixelTransformationOutcome.Applied, error);
+
+        _ = session.RestoreNative(verifyDefault: false);
+        return new PixelTransformationResult(PixelTransformationOutcome.Rejected, error);
     }
 
     private sealed class Session : IDisposable
@@ -540,7 +574,7 @@ internal static class PixelTransformation
         }
 
         /// <summary>Drops our data and hands the block back to the driver's own table.</summary>
-        internal bool RestoreNative()
+        internal bool RestoreNative(bool verifyDefault = true)
         {
             var request = Alloc(WriteRequestSize);
             try
@@ -549,12 +583,20 @@ internal static class PixelTransformation
                 Put(request, 8, 1);
                 Put(request, 16, 1);
                 Marshal.WriteIntPtr(request, 24, _block);
-                return ctlPixelTransformationSetConfig(_display, request) == 0;
+                if (ctlPixelTransformationSetConfig(_display, request) != 0)
+                    return false;
             }
             finally
             {
                 Marshal.FreeHGlobal(request);
             }
+
+            if (!verifyDefault || OneDLutSamples > 0)
+                return true;
+
+            // HB-F02: confirm the driver actually dropped the custom 3D LUT before deleting backup.
+            var readback = Read();
+            return readback.Status == LutReadStatus.Default;
         }
 
         public void Dispose()

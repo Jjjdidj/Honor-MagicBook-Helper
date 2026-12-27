@@ -6,6 +6,7 @@ internal enum GammaRampOutcome
 {
     Applied,
     Unsupported,
+    WriteFailed,
     NoDisplay
 }
 
@@ -61,11 +62,21 @@ internal static class GammaRamp
     private static ushort Encode(double value) =>
         (ushort)Math.Round(Math.Clamp(value, 0, 1) * 65535);
 
+    internal static GammaRampOutcome ClassifyApplyResult(int totalDevices, int writeFailures, int verified)
+    {
+        if (totalDevices <= 0)
+            return GammaRampOutcome.NoDisplay;
+        if (writeFailures > 0)
+            return GammaRampOutcome.WriteFailed;
+        return verified == totalDevices
+            ? GammaRampOutcome.Applied
+            : GammaRampOutcome.Unsupported;
+    }
+
     /// <summary>
-    /// Writes the curve to every active display and reads each one back. A display whose
-    /// driver accepts the call but keeps its own ramp - HDR, automatic colour management, a
-    /// locked LUT - must not be reported as applied, otherwise the page would claim a result
-    /// the person cannot see.
+    /// Writes the curve to every active display and reads each one back. Requires capturing
+    /// the original curve first, and rolls back every written display if any display fails
+    /// to write or verify so no display is left half-tinted while reporting failure.
     /// </summary>
     internal static GammaRampResult Apply(ushort[] curve)
     {
@@ -75,27 +86,43 @@ internal static class GammaRamp
             if (devices.Length == 0)
                 return new GammaRampResult(GammaRampOutcome.NoDisplay, 0);
 
-            var written = 0;
+            var writtenDevices = new List<string>(devices.Length);
+            var writeFailures = 0;
             var verified = 0;
             foreach (var device in devices)
             {
                 var dc = CreateDCW(device, null, null, IntPtr.Zero);
                 if (dc == IntPtr.Zero)
+                {
+                    writeFailures++;
+                    AppLog.Error($"GammaRamp CreateDCW failed for {device} (error {Marshal.GetLastWin32Error()})");
                     continue;
+                }
 
                 try
                 {
+                    // HWD-11: capture original curve before writing so a later Apply never
+                    // captures our own tint as the original ramp.
                     if (!Captured.ContainsKey(device))
                     {
                         var original = new ushort[Entries * 3];
-                        if (GetDeviceGammaRamp(dc, original))
-                            Captured[device] = original;
+                        if (!GetDeviceGammaRamp(dc, original))
+                        {
+                            writeFailures++;
+                            AppLog.Error($"GammaRamp GetDeviceGammaRamp failed before write for {device} (error {Marshal.GetLastWin32Error()})");
+                            continue;
+                        }
+                        Captured[device] = original;
                     }
 
                     if (!SetDeviceGammaRamp(dc, curve))
+                    {
+                        writeFailures++;
+                        AppLog.Error($"GammaRamp SetDeviceGammaRamp failed for {device} (error {Marshal.GetLastWin32Error()})");
                         continue;
+                    }
 
-                    written++;
+                    writtenDevices.Add(device);
                     var readback = new ushort[Entries * 3];
                     if (GetDeviceGammaRamp(dc, readback) && Matches(readback, curve))
                         verified++;
@@ -106,39 +133,62 @@ internal static class GammaRamp
                 }
             }
 
-            if (written == 0)
-                return new GammaRampResult(GammaRampOutcome.Unsupported, 0);
+            var outcome = ClassifyApplyResult(devices.Length, writeFailures, verified);
+            if (outcome != GammaRampOutcome.Applied && writtenDevices.Count > 0)
+            {
+                // HWD-01: roll back all displays written in this failed pass so nothing stays tinted.
+                foreach (var device in writtenDevices)
+                    TryRestoreDeviceLocked(device);
+                return new GammaRampResult(outcome, 0);
+            }
 
-            return written == verified
-                ? new GammaRampResult(GammaRampOutcome.Applied, written)
-                : new GammaRampResult(GammaRampOutcome.Unsupported, written);
+            return new GammaRampResult(outcome, outcome == GammaRampOutcome.Applied ? verified : 0);
         }
     }
 
     /// <summary>Puts each display back to the curve that was there before the first apply.</summary>
-    internal static void Restore()
+    internal static bool Restore()
     {
         lock (Gate)
         {
+            var allRestored = true;
             foreach (var device in ActiveDevices())
             {
-                if (!Captured.TryGetValue(device, out var original))
+                if (!Captured.ContainsKey(device))
                     continue;
-
-                var dc = CreateDCW(device, null, null, IntPtr.Zero);
-                if (dc == IntPtr.Zero)
-                    continue;
-
-                try
-                {
-                    if (SetDeviceGammaRamp(dc, original))
-                        Captured.Remove(device);
-                }
-                finally
-                {
-                    DeleteDC(dc);
-                }
+                if (!TryRestoreDeviceLocked(device))
+                    allRestored = false;
             }
+            return allRestored;
+        }
+    }
+
+    private static bool TryRestoreDeviceLocked(string device)
+    {
+        if (!Captured.TryGetValue(device, out var original))
+            return true;
+
+        var dc = CreateDCW(device, null, null, IntPtr.Zero);
+        if (dc == IntPtr.Zero)
+        {
+            AppLog.Error($"GammaRamp Restore CreateDCW failed for {device} (error {Marshal.GetLastWin32Error()})");
+            return false;
+        }
+
+        try
+        {
+            if (SetDeviceGammaRamp(dc, original))
+            {
+                Captured.Remove(device);
+                return true;
+            }
+
+            AppLog.Error($"GammaRamp Restore SetDeviceGammaRamp failed for {device} (error {Marshal.GetLastWin32Error()})");
+            return false;
+        }
+        finally
+        {
+            DeleteDC(dc);
         }
     }
 
