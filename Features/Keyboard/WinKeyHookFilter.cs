@@ -38,6 +38,8 @@ internal sealed class WinKeyHookFilter
 
     private bool _suppressedLWin;
     private bool _suppressedRWin;
+    private bool _passedDownLWin;
+    private bool _passedDownRWin;
     private bool _unsuppressedLWin;
     private bool _unsuppressedRWin;
     private bool _sawOtherKeyDuringWin;
@@ -50,6 +52,8 @@ internal sealed class WinKeyHookFilter
     internal bool HasActiveState =>
         _suppressedLWin
         || _suppressedRWin
+        || _passedDownLWin
+        || _passedDownRWin
         || _unsuppressedLWin
         || _unsuppressedRWin
         || _maskStartMenuOnNextLWinUp
@@ -62,6 +66,8 @@ internal sealed class WinKeyHookFilter
     {
         _suppressedLWin = false;
         _suppressedRWin = false;
+        _passedDownLWin = false;
+        _passedDownRWin = false;
         _unsuppressedLWin = false;
         _unsuppressedRWin = false;
         _sawOtherKeyDuringWin = false;
@@ -103,7 +109,8 @@ internal sealed class WinKeyHookFilter
         if (isKeyDown)
         {
             var wasSuppressed = isLWin ? _suppressedLWin : _suppressedRWin;
-            var wasAlreadyHeld = wasSuppressed || isTargetKeyAlreadyDown;
+            var wasPassedDown = isLWin ? _passedDownLWin : _passedDownRWin;
+            var wasAlreadyHeld = wasSuppressed || wasPassedDown || isTargetKeyAlreadyDown;
 
             if (toggleShortcutEnabled && isAnyCtrlDown && !isShiftOrAltDown && !wasAlreadyHeld)
             {
@@ -112,30 +119,46 @@ internal sealed class WinKeyHookFilter
                 _ctrlWinKey = vkCode;
             }
 
+            // If the initial KeyDown of this physical press was swallowed, keep swallowing
+            // auto-repeats even if the mode switched back to Normal so Down/Up stay paired.
+            if (wasSuppressed)
+                return new WinKeyHookDecision(Suppress: true, EmitMaskKeyBeforePassThrough: false, ToggleLockMode: false);
+
+            // If a Down already reached the OS, BlockAll may swallow repeats without flipping
+            // _suppressed or clearing _unsuppressed so the matching KeyUp still releases Win.
+            if (wasPassedDown)
+                return mode == WinKeyLockMode.BlockAll
+                    ? new WinKeyHookDecision(Suppress: true, EmitMaskKeyBeforePassThrough: false, ToggleLockMode: false)
+                    : default;
+
             if (mode == WinKeyLockMode.BlockAll)
             {
                 if (isLWin)
+                {
                     _suppressedLWin = true;
-                else
-                    _suppressedRWin = true;
-
-                // Keep BlockStandalone tracking clear when fully blocked.
-                if (isLWin)
                     _unsuppressedLWin = false;
+                }
                 else
+                {
+                    _suppressedRWin = true;
                     _unsuppressedRWin = false;
+                }
 
                 return new WinKeyHookDecision(Suppress: true, EmitMaskKeyBeforePassThrough: false, ToggleLockMode: false);
             }
 
-            if (!wasAlreadyHeld)
+            if (isLWin)
             {
-                if (isLWin)
-                    _unsuppressedLWin = true;
-                else
-                    _unsuppressedRWin = true;
-                _sawOtherKeyDuringWin = false;
+                _passedDownLWin = true;
+                _unsuppressedLWin = true;
             }
+            else
+            {
+                _passedDownRWin = true;
+                _unsuppressedRWin = true;
+            }
+            if (!wasAlreadyHeld)
+                _sawOtherKeyDuringWin = false;
 
             return default;
         }
@@ -156,11 +179,13 @@ internal sealed class WinKeyHookFilter
                 if (isLWin)
                 {
                     _suppressedLWin = false;
+                    _passedDownLWin = false;
                     _maskStartMenuOnNextLWinUp = false;
                 }
                 else
                 {
                     _suppressedRWin = false;
+                    _passedDownRWin = false;
                     _maskStartMenuOnNextRWinUp = false;
                 }
 
@@ -171,11 +196,13 @@ internal sealed class WinKeyHookFilter
             var forceMask = isLWin ? _maskStartMenuOnNextLWinUp : _maskStartMenuOnNextRWinUp;
             if (isLWin)
             {
+                _passedDownLWin = false;
                 _unsuppressedLWin = false;
                 _maskStartMenuOnNextLWinUp = false;
             }
             else
             {
+                _passedDownRWin = false;
                 _unsuppressedRWin = false;
                 _maskStartMenuOnNextRWinUp = false;
             }
