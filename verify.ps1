@@ -928,6 +928,20 @@ internal static class VerifyMain
             "Removing every saved start state clears the value");
         AssertEqual(HonorServicesController.RemoveSavedStartStates("MBAMainService=2,0;GuardService=4,0", ["MBAMainService"]),
             "GuardService=4,0", "Failed restore keeps its saved start state");
+        Assert(HonorServicesController.ShouldFallbackRestoreDisabledGroup(runnableCount: 4, disabledCount: 4, anyHelperOwned: false),
+            "All disabled runnable services without helper ownership trigger fallback restore");
+        Assert(!HonorServicesController.ShouldFallbackRestoreDisabledGroup(runnableCount: 0, disabledCount: 0, anyHelperOwned: false),
+            "No runnable services never trigger fallback restore");
+        Assert(!HonorServicesController.ShouldFallbackRestoreDisabledGroup(runnableCount: 4, disabledCount: 3, anyHelperOwned: false),
+            "Partially running group keeps manually disabled service untouched");
+        Assert(!HonorServicesController.ShouldFallbackRestoreDisabledGroup(runnableCount: 4, disabledCount: 4, anyHelperOwned: true),
+            "Group with helper-owned services uses per-service restore instead of fallback");
+        AssertEqual(HonorServicesController.FallbackRestoreStartType(hasSavedState: true, savedStartType: 3), 3u,
+            "Fallback restore keeps a saved manual start type");
+        AssertEqual(HonorServicesController.FallbackRestoreStartType(hasSavedState: true, savedStartType: 4), 2u,
+            "Fallback restore overrides a disabled saved record with Automatic");
+        AssertEqual(HonorServicesController.FallbackRestoreStartType(hasSavedState: false, savedStartType: 4), 2u,
+            "Fallback restore defaults to Automatic when no saved record exists");
 
         // Mic mute LED epoch guard prevents stale updates from overwriting newer mute transitions.
         Assert(MicMuteService.ShouldApplyLedUpdate(capturedEpoch: 2, currentEpoch: 2, currentLedState: 0, targetMuted: true, force: false),

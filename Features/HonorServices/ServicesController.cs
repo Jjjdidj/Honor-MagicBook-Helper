@@ -931,6 +931,21 @@ internal static partial class HonorServicesController
         // Convert a legacy group-only latch before touching records so removing restored
         // names does not leave the remaining failure relying on the old group fallback.
         EnsureChangedByHelperNames(isSecurity);
+        var runnableCount = 0;
+        var disabledCount = 0;
+        var anyHelperOwned = false;
+        foreach (var name in names)
+        {
+            if (!QueryService(name).Installed || IsServiceBinaryMissing(name))
+                continue;
+
+            runnableCount++;
+            if (ReadRegistryStartState(name)?.StartType == ServiceDisabled)
+                disabledCount++;
+            if (IsServiceChangedByHelper(name, isSecurity))
+                anyHelperOwned = true;
+        }
+        var forceFallback = ShouldFallbackRestoreDisabledGroup(runnableCount, disabledCount, anyHelperOwned);
         // GuardService starts and immediately exits; waiting for it must not
         // hold back OSD and updates, which are the services the person
         // actually notices. Start it last.
@@ -954,7 +969,18 @@ internal static partial class HonorServicesController
             }
 
             var helperOwned = IsServiceChangedByHelper(name, isSecurity);
-            var restore = TryRestoreAutostart(name, helperOwned, out var restoredStartType);
+            uint restoredStartType;
+            RestoreOutcome restore;
+            if (forceFallback)
+            {
+                restore = TryFallbackRestoreAutostart(name, out restoredStartType);
+                AppLog.Info(
+                    $"HONOR service {name} had no helper ownership record; falling back to Start={restoredStartType} on explicit re-enable");
+            }
+            else
+            {
+                restore = TryRestoreAutostart(name, helperOwned, out restoredStartType);
+            }
             if (restore == RestoreOutcome.LeftDisabled)
             {
                 // Left disabled because it was already disabled before the helper changed this
@@ -1008,7 +1034,7 @@ internal static partial class HonorServicesController
         // service that keeps the tray, decision engines and TrustCircle alive.
         // The services are already the source of truth for success; the log
         // makes it clear whether the component layer actually came back.
-        if (ok && observeComponents)
+        if (ok && observeComponents && handled > 0)
             WaitForComponentProcesses();
 
         return new ActionOutcome(ok, handled, 0, 0, kept, external);
@@ -1187,11 +1213,6 @@ internal static partial class HonorServicesController
 
     private readonly record struct StartStateReadResult(StartStateReadStatus Status, ServiceStartState? State);
 
-    private static bool IsDisabledByHelper(bool isSecurity)
-        => isSecurity
-            ? HardwareSettings.HonorSecurityServicesDisabledByHelper
-            : HardwareSettings.HonorCoreServicesDisabledByHelper;
-
     private static void SetDisabledByHelper(bool isSecurity, bool value)
     {
         if (isSecurity)
@@ -1290,21 +1311,20 @@ internal static partial class HonorServicesController
         foreach (var name in groupNames)
         {
             currentStarts[name] = ReadRegistryStartState(name)?.StartType;
-            if (QueryService(name).Installed)
+            if (QueryService(name).Installed && !IsServiceBinaryMissing(name))
                 installed.Add(name);
         }
 
-        // The old group latch cannot say which service it changed. Keep legacy saved
-        // records only for a plausibly unfinished group disable; otherwise translate the
-        // latch to an explicit empty list and let per-service records/captures decide.
-        var migrated = IsDisabledByHelper(isSecurity)
-            ? SelectLegacyHelperChangedNames(
-                ReadSavedStartStates()
-                    .Where(pair => pair.Value.StartType != ServiceDisabled)
-                    .Select(pair => pair.Key),
-                installed,
-                currentStarts)
-            : string.Empty;
+        // Migrate legacy saved non-disabled start states whenever every installed runnable
+        // service in the group is currently disabled. Builds prior to Honor*ServicesDisabled
+        // saved HonorServiceStartState without writing the group latch, so gating migration on
+        // IsDisabledByHelper would drop those records and strand the services in Disabled.
+        var migrated = SelectLegacyHelperChangedNames(
+            ReadSavedStartStates()
+                .Where(pair => pair.Value.StartType != ServiceDisabled)
+                .Select(pair => pair.Key),
+            installed,
+            currentStarts);
         WriteChangedByHelperNames(isSecurity, migrated);
     }
 
@@ -1441,6 +1461,34 @@ internal static partial class HonorServicesController
         => currentStartType is { } actual && actual != ServiceDisabled
             ? RestoreOutcome.LeftExternal
             : RestoreOutcome.LeftDisabled;
+
+    /// <summary>
+    /// True when the user explicitly clicked re-enable on a group where every installed
+    /// runnable service is currently disabled and none are owned by the helper. Returning
+    /// "kept disabled" in that state would strand the group permanently with no UI recovery.
+    /// </summary>
+    internal static bool ShouldFallbackRestoreDisabledGroup(
+        int runnableCount, int disabledCount, bool anyHelperOwned)
+        => runnableCount > 0 && disabledCount == runnableCount && !anyHelperOwned;
+
+    /// <summary>
+    /// Start type used during fallback restore: keeps a saved non-disabled value if one
+    /// still exists, otherwise falls back to Automatic.
+    /// </summary>
+    internal static uint FallbackRestoreStartType(bool hasSavedState, uint savedStartType)
+        => hasSavedState && savedStartType != ServiceDisabled ? savedStartType : ServiceAutoStart;
+
+    private static RestoreOutcome TryFallbackRestoreAutostart(string name, out uint restoredStartType)
+    {
+        var states = ReadSavedStartStates();
+        var hasSaved = states.TryGetValue(name, out var saved);
+        var target = FallbackRestoreStartType(hasSaved, hasSaved ? saved.StartType : ServiceDisabled);
+        var delayed = hasSaved && saved.StartType != ServiceDisabled && saved.DelayedAutostart;
+        restoredStartType = target;
+        return TrySetServiceStartType(name, target, delayed)
+            ? RestoreOutcome.Restored
+            : RestoreOutcome.Failed;
+    }
 
     private static RestoreOutcome TryRestoreAutostart(string name, bool helperOwned, out uint restoredStartType)
     {

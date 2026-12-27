@@ -3764,3 +3764,20 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
   - `AudioController`：单飞标记在 `Task.Run` 内部 `finally` 复位，且排队异常时外层 `catch` 复位，不会因 `WaitAsync(5s)` 超时提前放行导致并发堆积，也不会永久锁死；`ApplyAsync` 返回 `Busy` 后 `AudioPage` 的 `finally` 仍正常恢复 `_busy` 与按钮。
   - `EyeCareService`：切后端分支在 `_gate` 内且 `AmdAdlWhitePoint` 不回调 `EyeCareService`，无锁序反转；恢复失败保留 `_adlApplied = true` 与错误信息并提前返回。
 - **验证边界**：纯函数与单飞逻辑已纳入 `verify.ps1`，仍未在 AMD 锐龙与 DTS:X Ultra 真机上实测驱动异步回读、启动失败后切后端恢复与服务死锁场景。
+
+## 137. 修复升级后荣耀服务「重新启用」永久死锁（3.0.1）
+
+- **背景**：真机从旧版本（`b3e178f` 之前）升级到 `3.0.0` 后，点击「重新启用」只显示 `荣耀服务 · 保持禁用 · 4 项`，无法恢复服务。排查注册表与日志确认：① 旧版本保存了 `HonorServiceStartState`，但没有写入 `HonorCoreServicesDisabled` / `HonorSecurityServicesDisabled`；② `EnsureChangedByHelperNames` 用 `IsDisabledByHelper` 门控迁移，导致旧记录被直接迁成空字符串 `""`；③ `RestoredStartType` 在 `helperOwned == false` 且 `Start == 4` 时忽略已保存的非禁用记录并返回 `LeftDisabled`；④ `EnableAll` 随后将 `LeftDisabled` 项加入 `succeeded` 并删除 `HonorServiceStartState`，再次禁用又把 `4,0` 写回且不标记归属，形成永久死锁（同一台机器的奇安信防护 `QAXDefender.SDK=2,0;QaxEngManager=2,0` 也因缺少 `HonorSecurityServicesDisabled` 面临同样问题）；⑤ 全部跳过（`handled == 0`）时仍执行 `WaitForComponentProcesses()` 白等 10 秒；⑥ `EnsureChangedByHelperNames` 未排除二进制缺失的残留服务。
+- **改动**：
+  - `Features/HonorServices/ServicesController.cs`：
+    - `EnsureChangedByHelperNames` 去掉 `IsDisabledByHelper` 门控，并排除 `IsServiceBinaryMissing(name)` 的残留服务，使所有已安装可运行服务当前均处于禁用态时，旧版 `HonorServiceStartState` 里的非禁用记录能正确迁移为助手归属；移除已无调用的 `IsDisabledByHelper`。
+    - 新增纯函数 `ShouldFallbackRestoreDisabledGroup(runnableCount, disabledCount, anyHelperOwned)` 与 `FallbackRestoreStartType(hasSavedState, savedStartType)` 及 `TryFallbackRestoreAutostart`。按用户确认的「直接放行恢复」策略：当用户显式点击「重新启用」、组内全部已安装可运行服务当前均处于禁用态且没有任何服务属于助手归属时，直接恢复（优先使用仍存在的非禁用保存记录及延迟自启动标志，否则回落 `Automatic`）并启动；混合组（部分归属或部分未禁用）仍走原有 `TryRestoreAutostart`，继续保留手动禁用的单项服务。
+    - `EnableAll` 将 `WaitForComponentProcesses()` 门控改为 `if (ok && observeComponents && handled > 0)`，避免无实际恢复时白等 10 秒。
+  - `verify.ps1`：`HonorServices.ParsingAndFormatting` 套件新增 `ShouldFallbackRestoreDisabledGroup`（4 项）与 `FallbackRestoreStartType`（3 项）断言。
+  - `HonorMagicBookHelper.csproj` / `RELEASE_NOTES.md`：由于 `v3.0.0` 已打 tag，递增版本至 `3.0.1` 并在 `RELEASE_NOTES.md` 顶部新增 `3.0.1` 小节。
+- **对抗自审**：
+  - `EnableAll` 运行在特权命令槽位的单线程同步进程内，无并发竞态；`forceFallback` 在 `EnsureChangedByHelperNames` 完成后计算，所以仍有旧记录的升级场景优先走精确迁移恢复，已被 `3.0.0` 污染为 `""` 的场景走兜底恢复。
+  - `TryFallbackRestoreAutostart` 若 `TrySetServiceStartType` 失败会返回 `RestoreOutcome.Failed`，不加入 `succeeded`，保留既有记录与标记供重试；`HunterCampService` 等二进制缺失项仍直接跳过，不会在兜底恢复中被误设成 `Automatic`。
+  - 若混合组中有服务是用户手动禁用的（其余服务由助手禁用或正在运行），`anyHelperOwned` 为 `true` 或 `disabledCount != runnableCount`，不触发兜底恢复，保持 §135 的手动禁用保护语义。
+- **验证边界**：纯函数断言与编译通过后，还需在替换运行版本后于本机实测点击「重新启用」恢复核心服务与奇安信防护（当前 `QAXDefender.SDK=2,0;QaxEngManager=2,0` 仍完好）。
+

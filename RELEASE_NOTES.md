@@ -1,3 +1,10 @@
+## Honor MagicBook Helper 3.0.1
+
+Fixed:
+
+- Fixed **Re-enable** getting permanently stuck on **HONOR services** and **QiAnXin protection** after upgrading from older builds that saved `HonorServiceStartState` without writing the newer `HonorCoreServicesDisabled` / `HonorSecurityServicesDisabled` markers. Legacy saved records are now migrated whenever every installed runnable service (excluding orphaned entries whose binary is missing) is currently disabled, and explicitly clicking **Re-enable** on a group where every runnable service is disabled with no helper ownership record now restores them (preferring any saved non-disabled start type, otherwise `Automatic`) instead of leaving them disabled and wiping their saved records.
+- Skipped the 10-second `WaitForComponentProcesses()` delay when re-enabling restored zero services.
+
 ## Honor MagicBook Helper 3.0.0
 
 Added:
