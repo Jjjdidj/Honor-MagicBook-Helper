@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
 namespace HonorMagicBookHelper;
@@ -15,9 +16,13 @@ internal enum AudioProfile
 }
 
 /// <summary>
-/// The speaker presets are Nahimic audio profiles. PC Manager computes nothing here: it
-/// rewrites one string - the profile of the "Default" application entry - and the APO picks it
-/// up from the registry, because NahimicAPO4.dll watches that key.
+/// The speaker presets are Nahimic audio profiles. Writing only
+/// <c>Applications\Default\ProfileId</c> (plus <c>NotificationClients\*\ApplicationChanged</c>)
+/// does not push the profile's <c>kSet_*</c> DSP parameters into active entries under
+/// <c>Streams\*</c> unless the Nahimic UI is open. Calling <c>NSControl</c> in
+/// <c>NahimicAPO4API.dll</c> runs <c>CNSApplication::SetProfile</c>, which updates
+/// <c>ProfileId</c>, refreshes every active stream for <c>Default</c>, and emits the
+/// <c>ApplicationChanged</c> notification in one step.
 ///
 /// The five ids below were read off the machine while PC Manager switched modes one by one:
 /// the profile tree in the same key holds exactly these five, so the mapping is not a guess.
@@ -32,8 +37,11 @@ internal static class NahimicAudio
     private const string NotificationClientsPath =
         @"SOFTWARE\Nahimic\NahimicAPO4\A-Volute.Nahimic\NahimicSettings\NotificationClients";
 
+    private const string ProductId = "A-Volute.Nahimic";
     private const string ValueName = "ProfileId";
     private const string AppIdValueName = "AppId";
+
+    private static readonly Guid NsControlClsid = new("7E4EF2C1-2862-11E9-B56E-0800200C9A66");
 
     internal static readonly AudioProfile[] Profiles = Enum.GetValues<AudioProfile>();
 
@@ -109,6 +117,135 @@ internal static class NahimicAudio
 
     /// <summary>Runs in the privileged instance; the caller has already checked the key exists.</summary>
     internal static void Write(AudioProfile profile)
+        => WriteCore(
+            profile,
+            TryApplyViaCom,
+            WriteRegistryFallback,
+            ReadCurrentProfileId,
+            AppLog.Info);
+
+    internal static void WriteCore(
+        AudioProfile profile,
+        Func<Guid, bool> applyViaCom,
+        Action<AudioProfile> writeRegistryFallback,
+        Func<string?> readProfileId,
+        Action<string> logInfo)
+    {
+        var wanted = ProfileId(profile);
+        var wantedGuid = Guid.Parse(wanted);
+
+        if (applyViaCom(wantedGuid))
+        {
+            if (string.Equals(readProfileId(), wanted, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            logInfo($"Nahimic NSControl SetProfile succeeded for {profile}, but readback did not match; falling back to registry write");
+        }
+        else
+        {
+            logInfo($"Falling back to direct Nahimic registry write for {profile}");
+        }
+
+        writeRegistryFallback(profile);
+    }
+
+    private static string? ReadCurrentProfileId()
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(KeyPath);
+            return key?.GetValue(ValueName) as string;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("Could not read back the Nahimic audio profile", exception);
+            return null;
+        }
+    }
+
+    private static bool TryApplyViaCom(Guid targetProfileId)
+    {
+        object? instance = null;
+        INSApplication? app = null;
+        INSProfile? targetProfile = null;
+        try
+        {
+            var type = Type.GetTypeFromCLSID(NsControlClsid, throwOnError: false);
+            if (type is null)
+                return false;
+
+            instance = Activator.CreateInstance(type);
+            if (instance is not INSControl control)
+                return false;
+
+            control.Initialize(ProductId);
+            control.GetProfileCount(out var profileCount);
+            for (var index = 0; index < profileCount; index++)
+            {
+                control.GetProfile(index, out var candidate);
+                if (candidate is null)
+                    continue;
+
+                var matched = false;
+                try
+                {
+                    candidate.GetId(out var candidateId);
+                    if (candidateId == targetProfileId)
+                    {
+                        targetProfile = candidate;
+                        matched = true;
+                        break;
+                    }
+                }
+                finally
+                {
+                    if (!matched)
+                        ReleaseCom(candidate);
+                }
+            }
+
+            if (targetProfile is null)
+            {
+                AppLog.Error($"Nahimic NSControl did not expose profile {targetProfileId:B}");
+                return false;
+            }
+
+            control.OpenDefaultApplication(out app);
+            if (app is null)
+            {
+                AppLog.Error("Nahimic NSControl returned null for the Default application");
+                return false;
+            }
+
+            app.SetProfile(targetProfile);
+            return true;
+        }
+        catch (Exception exception) when (exception is COMException
+            or InvalidCastException
+            or TypeLoadException
+            or BadImageFormatException
+            or EntryPointNotFoundException
+            or PlatformNotSupportedException
+            or UnauthorizedAccessException)
+        {
+            AppLog.Error($"Nahimic NSControl SetProfile failed for {targetProfileId:B}", exception);
+            return false;
+        }
+        finally
+        {
+            ReleaseCom(targetProfile);
+            ReleaseCom(app);
+            ReleaseCom(instance);
+        }
+    }
+
+    private static void ReleaseCom(object? comObject)
+    {
+        if (comObject is not null && Marshal.IsComObject(comObject))
+            Marshal.FinalReleaseComObject(comObject);
+    }
+
+    private static void WriteRegistryFallback(AudioProfile profile)
     {
         using var key = Registry.LocalMachine.OpenSubKey(KeyPath, writable: true)
             ?? throw new PrivilegedCommandException(L.T(
@@ -162,5 +299,68 @@ internal static class NahimicAudio
         {
             AppLog.Error("Could not write Nahimic ApplicationChanged notification", exception);
         }
+    }
+
+    // Minimal COM declarations matching NahimicAPO4API.dll's TypeLib
+    // ({74d716f0-2862-11e9-b56e-0800200c9a66}); declaration order must match the dual vtable.
+    [ComImport, Guid("A108D080-10D7-11E4-9191-0800200C9A66"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    private interface INSProfile
+    {
+        void GetId(out Guid id);
+        void GetName([MarshalAs(UnmanagedType.BStr)] out string name);
+    }
+
+    [ComImport, Guid("A108D081-10D7-11E4-9191-0800200C9A66"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    private interface INSApplication
+    {
+        void GetId(out Guid id);
+        void GetExeName([MarshalAs(UnmanagedType.BStr)] out string name);
+        void GetFullPath([MarshalAs(UnmanagedType.BStr)] out string fullPath);
+        void GetName([MarshalAs(UnmanagedType.BStr)] out string name);
+        void GetIconPath([MarshalAs(UnmanagedType.BStr)] out string iconPath);
+        void SetIconPath([MarshalAs(UnmanagedType.BStr)] string iconPath);
+        void GetProfile(out INSProfile profile);
+        void SetProfile(INSProfile profile);
+        void GetStreamCount(out int count);
+    }
+
+    [ComImport, Guid("7E4EF2C0-2862-11E9-B56E-0800200C9A66"), InterfaceType(ComInterfaceType.InterfaceIsDual)]
+    private interface INSControl
+    {
+        void GetStreamCount(out int count);
+        void GetApplicationCount(out int count);
+        void GetApplication(int index, out INSApplication app);
+        void AddApplication([MarshalAs(UnmanagedType.BStr)] string name, out INSApplication app);
+        void RemoveApplication(INSApplication app);
+        void OpenApplication([MarshalAs(UnmanagedType.BStr)] string fileName, out INSApplication app);
+        void OpenDefaultApplication(out INSApplication app);
+        void GetProfileCount(out int count);
+        void GetProfile(int index, out INSProfile profile);
+        void AddProfile([MarshalAs(UnmanagedType.BStr)] string name, out INSProfile profile);
+        void RemoveProfile(INSProfile profile);
+        void OpenProfile(Guid id, out INSProfile profile);
+        void OpenDefaultProfile(out INSProfile profile);
+        void OpenStore(out object store);
+        void GetSettingSource(int setting, out int source);
+        void GetVUMeterEnergy(int channel, int device, out float energy);
+        void GetNahimicFormFactorOverride([MarshalAs(UnmanagedType.BStr)] string deviceId, out int ff);
+        void SetNahimicFormFactorOverride([MarshalAs(UnmanagedType.BStr)] string deviceId, int ff);
+        void RegisterNotificationClient(object client);
+        void UnregisterNotificationClient(object client);
+        void OpenApplicationById(Guid id, out INSApplication app);
+        void DuplicateProfile(Guid sourceId, out INSProfile newProfile);
+        void OpenEqPresetStore([MarshalAs(UnmanagedType.BStr)] string name, out object store);
+        void AddEqPreset([MarshalAs(UnmanagedType.BStr)] string name);
+        void GetCaptureEqPresetCount(out int count);
+        void GetCaptureEqPresetName(int index, [MarshalAs(UnmanagedType.BStr)] out string name);
+        void SetCurrentCaptureEqPreset([MarshalAs(UnmanagedType.BStr)] string name);
+        void GetCurrentCaptureEqPreset([MarshalAs(UnmanagedType.BStr)] out string name);
+        void SetUseGlobalProfile([MarshalAs(UnmanagedType.VariantBool)] bool useGlobal);
+        void GetUseGlobalProfile([MarshalAs(UnmanagedType.VariantBool)] out bool useGlobal);
+        void AddProfileFromGUID([MarshalAs(UnmanagedType.BStr)] string name, Guid id, out INSProfile profile);
+        void SetGlobalProfile(INSProfile profile);
+        void GetGlobalProfile(out INSProfile profile);
+        void AddApplicationWithId([MarshalAs(UnmanagedType.BStr)] string name, Guid id, out INSApplication app);
+        void Initialize([MarshalAs(UnmanagedType.BStr)] string productId);
     }
 }

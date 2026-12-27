@@ -3968,3 +3968,19 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
   - **触控板角落手势**：本机日志 `17:56:02–17:56:12` 记录了 8 次 `TopLeft`/`TopRight` 按压，均在控制面板处于前台（`17:56:12.865` 才以功能键收起）时被 `WindowCornerActions.IsMainWindow` 按设计忽略；未改相关代码。
   - **触摸屏开关**：本机 `ACPI\FTSC1000\2` 当前处于 `ProblemCode = 22` / `ConfigFlags = 1` / `DevNodeStatus = 0x01802400`，`HKLM\SOFTWARE\HonorMagicBookHelper\TouchscreenControllerId` 指向正确且日志无触摸屏报错；`0x281`/`0x282` 为 F1/F2 亮度键事件。待用户补充具体失效表现后继续排查。
 - **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 40 个套件（含新增 `PostAuditReviewFixes`）通过。实机 DTS:X Ultra、高优先级/降级双 APO 麦克风、Intel 3D LUT + ICC 恢复失败重试、跨账号任务主体解析、受限任务 ACL 卸载等路径未在本机复现验证。
+
+
+## 149. Nahimic 扬声器音效切换补齐 `NSControl` COM 调用（修复关闭 Nahimic 界面时切换不生效）
+
+- **问题现象**：用户反馈在关闭电脑自带 Nahimic 界面时，控制面板切换音效听不出区别；打开 Nahimic 界面后再切，不仅界面跟着变，听感也随之变化。
+- **根因（`ZQC-P` 实测 + `C:\Windows\System32\NahimicAPO4API.dll` 反汇编）**：
+  - 关着 Nahimic 界面时，`NahimicAudio.Write` 写入 `Applications\Default\ProfileId` 与 `NotificationClients\165650971\ApplicationChanged` 后，`NahimicSvc64.exe` 在 1 ms 内消费并清空了通知，但活跃流 `Streams\8769578` / `8769687` / `8769718` 始终停留在播放开始时的时间戳，且只含 3–4 项元数据，没有任何 `kSet_*` DSP 参数。
+  - 反汇编 `NahimicAPO4API.dll` 的 `CNSApplication::SetProfile`（`0x18003f580`）证实完整切换共有 4 步：① 写 `Applications\Default\ProfileId`；② 查 `UseGlobalProfile`；③ 调 `0x1800386b0` 遍历活跃流红黑树并调用 `[stream + 0x130]` 将目标 profile 的 140+ 项 `kSet_*` DSP 参数写入 `Streams\*`；④ 发 `NotificationClients\*\ApplicationChanged`。此前实现（§36.2）仅做了第 ①④ 步，漏掉了第 ③ 步，只有打开 `Nahimic3` 界面时才由其持有的 `NSControl` 实例代为刷流。
+  - `NahimicAPO4API.dll` 的 `NSControl`（CLSID `{7E4EF2C1-2862-11E9-B56E-0800200C9A66}`，`TypeLib` `{74d716f0-2862-11e9-b56e-0800200c9a66}`）为标准 `InterfaceIsDual` 双接口，无需依赖电脑管家的 `NahimicAPI.dll`，也不需要按原始内存偏移硬编码。
+- **关键改动**：
+  - `Hardware/NahimicAudio.cs`：`Write` 改为通过 `WriteCore` 优先调用 `NSControl` COM（`Initialize("A-Volute.Nahimic")` → `GetProfileCount`/`GetProfile`/`GetId` 匹配目标 GUID → `OpenDefaultApplication` → `SetProfile`），避免 `OpenProfile(Guid)` 传值 `VT_RECORD` 跨运行时封送风险，并按 `finally` 释放所有 RCW；写完后读回校验 `Applications\Default\ProfileId`。若 COM 未注册、调用异常（`COMException` 等）或读回不一致，记录日志并回退原有写注册表 + `ApplicationChanged` 路径。
+  - `verify.ps1`：在 `SpeakerEffectBackends` 中新增 4 项 `NahimicAudio.WriteCore` 断言（COM 成功且读回一致跳过回退、COM 失败回退、COM 读回不一致回退、未定义枚举在调用 COM/回退前抛异常）。
+- **真机验证（`ZQC-P`，确认 `Nahimic3` 界面进程未运行）**：
+  - 已构建 `dist\HonorMagicBookHelper.exe` 并替换本机 `D:\Portable Software\HonorMagicBookHelper.exe`（`FileVersion` `3.1.0.0`），重启运行（PID `15996`）。
+  - 基线三条活跃流 `Streams\8769578` / `9025000` / `9025015` 的 `kSet_*` 数量分别为 `3 / 4 / 3`；在控制面板多次切换后（最后 `21:43:49.808` 切到 `Smart`），日志无回退与 COM 报错，`Applications\Default` 于 `21:43:50.139` 更新为 `Smart`，`ApplicationChanged` 与三条活跃流于 `21:43:52.168` 同步重写（约 2 s），`kSet_*` 参数从 `3–4` 项填满为 **`142 / 143 / 142` 项**且与 `Profile:Smart` 完全一致，用户确认听到音效区别。
+- **验证边界**：`UseGlobalProfile == true` 分支、目标 `ProfileId` 与当前相同时 `SetProfile` 的早返回跳过、以及未安装/不同版本 Nahimic 驱动下的回退路径未在真机强制模拟。

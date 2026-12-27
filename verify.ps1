@@ -2350,6 +2350,54 @@ internal static class VerifyMain
         Assert(!SpeakerEffectController.IsValidHistenMode(-1) && !SpeakerEffectController.IsValidHistenMode(19), "Histen out-of-range rejected");
         Assert(SpeakerEffectController.IsValidAwinicMode(0) && SpeakerEffectController.IsValidAwinicMode(15), "Awinic bounds 0..15");
         Assert(!SpeakerEffectController.IsValidAwinicMode(-1) && !SpeakerEffectController.IsValidAwinicMode(16), "Awinic out-of-range rejected");
+
+        // NahimicAudio.WriteCore prefers NSControl COM and falls back only on failure or readback mismatch.
+        var fallbackCalls = 0;
+        Guid seenGuid = Guid.Empty;
+        NahimicAudio.WriteCore(
+            AudioProfile.Movie,
+            guid => { seenGuid = guid; return true; },
+            _ => fallbackCalls++,
+            () => NahimicAudio.ProfileId(AudioProfile.Movie).ToLowerInvariant(),
+            _ => { });
+        AssertEqual(seenGuid, Guid.Parse(NahimicAudio.ProfileId(AudioProfile.Movie)), "COM path receives target profile GUID");
+        AssertEqual(fallbackCalls, 0, "Matching COM readback skips registry fallback");
+
+        fallbackCalls = 0;
+        NahimicAudio.WriteCore(
+            AudioProfile.Call,
+            _ => false,
+            _ => fallbackCalls++,
+            () => NahimicAudio.ProfileId(AudioProfile.Smart),
+            _ => { });
+        AssertEqual(fallbackCalls, 1, "COM failure falls back to registry write");
+
+        fallbackCalls = 0;
+        NahimicAudio.WriteCore(
+            AudioProfile.Game,
+            _ => true,
+            _ => fallbackCalls++,
+            () => NahimicAudio.ProfileId(AudioProfile.Smart),
+            _ => { });
+        AssertEqual(fallbackCalls, 1, "COM readback mismatch falls back to registry write");
+
+        var comCalls = 0;
+        fallbackCalls = 0;
+        var invalidThrew = false;
+        try
+        {
+            NahimicAudio.WriteCore(
+                (AudioProfile)99,
+                _ => { comCalls++; return true; },
+                _ => fallbackCalls++,
+                () => null,
+                _ => { });
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            invalidThrew = true;
+        }
+        Assert(invalidThrew && comCalls == 0 && fallbackCalls == 0, "Undefined AudioProfile rejected before COM or fallback");
     }
 
     private static void VerifyBiosColorCalibration()
