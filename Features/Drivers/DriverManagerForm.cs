@@ -689,16 +689,18 @@ internal sealed class DriverManagerForm : Form
                     _turbo, isIdle: true);
                 return;
             }
-            if (!result.IsComplete || !result.PlatformSucceeded)
+            var allAnswered = result.AnsweredComponentIds is null
+                || DriverUpdateService.AreAllComponentsAnswered(result.Components, result.AnsweredComponentIds);
+            var fullyChecked = result.IsComplete && result.PlatformSucceeded && allAnswered;
+            if (!fullyChecked)
                 ClearUpdateCheckCache(attempted);
 
-            var fullyChecked = result.IsComplete && result.PlatformSucceeded;
             var componentsChanged = HaveComponentIdsChanged(_components, result.Components);
             _components = result.Components;
             if (componentsChanged)
-                RenderRows(_components, result.Updates, fullyChecked);
+                RenderRows(_components, result.Updates, fullyChecked, result.AnsweredComponentIds);
             else
-                ApplyUpdates(result.Updates, fullyChecked);
+                ApplyUpdates(result.Updates, fullyChecked, result.AnsweredComponentIds);
 
             var count = result.Updates.Count(update => update.IsUpdate
                 && _driverRows.ContainsKey(update.Component.Id));
@@ -726,7 +728,8 @@ internal sealed class DriverManagerForm : Form
         catch (OperationCanceledException)
         {
             ClearUpdateCheckCache(attempted);
-            RestoreIdleUpdatesStatus();
+            if (!IsDisposed && !_busyWithTransfer && ReferenceEquals(_scanCancellation, scanCts))
+                RestoreIdleUpdatesStatus();
         }
         catch (Exception exception)
         {
@@ -914,7 +917,8 @@ internal sealed class DriverManagerForm : Form
     private void RenderRows(
         IReadOnlyList<DriverComponent> components,
         IReadOnlyList<DriverUpdate> updates,
-        bool checkedOnline = false)
+        bool checkedOnline = false,
+        IReadOnlySet<int>? answeredIds = null)
     {
         SuspendLayout();
         try
@@ -928,7 +932,8 @@ internal sealed class DriverManagerForm : Form
                 .ToDictionary(group => group.Key, group => group.First());
             var bios = components.FirstOrDefault(component => component.Id == 23);
             if (bios is not null)
-                AddRow(_biosTable, bios, updatesById.GetValueOrDefault(23), checkedOnline);
+                AddRow(_biosTable, bios, updatesById.GetValueOrDefault(23),
+                    answeredIds?.Contains(23) ?? checkedOnline);
             else
                 AddEmptyRow(_biosTable, L.T(
                     "BIOS не найден в списке устройств.",
@@ -937,7 +942,8 @@ internal sealed class DriverManagerForm : Form
             foreach (var component in components
                          .Where(c => c.Id > 0 && c.Id != 23 && c.Id is not 87 and not 88)
                          .OrderBy(Category).ThenBy(c => c.DisplayName))
-                AddRow(_driversTable, component, updatesById.GetValueOrDefault(component.Id), checkedOnline);
+                AddRow(_driversTable, component, updatesById.GetValueOrDefault(component.Id),
+                    answeredIds?.Contains(component.Id) ?? checkedOnline);
             Text = $"{L.T("BIOS и обновления драйверов", "BIOS and Driver Updates", "BIOS 与驱动更新")}: {ReadModel()} {bios?.CurrentVersion}";
             _initialListRendered = true;
             FitWindowToRows();
@@ -1093,7 +1099,10 @@ internal sealed class DriverManagerForm : Form
         ApplyUpdates([], fullyChecked: false);
     }
 
-    private void ApplyUpdates(IReadOnlyList<DriverUpdate> updates, bool fullyChecked)
+    private void ApplyUpdates(
+        IReadOnlyList<DriverUpdate> updates,
+        bool fullyChecked,
+        IReadOnlySet<int>? answeredIds = null)
     {
         _biosTable.SuspendLayout();
         _driversTable.SuspendLayout();
@@ -1123,7 +1132,8 @@ internal sealed class DriverManagerForm : Form
                 if (updatedIds.Contains(id)) continue;
                 row.Date.Text = string.Empty;
                 row.Version.Text = DisplayVersion(null, row.Component);
-                row.Version.LinkColor = RowStateColour(row.Component, null, checkedOnline: fullyChecked);
+                var rowAnswered = answeredIds?.Contains(id) ?? fullyChecked;
+                row.Version.LinkColor = RowStateColour(row.Component, null, checkedOnline: rowAnswered);
                 row.Version.Cursor = Cursors.Default;
                 row.Version.Underline = LinkUnderline.Never;
                 row.Version.Tag = null;
@@ -1153,15 +1163,33 @@ internal sealed class DriverManagerForm : Form
         _progress.Visible = true;
         try
         {
-            var savedPath = await _service.DownloadAsync(update, new Progress<int>(percent =>
+            var savedPath = await _service.DownloadAsync(update, new Progress<DriverDownloadProgress>(progress =>
             {
                 if (IsDisposed)
                     return;
-                percent = Math.Clamp(percent, _progress.Minimum, _progress.Maximum);
-                _progress.Value = percent;
-                link.Text = percent < 100
-                    ? L.T($"Загрузка... {percent}%", $"Downloading... {percent}%", $"正在下载… {percent}%")
-                    : L.T("Проверка файла...", "Verifying file...", "正在验证文件…");
+                if (progress.Phase == DriverDownloadPhase.Verifying)
+                {
+                    _progress.Style = ProgressBarStyle.Continuous;
+                    _progress.Value = _progress.Maximum;
+                    link.Text = L.T("Проверка файла...", "Verifying file...", "正在验证文件…");
+                    return;
+                }
+                if (progress.TotalBytes is > 0)
+                {
+                    var percent = (int)Math.Clamp(progress.BytesWritten * 100 / progress.TotalBytes.Value,
+                        _progress.Minimum, _progress.Maximum);
+                    _progress.Style = ProgressBarStyle.Continuous;
+                    _progress.Value = percent;
+                    link.Text = percent < 100
+                        ? L.T($"Загрузка... {percent}%", $"Downloading... {percent}%", $"正在下载… {percent}%")
+                        : L.T("Проверка файла...", "Verifying file...", "正在验证文件…");
+                }
+                else
+                {
+                    _progress.Style = ProgressBarStyle.Marquee;
+                    var mb = (progress.BytesWritten / (1024d * 1024d)).ToString("0.0");
+                    link.Text = L.T($"Загрузка... {mb} МБ", $"Downloading... {mb} MB", $"正在下载… {mb} MB");
+                }
             }), _downloadCancellation.Token, owner: this);
 
             if (!IsDisposed && !string.IsNullOrEmpty(savedPath))

@@ -33,12 +33,25 @@ internal sealed record DriverUpdate(
     bool IsUpdate = true,
     string? PackageTitle = null);
 
+internal enum DriverDownloadPhase
+{
+    Connecting,
+    Downloading,
+    Verifying
+}
+
+internal readonly record struct DriverDownloadProgress(
+    DriverDownloadPhase Phase,
+    long BytesWritten,
+    long? TotalBytes);
+
 internal sealed record DriverCheckResult(
     IReadOnlyList<DriverComponent> Components,
     IReadOnlyList<DriverUpdate> Updates,
     IReadOnlyDictionary<int, string> AvailableVersions,
     bool IsComplete = true,
-    bool PlatformSucceeded = true);
+    bool PlatformSucceeded = true,
+    IReadOnlySet<int>? AnsweredComponentIds = null);
 
 internal sealed partial class DriverUpdateService
 {
@@ -218,8 +231,45 @@ internal sealed partial class DriverUpdateService
         AppLog.Info($"HONOR driver update check completed; "
             + $"{updates.Count(update => update.IsUpdate)} update(s), "
             + $"{updates.Count} package(s)");
-        return new DriverCheckResult(components, updates, availableVersions, siteCheckComplete, platformSucceeded);
+        var answeredIds = CollectAnsweredComponentIds(
+            apiVersions.Keys,
+            availableApiUpdates.Select(update => update.Component.Id),
+            siteVersions.Keys,
+            availableSiteUpdates.Select(update => update.Component.Id));
+        return new DriverCheckResult(
+            components, updates, availableVersions, siteCheckComplete, platformSucceeded, answeredIds);
     }
+
+    internal static HashSet<int> CollectAnsweredComponentIds(params IEnumerable<int>[] sources)
+    {
+        var result = new HashSet<int>();
+        foreach (var source in sources)
+            result.UnionWith(source);
+        return result;
+    }
+
+    internal static bool AreAllComponentsAnswered(
+        IEnumerable<DriverComponent> components,
+        IReadOnlySet<int> answeredIds)
+    {
+        var sawAny = false;
+        foreach (var component in components)
+        {
+            if (component.Id <= 0 || component.Id is 87 or 88)
+                continue;
+            sawAny = true;
+            if (!answeredIds.Contains(component.Id))
+                return false;
+        }
+        return sawAny;
+    }
+
+    internal static bool ShouldPaintRowAsUpdated(
+        bool locallyReadable,
+        bool updateAvailable,
+        bool componentAnswered,
+        bool fullyChecked)
+        => locallyReadable && !updateAvailable && (componentAnswered || fullyChecked);
 
     private static async Task<(IReadOnlyList<DriverUpdate> Updates, bool HasUnverified)> FilterAvailableDownloadsAsync(
         IEnumerable<DriverUpdate> updates,
@@ -335,7 +385,12 @@ internal sealed partial class DriverUpdateService
             response.EnsureSuccessStatusCode();
             await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
             using var document = await JsonDocument.ParseAsync(stream, cancellationToken: timeout.Token);
-            var (updates, versions) = ParseUpdates(document.RootElement, components);
+            if (!TryParsePlatformResponse(document.RootElement, out var serverComponents, out var rejectReason))
+            {
+                AppLog.Info($"HONOR update platform returned invalid/rejected response ({rejectReason}); using support catalog");
+                return ([], new Dictionary<int, string>(), false);
+            }
+            var (updates, versions) = ParseUpdates(serverComponents, components);
             return (updates, versions, true);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -356,7 +411,7 @@ internal sealed partial class DriverUpdateService
 
     internal async Task<string> DownloadAsync(
         DriverUpdate update,
-        IProgress<int>? progress = null,
+        IProgress<DriverDownloadProgress>? progress = null,
         CancellationToken cancellationToken = default,
         IWin32Window? owner = null)
     {
@@ -405,14 +460,15 @@ internal sealed partial class DriverUpdateService
                 "Choose a different folder: the update staging folder is cleared on the next launch.",
                 "请选择其他文件夹，更新暂存目录会在下次启动时清空。"));
 
+        // Clear any leftover renamed packages from an earlier failed attempt before starting.
+        if (Directory.Exists(packageDirectory))
+            TryDeleteDirectory(packageDirectory);
         Directory.CreateDirectory(packageDirectory);
         var packagePath = Path.Combine(packageDirectory, "package" + extension);
         // An incomplete file must not end up under the package name: the hash check
         // would see truncated data, and .part is replaced as a whole.
         var partialPath = packagePath + ".part";
         var extractDirectory = Path.Combine(packageDirectory, "package");
-        if (Directory.Exists(extractDirectory))
-            Directory.Delete(extractDirectory, recursive: true);
 
         AppLog.Info($"Downloading driver {update.Component.Name} {update.Version} from {downloadUrl.Host}");
         try
@@ -452,8 +508,11 @@ internal sealed partial class DriverUpdateService
                         "Загрузка драйвера была перенаправлена за пределы сервера HONOR.",
                         "The driver download was redirected outside the HONOR server.",
                         "驱动下载被重定向到荣耀服务器之外。"));
-                var total = response.Content.Headers.ContentLength;
+                // Content-Length can be omitted by chunked responses or stripped by gzip decompression.
+                long? total = response.Content.Headers.ContentLength ?? (update.Size > 0 ? update.Size : null);
                 long written = 0;
+                long lastReportedBytes = -1;
+                progress?.Report(new DriverDownloadProgress(DriverDownloadPhase.Downloading, 0, total));
                 await using (var source = await response.Content.ReadAsStreamAsync(cancellationToken))
                 await using (var destination = new FileStream(partialPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
                 {
@@ -480,8 +539,11 @@ internal sealed partial class DriverUpdateService
 
                         await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
                         written += read;
-                        if (total > 0)
-                            progress?.Report((int)Math.Clamp(written * 100 / total.Value, 0, 100));
+                        if (lastReportedBytes < 0 || written - lastReportedBytes >= 262_144 || (total is > 0 && written >= total.Value))
+                        {
+                            lastReportedBytes = written;
+                            progress?.Report(new DriverDownloadProgress(DriverDownloadPhase.Downloading, written, total));
+                        }
                     }
                 }
 
@@ -491,6 +553,8 @@ internal sealed partial class DriverUpdateService
                         "Загрузка драйвера прервалась: размер файла не совпал с ожидаемым.",
                         "The driver download was incomplete: the file size does not match.",
                         "驱动下载不完整，文件大小与预期不符。"));
+
+                progress?.Report(new DriverDownloadProgress(DriverDownloadPhase.Verifying, written, total ?? written));
             }
 
             // Run post-download hashing, extraction, and Authenticode checks off the UI thread.
@@ -519,8 +583,9 @@ internal sealed partial class DriverUpdateService
                 if (IsZipPackage(finalPackagePath))
                 {
                     Directory.CreateDirectory(extractDirectory);
-                    DriverArchive.Extract(finalPackagePath, extractDirectory);
-                    ExtractNestedArchivesSafely(extractDirectory);
+                    var budget = new DriverArchive.ExtractionBudget();
+                    DriverArchive.Extract(finalPackagePath, extractDirectory, budget, cancellationToken);
+                    ExtractNestedArchivesSafely(extractDirectory, budget, cancellationToken);
                     var installer = Directory.GetFiles(extractDirectory, "*.exe", SearchOption.AllDirectories)
                         .OrderByDescending(path => new FileInfo(path).Length)
                         .FirstOrDefault();
@@ -551,7 +616,9 @@ internal sealed partial class DriverUpdateService
                         $"文件 {Path.GetFileName(destinationPath)} 已存在。是否替换？"),
                     dialog.Title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
                 throw new OperationCanceledException(cancellationToken);
-            await Task.Run(() => File.Copy(fileToSave, destinationPath, overwrite: true), cancellationToken);
+            await Task.Run(
+                () => CopyFileAtomically(fileToSave, destinationPath, cancellationToken: cancellationToken),
+                cancellationToken);
             AppLog.Info($"Saved verified driver package to {destinationPath}");
 
             if (!destinationPath.StartsWith(
@@ -562,9 +629,78 @@ internal sealed partial class DriverUpdateService
         catch
         {
             TryDeleteFile(partialPath);
-            TryDeleteFile(packagePath);
-            TryDeleteDirectory(extractDirectory);
+            TryDeleteDirectory(packageDirectory);
             throw;
+        }
+    }
+
+    internal static void CopyFileAtomically(
+        string sourcePath,
+        string destinationPath,
+        Action<string, string>? copyAction = null,
+        Action<string, string>? replaceAction = null,
+        Action<string, string>? moveAction = null,
+        CancellationToken cancellationToken = default)
+    {
+        var fullDestination = Path.GetFullPath(destinationPath);
+        var directory = Path.GetDirectoryName(fullDestination)
+            ?? throw new IOException("Destination directory could not be determined.");
+        var tempPath = Path.Combine(directory, $".{Path.GetFileName(fullDestination)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            if (copyAction is not null)
+                copyAction(sourcePath, tempPath);
+            else
+                CopyToTempWithFlush(sourcePath, tempPath, cancellationToken);
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (File.Exists(fullDestination))
+            {
+                if (replaceAction is not null)
+                    replaceAction(tempPath, fullDestination);
+                else
+                    ReplaceExistingFile(tempPath, fullDestination);
+            }
+            else
+            {
+                if (moveAction is not null)
+                    moveAction(tempPath, fullDestination);
+                else
+                    File.Move(tempPath, fullDestination);
+            }
+        }
+        finally
+        {
+            TryDeleteFile(tempPath);
+        }
+    }
+
+    private static void CopyToTempWithFlush(string sourcePath, string tempPath, CancellationToken cancellationToken)
+    {
+        using var source = File.OpenRead(sourcePath);
+        using var destination = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920);
+        var buffer = new byte[81920];
+        int read;
+        while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            destination.Write(buffer, 0, read);
+        }
+        destination.Flush(flushToDisk: true);
+    }
+
+    private static void ReplaceExistingFile(string tempPath, string destinationPath)
+    {
+        try
+        {
+            File.Replace(tempPath, destinationPath, destinationBackupFileName: null, ignoreMetadataErrors: true);
+        }
+        catch (Exception exception) when (exception is PlatformNotSupportedException or IOException)
+        {
+            // Fallback for filesystems (e.g. FAT/exFAT/network shares) that refuse File.Replace;
+            // tempPath resides in the same directory so Move stays on the same volume.
+            File.Move(tempPath, destinationPath, overwrite: true);
         }
     }
 
@@ -963,17 +1099,54 @@ internal sealed partial class DriverUpdateService
             .First();
     }
 
+    internal static bool TryParsePlatformResponse(
+        JsonElement root,
+        out JsonElement serverComponents,
+        out string reason)
+    {
+        serverComponents = default;
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            reason = $"root={root.ValueKind}";
+            return false;
+        }
+
+        if (!root.TryGetProperty("status", out var status))
+        {
+            reason = "missing status";
+            return false;
+        }
+
+        if (status.ValueKind != JsonValueKind.String || status.GetString() != "0")
+        {
+            reason = $"status={status.GetRawText()}";
+            return false;
+        }
+
+        if (!root.TryGetProperty("components", out serverComponents))
+        {
+            reason = "missing components";
+            return false;
+        }
+
+        if (serverComponents.ValueKind != JsonValueKind.Array)
+        {
+            reason = $"components={serverComponents.ValueKind}";
+            return false;
+        }
+
+        reason = string.Empty;
+        return true;
+    }
+
     private static (
         IReadOnlyList<DriverUpdate> Updates,
         IReadOnlyDictionary<int, string> AvailableVersions) ParseUpdates(
-        JsonElement root,
+        JsonElement serverComponents,
         IReadOnlyList<DriverComponent> components)
     {
         var result = new List<DriverUpdate>();
         var availableVersions = new Dictionary<int, string>();
-        if (!root.TryGetProperty("status", out var status) || status.GetString() != "0"
-            || !root.TryGetProperty("components", out var serverComponents))
-            return (result, availableVersions);
 
         var byId = components.ToDictionary(component => component.Id);
         foreach (var item in serverComponents.EnumerateArray())
@@ -1057,8 +1230,10 @@ internal sealed partial class DriverUpdateService
                 hadFailure = true;
             }
         }
-        AppLog.Info($"Official HONOR support has no catalog match for {machine.DeviceName}/{machine.CVersion}");
-        return ([], [], new Dictionary<int, string>(), !hadFailure);
+        // Zero rows across all support endpoints means nothing was actually verified; never
+        // report complete just because no transport exception was thrown.
+        AppLog.Info($"Official HONOR support has no catalog match for {machine.DeviceName}/{machine.CVersion} (hadFailure={hadFailure})");
+        return ([], [], new Dictionary<int, string>(), false);
     }
 
     // A verified model to offering shortcut for the machine this project is
@@ -1215,6 +1390,8 @@ internal sealed partial class DriverUpdateService
             List<DriverComponent> Discovered,
             List<DriverUpdate> Updates,
             Dictionary<int, string> Versions)>(offeringCodes.Count);
+        var incomplete = false;
+        var offeringCodesCount = offeringCodes.Count;
         foreach (var offeringCode in offeringCodes)
         {
             using var catalogDocument = await GetSupportJsonAsync(catalogEndpoint,
@@ -1229,8 +1406,12 @@ internal sealed partial class DriverUpdateService
                     ["cflag"] = "1"
                 }, cancellationToken);
             if (!catalogDocument.RootElement.TryGetProperty("responseData", out var catalogData)
-                || !catalogData.TryGetProperty("catalogList", out var catalogList))
+                || !catalogData.TryGetProperty("catalogList", out var catalogList)
+                || catalogList.ValueKind != JsonValueKind.Array)
+            {
+                incomplete = true;
                 continue;
+            }
 
             var categories = catalogList.EnumerateArray()
                 .Select(category => new SupportCategory(
@@ -1257,8 +1438,12 @@ internal sealed partial class DriverUpdateService
                             ["cflag"] = "1"
                         }, cancellationToken);
                     if (!policyDocument.RootElement.TryGetProperty("responseData", out var data)
-                        || !data.TryGetProperty("detailList", out var details))
+                        || !data.TryGetProperty("detailList", out var details)
+                        || details.ValueKind != JsonValueKind.Array)
+                    {
+                        incomplete = true;
                         return Array.Empty<SupportPackage>();
+                    }
                     return details.EnumerateArray()
                         .Select(item => new SupportPackage(
                             Text(item, "resourceTitle") ?? category.Name,
@@ -1321,6 +1506,8 @@ internal sealed partial class DriverUpdateService
             }
             updates.AddRange(offering.Updates);
         }
+        if (incomplete && offeringCodesCount > 0 && updates.Count == 0)
+            return ([], [], new Dictionary<int, string>(), true);
         return (discovered.Values.ToList(), updates, versions, false);
     }
 
@@ -1564,11 +1751,15 @@ internal sealed partial class DriverUpdateService
         => host.Equals(domain, StringComparison.OrdinalIgnoreCase)
             || host.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase);
 
-    private static void ExtractNestedArchivesSafely(string rootDirectory)
+    internal static void ExtractNestedArchivesSafely(
+        string rootDirectory,
+        DriverArchive.ExtractionBudget budget,
+        CancellationToken cancellationToken = default)
     {
         var extracted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (var depth = 0; depth < 4; depth++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var archives = Directory.GetFiles(rootDirectory, "*.zip", SearchOption.AllDirectories)
                 .Where(path => extracted.Add(Path.GetFullPath(path)))
                 .ToArray();
@@ -1576,10 +1767,11 @@ internal sealed partial class DriverUpdateService
                 return;
             foreach (var archive in archives)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var destination = Path.Combine(Path.GetDirectoryName(archive)!,
                     Path.GetFileNameWithoutExtension(archive));
                 Directory.CreateDirectory(destination);
-                DriverArchive.Extract(archive, destination);
+                DriverArchive.Extract(archive, destination, budget, cancellationToken);
             }
         }
     }
