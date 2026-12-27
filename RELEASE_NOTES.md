@@ -1,4 +1,8 @@
-## Honor MagicBook Helper 3.0.1
+## Honor MagicBook Helper 3.1.0
+
+Added:
+
+- Added a **Left** (`靠左滑出` / `Слева`) panel placement option alongside **Centered** and **Floating** in **Settings → Window**. It reuses the docked slide-in/slide-out behavior and size, anchored to the bottom-left corner of the working area with matching 12 pt bottom and left gaps like the Windows 11 Start menu.
 
 Fixed:
 
