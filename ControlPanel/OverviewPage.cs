@@ -130,6 +130,19 @@ internal sealed class OverviewPage : ControlPanelPage
 
             try
             {
+                if (_state.HasHardwareState && !HasFreshSnapshot(_state.HasHardwareState, _state.SampledAt, DateTime.UtcNow))
+                {
+                    // Re-read the registry snapshot without running RefreshRateController.Query():
+                    // if the tray polled meanwhile we get the fresh values; if not, blank the stale
+                    // firmware readings and ask the tray once for a refresh.
+                    _state = DeviceState.Read();
+                    if (!_state.HasHardwareState)
+                    {
+                        RequestTaskBindingCheck();
+                        RequestSensorRefreshIfStale();
+                    }
+                }
+
                 SystemSensors.Refresh();
                 UpdateSensorValues();
             }
@@ -633,7 +646,17 @@ internal sealed class OverviewPage : ControlPanelPage
     /// </summary>
     private void RequestSensorRefreshIfStale()
     {
-        if (_state.HasHardwareState || _sensorRefreshPending || IsDisposed)
+        if (IsDisposed || _sensorRefreshPending)
+            return;
+
+        if (HasFreshSnapshot(_state.HasHardwareState, _state.SampledAt, DateTime.UtcNow))
+            return;
+
+        // OnVisibleChanged fires before ControlPanelForm.ShowPage calls RefreshState(),
+        // so re-read the cached snapshot first to avoid skipping an expired one or asking
+        // unnecessarily when the tray already refreshed while another page was open.
+        _state = DeviceState.Read();
+        if (_state.HasHardwareState)
             return;
 
         var now = Environment.TickCount64;
@@ -685,19 +708,20 @@ internal sealed class OverviewPage : ControlPanelPage
     private void UpdateSensorValues()
     {
         var system = SystemSensors.Current;
+        var state = ExpireIfStale(_state, DateTime.UtcNow);
 
         // The firmware readings are null when the snapshot is stale and each cell writes its
         // own dash for them; the system readings beside them stay live.
         _cpuValue.Text = FormatProcessor(
-            _state.CpuTemperature,
+            state.CpuTemperature,
             system.CpuLoadPercent,
             system.CpuPackageWatts);
-        _fanValue.Text = FormatFans(_state.Fan1Rpm, _state.Fan2Rpm);
+        _fanValue.Text = FormatFans(state.Fan1Rpm, state.Fan2Rpm);
         // The sign is the whole meaning here: the same number is a drain on battery and a
         // charge on AC, and the cell has no room for the sentence that would say so.
-        _batterySensorValue.Text = FormatBattery(_state.BatteryTemperature, system.BatteryPowerWatts);
+        _batterySensorValue.Text = FormatBattery(state.BatteryTemperature, system.BatteryPowerWatts);
 
-        var hint = ResolveSensorHint(_state.HasHardwareState, _sensorRefreshPending, _taskBound);
+        var hint = ResolveSensorHint(state.HasHardwareState, _sensorRefreshPending, _taskBound);
         if (hint == SensorHint.Values)
             _sensorRefreshPending = false;
 
@@ -736,6 +760,24 @@ internal sealed class OverviewPage : ControlPanelPage
     /// hide, and "not authorized" is only said when the check actually answered no - an
     /// unanswered or failed check must not accuse the installation of anything.
     /// </summary>
+    internal static bool HasFreshSnapshot(bool hasHardwareState, DateTime? sampledAt, DateTime utcNow)
+        => hasHardwareState && sampledAt is { } at && HardwareSensorSnapshot.IsFreshAt(at, utcNow);
+
+    internal static DeviceState ExpireIfStale(DeviceState state, DateTime utcNow)
+        => HasFreshSnapshot(state.HasHardwareState, state.SampledAt, utcNow)
+            ? state
+            : state with
+            {
+                HasHardwareState = false,
+                SampledAt = null,
+                CpuTemperature = null,
+                BatteryTemperature = null,
+                Fan1Rpm = null,
+                Fan2Rpm = null,
+                Fan1TargetRpm = null,
+                Fan2TargetRpm = null
+            };
+
     internal static SensorHint ResolveSensorHint(bool hasSnapshot, bool reading, bool? taskBound)
         => hasSnapshot ? SensorHint.Values
             : reading ? SensorHint.Reading

@@ -18,14 +18,13 @@ internal readonly record struct HardwareSensorSnapshot(
     int? ChargerWatts = null,
     int? KeyboardBacklightTimeout = null)
 {
-    internal bool IsFresh
+    internal static bool IsFreshAt(DateTime sampledAt, DateTime utcNow)
     {
-        get
-        {
-            var age = DateTime.UtcNow - SampledAt;
-            return age >= TimeSpan.Zero && age < TimeSpan.FromSeconds(30);
-        }
+        var age = utcNow - sampledAt;
+        return age >= TimeSpan.Zero && age < TimeSpan.FromSeconds(30);
     }
+
+    internal bool IsFresh => IsFreshAt(SampledAt, DateTime.UtcNow);
 
     internal string Serialize(string requestId)
         => string.Join('|', requestId, SampledAt.Ticks, Fan1Rpm, Fan2Rpm, CpuTemperature,
