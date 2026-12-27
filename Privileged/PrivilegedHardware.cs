@@ -61,6 +61,9 @@ internal enum PrivilegedTaskState
     NotRegistered,
     PathMismatch,
     InvalidArguments,
+    Disabled,
+    NotElevated,
+    PrincipalMismatch,
     Unavailable
 }
 
@@ -315,6 +318,8 @@ internal static class PrivilegedHardware
         dynamic? task = null;
         dynamic? definition = null;
         dynamic? action = null;
+        dynamic? principal = null;
+        dynamic? settings = null;
         try
         {
             service = CreateService();
@@ -336,20 +341,36 @@ internal static class PrivilegedHardware
             action = definition.Actions.Item(1);
             var registeredPath = Convert.ToString(action.Path);
             var arguments = Convert.ToString(action.Arguments)?.Trim();
-            if (string.IsNullOrWhiteSpace(registeredPath)
-                || !File.Exists(registeredPath)
-                || !string.Equals(Path.GetFullPath(registeredPath), Path.GetFullPath(expected), StringComparison.OrdinalIgnoreCase))
-            {
-                if (logMismatch)
-                    ReportTaskMismatch(registeredPath);
-                return new PrivilegedTaskInspection(PrivilegedTaskState.PathMismatch, registeredPath, expected);
-            }
+            var pathMatches = !string.IsNullOrWhiteSpace(registeredPath)
+                && File.Exists(registeredPath)
+                && string.Equals(Path.GetFullPath(registeredPath), Path.GetFullPath(expected), StringComparison.OrdinalIgnoreCase);
+            var argsValid = string.Equals(arguments, "--run-pending-hardware-command", StringComparison.Ordinal);
 
-            if (!string.Equals(arguments, "--run-pending-hardware-command", StringComparison.Ordinal))
+            settings = definition.Settings;
+            principal = definition.Principal;
+            var enabled = true;
+            int? logonType = null;
+            int? runLevel = null;
+            string? userId = null;
+            try { enabled = Convert.ToBoolean(settings.Enabled); } catch (Exception) { }
+            try { logonType = Convert.ToInt32(principal.LogonType); } catch (Exception) { }
+            try { runLevel = Convert.ToInt32(principal.RunLevel); } catch (Exception) { }
+            try { userId = Convert.ToString(principal.UserId); } catch (Exception) { }
+
+            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            var state = EvaluateTaskReadiness(
+                pathMatches, argsValid, enabled, logonType, runLevel, userId,
+                identity.User?.Value, identity.Name);
+            if (state != PrivilegedTaskState.Ready)
             {
                 if (logMismatch)
-                    ReportTaskMismatch(registeredPath);
-                return new PrivilegedTaskInspection(PrivilegedTaskState.InvalidArguments, registeredPath, expected);
+                {
+                    if (state is PrivilegedTaskState.PathMismatch or PrivilegedTaskState.InvalidArguments)
+                        ReportTaskMismatch(registeredPath);
+                    else
+                        AppLog.Error($"Privileged task '{TaskName}' is not ready for the current user (state={state}, userId={userId ?? "<empty>"})");
+                }
+                return new PrivilegedTaskInspection(state, registeredPath, expected);
             }
 
             if (logMismatch)
@@ -362,12 +383,60 @@ internal static class PrivilegedHardware
         }
         finally
         {
+            Release(principal);
+            Release(settings);
             Release(action);
             Release(definition);
             Release(task);
             Release(folder);
             Release(service);
         }
+    }
+
+    internal static PrivilegedTaskState EvaluateTaskReadiness(
+        bool pathMatches,
+        bool argsValid,
+        bool enabled,
+        int? logonType,
+        int? runLevel,
+        string? userId,
+        string? currentUserSid,
+        string? currentUserName)
+    {
+        if (!pathMatches)
+            return PrivilegedTaskState.PathMismatch;
+        if (!argsValid)
+            return PrivilegedTaskState.InvalidArguments;
+        if (!enabled)
+            return PrivilegedTaskState.Disabled;
+        // TASK_LOGON_INTERACTIVE_TOKEN = 3, TASK_RUNLEVEL_HIGHEST = 1.
+        if (runLevel is { } level && level != 1)
+            return PrivilegedTaskState.NotElevated;
+        if (logonType is { } logon && logon != 3)
+            return PrivilegedTaskState.PrincipalMismatch;
+        if (!string.IsNullOrWhiteSpace(userId) && !IsSamePrincipal(userId, currentUserSid, currentUserName))
+            return PrivilegedTaskState.PrincipalMismatch;
+        return PrivilegedTaskState.Ready;
+    }
+
+    private static bool IsSamePrincipal(string taskUserId, string? currentUserSid, string? currentUserName)
+    {
+        var trimmed = taskUserId.Trim();
+        if (!string.IsNullOrEmpty(currentUserSid)
+            && string.Equals(trimmed, currentUserSid, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (string.IsNullOrEmpty(currentUserName))
+            return false;
+        if (string.Equals(trimmed, currentUserName, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        var taskLeaf = trimmed.Contains('\\') ? trimmed[(trimmed.LastIndexOf('\\') + 1)..] : trimmed;
+        var currentLeaf = currentUserName.Contains('\\')
+            ? currentUserName[(currentUserName.LastIndexOf('\\') + 1)..]
+            : currentUserName;
+        return !string.IsNullOrEmpty(taskLeaf)
+            && string.Equals(taskLeaf, currentLeaf, StringComparison.OrdinalIgnoreCase)
+            && !trimmed.Contains('\\');
     }
 
     /// <summary>
@@ -614,8 +683,17 @@ internal static class PrivilegedHardware
         return Task.Run(() => TryRunTask(Elevation.Never, ResumeStateArgument, payload));
     }
 
+    /// <summary>Raised when a silent sensor reconciliation finishes with fresh hardware state.</summary>
+    internal static event Action? SensorsReconciled;
+
     internal static Task<bool> TryReadSensorsSilentlyAsync()
-        => Task.Run(() => TryReadSensorsTask(Elevation.Never));
+        => Task.Run(() =>
+        {
+            var refreshed = TryReadSensorsTask(Elevation.Never);
+            if (refreshed)
+                SensorsReconciled?.Invoke();
+            return refreshed;
+        });
 
     /// <summary>Remembers the UAC refusal so that background actions no longer ask.</summary>
     internal static void NoteElevationDeclined() => _elevationDeclined = true;
@@ -1121,7 +1199,14 @@ internal static class PrivilegedHardware
                 if (!WaitForPickup(command, elevation))
                 {
                     if (elevation == Elevation.Interactive)
-                        throw new HardwareCommandUnconfirmedException(UnconfirmedCommandMessage());
+                    {
+                        // Decision 0.1 (A): do not fall back to UAC after task.Run. Still report
+                        // the exact state so an unpicked cancelled command does not say "may still be applying".
+                        var clearedOwn = ReleasePendingCommand(requestId);
+                        throw new HardwareCommandUnconfirmedException(clearedOwn
+                            ? NotPickedUpCommandMessage()
+                            : UnconfirmedCommandMessage());
+                    }
                     return false;
                 }
             }
@@ -1147,6 +1232,11 @@ internal static class PrivilegedHardware
                 AppLog.Error($"Could not run privileged hardware command: {argument} {value}", exception);
                 if (taskStarted && elevation == Elevation.Interactive)
                     throw new HardwareCommandUnconfirmedException(UnconfirmedCommandMessage());
+                if (!taskStarted && CanElevate(elevation))
+                {
+                    ReleasePendingCommand(requestId);
+                    return RunElevatedAndInstall(argument, value);
+                }
                 return false;
             }
             finally
@@ -1210,6 +1300,16 @@ internal static class PrivilegedHardware
                 catch (AbandonedMutexException)
                 {
                     acquired = true;
+                }
+
+                // PH-02: keep the mutex-absent path (tray already exited) working, but never
+                // read or clear the slot unlocked while the live tray holds SlotMutex.
+                if (!acquired)
+                {
+                    AppLog.Error("Privileged hardware task could not acquire command slot mutex within 2 s; skipping slot read");
+                    command = null;
+                    requestId = null;
+                    return false;
                 }
             }
 
@@ -1320,9 +1420,8 @@ internal static class PrivilegedHardware
     /// Withdraws the command only if the slot still holds ours, serialized across processes
     /// via <see cref="SlotMutex"/> so another writer's reservation is never erased.
     /// </summary>
-    private static void ReleasePendingCommand(string requestId)
-    {
-        _ = WithSlotLock(() =>
+    private static bool ReleasePendingCommand(string requestId)
+        => WithSlotLock(() =>
         {
             var current = HardwareSettings.PendingHardwareCommand;
             if (current is not null
@@ -1330,10 +1429,10 @@ internal static class PrivilegedHardware
             {
                 HardwareSettings.PendingHardwareCommand = null;
                 HardwareSettings.PendingHardwareCommandStamp = null;
+                return true;
             }
-            return true;
+            return false;
         }, false);
-    }
 
     /// <summary>
     /// Drops a slot value that nobody will execute. The owner clears it when the
@@ -1392,9 +1491,15 @@ internal static class PrivilegedHardware
         {
             return false;
         }
-        catch (Exception)
+        catch (COMException exception) when ((uint)exception.HResult == 0x80070002)
         {
             return false;
+        }
+        catch (Exception exception)
+        {
+            // PH-04: fail closed so uninstall does not delete a task registration mid-write.
+            AppLog.Error("Could not query privileged hardware task state", exception);
+            return true;
         }
         finally
         {
@@ -1511,10 +1616,15 @@ internal static class PrivilegedHardware
         _ => false
     };
 
-    private static string UnconfirmedCommandMessage() => L.T(
+    internal static string UnconfirmedCommandMessage() => L.T(
         "Настройка, возможно, ещё применяется. Проверьте состояние через несколько секунд.",
         "The setting may still be applying. Check its state in a few seconds.",
         "设置可能仍在应用中，请几秒后查看状态。");
+
+    internal static string NotPickedUpCommandMessage() => L.T(
+        "Фоновая задача не ответила вовремя, команда отменена. Повторите попытку.",
+        "The background task did not respond in time and the command was cancelled. Please try again.",
+        "后台任务未及时响应，命令已取消，请重试。");
 
     /// <summary>The outcome of a command that the privileged instance has already picked up.</summary>
     private static bool WaitForResult(string requestId, string argument, Elevation elevation,
@@ -1586,9 +1696,9 @@ internal static class PrivilegedHardware
             if (!process.WaitForExit((int)TimeSpan.FromMinutes(5).TotalMilliseconds))
             {
                 AppLog.Error($"Elevated hardware command {argument} did not finish in time");
-                // The instance is still running - its error window may have been waiting for a human.
-                // Requesting rights again on top of it and repeating the command is not allowed.
-                throw new ElevationHandledException();
+                // CSB-07: report timeout as unconfirmed rather than a definite failure so the
+                // caller does not silently drop it or label it "not applied" while it may still run.
+                throw new HardwareCommandUnconfirmedException(UnconfirmedCommandMessage());
             }
             // Exit codes 1 and 2 stop here to avoid popping a second UAC prompt; log the code
             // because exit code 2 can also come from a missing or unparseable pending command.
@@ -1602,6 +1712,10 @@ internal static class PrivilegedHardware
         catch (Win32Exception exception) when (exception.NativeErrorCode == 1223)
         {
             NoteElevationDeclined();
+            throw;
+        }
+        catch (HardwareCommandUnconfirmedException)
+        {
             throw;
         }
         catch (ElevationHandledException)

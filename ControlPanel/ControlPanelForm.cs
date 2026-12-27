@@ -274,6 +274,7 @@ internal sealed class ControlPanelForm : Form
             MicrophoneSceneController.BackendResolved -= RequestAudioSupportRefresh;
             DtsAudioRpc.BackendResolved -= RequestAudioSupportRefresh;
             TouchpadVendorLink.CapabilitiesChanged -= RequestTouchpadCapabilitiesRefresh;
+            PrivilegedHardware.SensorsReconciled -= OnSensorsReconciled;
             _slideAnimator.Dispose();
             _navTooltip.Dispose();
         };
@@ -285,6 +286,7 @@ internal sealed class ControlPanelForm : Form
         MicrophoneSceneController.BackendResolved += RequestAudioSupportRefresh;
         DtsAudioRpc.BackendResolved += RequestAudioSupportRefresh;
         TouchpadVendorLink.CapabilitiesChanged += RequestTouchpadCapabilitiesRefresh;
+        PrivilegedHardware.SensorsReconciled += OnSensorsReconciled;
         // Close the window between AddNavigation() and subscribing above.
         var hasAudioNow = SpeakerEffectController.HasRegistryBackend
             || DtsAudioRpc.IsConfirmedAvailable
@@ -1035,6 +1037,20 @@ internal sealed class ControlPanelForm : Form
             overview.OnSensorsFinished(succeeded);
         if (_selected > 0)
             _pages[_selected]?.RefreshState();
+    }
+
+    private void OnSensorsReconciled()
+    {
+        if (IsDisposed || !IsHandleCreated)
+            return;
+
+        try
+        {
+            BeginInvoke(() => NotifySensorsFinished(succeeded: true));
+        }
+        catch (InvalidOperationException)
+        {
+        }
     }
 
     private void AddNavigation()

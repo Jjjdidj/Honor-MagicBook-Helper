@@ -1124,6 +1124,27 @@ internal sealed class SettingsPage : ControlPanelPage
                     "Background access points to another file, changing settings will ask for administrator confirmation.",
                     "免确认权限指向其他路径，修改硬件设置时会请求管理员确认。"), AppTheme.Danger);
                 break;
+            case PrivilegedTaskState.Disabled:
+                _rebindTask.Enabled = true;
+                SetStatus(_taskStatus, L.T(
+                    "Фоновая задача отключена в планировщике, перепривяжите её для работы без подтверждений.",
+                    "The background task is disabled in Task Scheduler. Rebind it to restore prompt-free access.",
+                    "免确认计划任务已被禁用，请重新绑定当前路径。"), AppTheme.Danger);
+                break;
+            case PrivilegedTaskState.NotElevated:
+                _rebindTask.Enabled = true;
+                SetStatus(_taskStatus, L.T(
+                    "Фоновая задача настроена без повышенных прав, перепривяжите её.",
+                    "The background task lacks elevated privileges. Rebind it to fix access.",
+                    "免确认计划任务缺少管理员权限，请重新绑定当前路径。"), AppTheme.Danger);
+                break;
+            case PrivilegedTaskState.PrincipalMismatch:
+                _rebindTask.Enabled = true;
+                SetStatus(_taskStatus, L.T(
+                    "Фоновая задача привязана к другой учётной записи, перепривяжите её для текущего пользователя.",
+                    "The background task belongs to another account. Rebind it for the current user.",
+                    "免确认计划任务属于其他账户，请重新绑定给当前用户。"), AppTheme.Danger);
+                break;
             default:
                 _rebindTask.Enabled = true;
                 SetStatus(_taskStatus, L.T(

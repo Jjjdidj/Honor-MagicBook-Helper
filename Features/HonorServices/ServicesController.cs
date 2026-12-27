@@ -113,6 +113,7 @@ internal static partial class HonorServicesController
     private const uint ServiceQueryStatus = 0x0004;
     private const uint ServiceNoChange = 0xFFFFFFFF;
     private const uint ServiceAutoStart = 0x00000002;
+    private const uint ServiceDemandStart = 0x00000003;
     private const uint ServiceDisabled = 0x00000004;
     private const uint ServiceConfigDelayedAutoStartInfo = 3;
     private const uint ServiceAcceptStop = 0x00000001;
@@ -1522,13 +1523,16 @@ internal static partial class HonorServicesController
     /// disable. Owned services go back to Automatic only when their record is lost and the
     /// current value is disabled; an unreadable current value falls back to Automatic.
     /// </summary>
+    internal static bool IsAllowedRestoreStartType(uint startType)
+        => startType is ServiceAutoStart or ServiceDemandStart;
+
     internal static uint? RestoredStartType(
         bool hasSavedState, uint savedStartType, uint? currentStartType, bool helperOwned)
     {
         if (helperOwned)
         {
             if (hasSavedState)
-                return savedStartType == ServiceDisabled ? null : savedStartType;
+                return IsAllowedRestoreStartType(savedStartType) ? savedStartType : null;
             if (currentStartType is { } current)
                 return current != ServiceDisabled ? current : ServiceAutoStart;
             return ServiceAutoStart;
@@ -1572,7 +1576,7 @@ internal static partial class HonorServicesController
     /// still exists, otherwise falls back to Automatic.
     /// </summary>
     internal static uint FallbackRestoreStartType(bool hasSavedState, uint savedStartType)
-        => hasSavedState && savedStartType != ServiceDisabled ? savedStartType : ServiceAutoStart;
+        => hasSavedState && IsAllowedRestoreStartType(savedStartType) ? savedStartType : ServiceAutoStart;
 
     private static RestoreOutcome TryFallbackRestoreAutostart(string name, out uint restoredStartType)
     {

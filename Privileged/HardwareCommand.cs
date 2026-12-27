@@ -37,10 +37,10 @@ internal static class HardwareCommand
         string startFailedMessage,
         Action onApplied)
     {
+        var applied = false;
         try
         {
-            if (await tryPrivilegedTask() || await RunElevatedAsync(argument, value, startFailedMessage))
-                onApplied();
+            applied = await tryPrivilegedTask() || await RunElevatedAsync(argument, value, startFailedMessage);
         }
         catch (HardwareCommandBusyException exception)
         {
@@ -72,6 +72,28 @@ internal static class HardwareCommand
         catch (Exception exception)
         {
             MessageBox.Show(exception.Message, "Honor MagicBook Helper", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+
+        if (applied)
+            RunAppliedCallbackSafely(onApplied);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="onApplied"/> outside the hardware try/catch so a post-apply
+    /// state/notification error is logged instead of misreported as a failed hardware write.
+    /// </summary>
+    internal static void RunAppliedCallbackSafely(Action onApplied, Action<Exception>? logError = null)
+    {
+        try
+        {
+            onApplied();
+        }
+        catch (Exception exception)
+        {
+            if (logError is not null)
+                logError(exception);
+            else
+                AppLog.Error("Post-apply callback failed after hardware command succeeded", exception);
         }
     }
 

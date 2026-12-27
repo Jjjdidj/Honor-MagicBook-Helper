@@ -377,7 +377,7 @@ internal static class DriverTransferService
         var resultPath = IsValidRunId(runId) ? ResultPathFor(runId!) : Path.Combine(ResultDirectory, "driver-transfer.json");
         FileStream? lockStream = null;
         string? staging = null;
-        var tempArchivePath = archivePath + ".tmp";
+        string? tempArchivePath = null;
         try
         {
             lockStream = TryAcquireChildLock();
@@ -405,9 +405,13 @@ internal static class DriverTransferService
             var directory = Path.GetDirectoryName(Path.GetFullPath(archivePath));
             if (!string.IsNullOrEmpty(directory))
                 Directory.CreateDirectory(directory);
-            TryDelete(tempArchivePath);
+            // CSB-06: use an unpredictable sibling temp name instead of deleting a predictable
+            // "<archivePath>.tmp" path that another process could have pre-created.
+            var targetDir = string.IsNullOrEmpty(directory) ? "." : directory;
+            tempArchivePath = Path.Combine(targetDir, $".{Path.GetFileName(archivePath)}.{Guid.NewGuid():N}.tmp");
             ZipFile.CreateFromDirectory(staging, tempArchivePath, CompressionLevel.Optimal, includeBaseDirectory: false);
             File.Move(tempArchivePath, archivePath, overwrite: true);
+            tempArchivePath = null;
             AppLog.Info($"Exported {packages} driver package(s) to {archivePath}");
             return Succeed(resultPath, packages, rebootRequired: false);
         }
@@ -418,7 +422,8 @@ internal static class DriverTransferService
         }
         finally
         {
-            TryDelete(tempArchivePath);
+            if (tempArchivePath is not null)
+                TryDelete(tempArchivePath);
             if (staging is not null)
                 TryDeleteDirectory(staging);
             ReleaseChildLock(lockStream);
