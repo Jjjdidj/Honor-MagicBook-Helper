@@ -24,6 +24,7 @@ internal sealed class ExternalBrightnessService : IDisposable
     private IReadOnlyList<ExternalMonitorBrightness.MonitorSnapshot> _monitors = [];
     private int? _lastInternalBrightness;
     private long _lastManualStepTick = -ManualEchoSuppressMilliseconds;
+    private long _writeGeneration;
     private int _probing;
     private int _refreshRequested;
     private int _displayChangeGeneration;
@@ -90,6 +91,39 @@ internal sealed class ExternalBrightnessService : IDisposable
         _ = RefreshAsync();
     }
 
+    /// <summary>
+    /// Merges a background DDC/CI probe with the current snapshot without clobbering optimistic
+    /// or newly written brightness values when writes occurred during or remain pending after the probe.
+    /// </summary>
+    internal static IReadOnlyList<ExternalMonitorBrightness.MonitorSnapshot> MergeProbeResults(
+        IReadOnlyList<ExternalMonitorBrightness.MonitorSnapshot> current,
+        IReadOnlyList<ExternalMonitorBrightness.MonitorSnapshot> probed,
+        bool preserveCurrentPercents,
+        IReadOnlyCollection<string> pendingKeys)
+    {
+        if ((!preserveCurrentPercents && pendingKeys.Count == 0) || current.Count == 0 || probed.Count == 0)
+            return probed;
+
+        var currentByKey = new Dictionary<string, int>(current.Count, StringComparer.Ordinal);
+        foreach (var monitor in current)
+            currentByKey[monitor.Key] = monitor.Percent;
+
+        var pending = pendingKeys.Count > 0
+            ? new HashSet<string>(pendingKeys, StringComparer.Ordinal)
+            : null;
+        var merged = new ExternalMonitorBrightness.MonitorSnapshot[probed.Count];
+        for (var index = 0; index < probed.Count; index++)
+        {
+            var item = probed[index];
+            var shouldKeep = preserveCurrentPercents || (pending?.Contains(item.Key) == true);
+            merged[index] = shouldKeep && currentByKey.TryGetValue(item.Key, out var existingPercent)
+                ? item with { Percent = existingPercent }
+                : item;
+        }
+
+        return merged;
+    }
+
     internal Task RefreshAsync()
     {
         if (_disposed)
@@ -105,13 +139,22 @@ internal sealed class ExternalBrightnessService : IDisposable
             {
                 while (!_disposed && Interlocked.Exchange(ref _refreshRequested, 0) != 0)
                 {
+                    long startWriteGeneration;
+                    lock (_stateLock)
+                        startWriteGeneration = _writeGeneration;
+
                     var probed = ExternalMonitorBrightness.ProbeAll();
                     var changed = false;
                     lock (_stateLock)
                     {
-                        if (!_monitors.SequenceEqual(probed))
+                        var merged = MergeProbeResults(
+                            _monitors,
+                            probed,
+                            preserveCurrentPercents: startWriteGeneration != _writeGeneration,
+                            _pendingWrites.Keys);
+                        if (!_monitors.SequenceEqual(merged))
                         {
-                            _monitors = probed;
+                            _monitors = merged;
                             changed = true;
                         }
                     }
@@ -156,6 +199,7 @@ internal sealed class ExternalBrightnessService : IDisposable
 
             _syncWriteResult = null;
             _lastWriteError = null;
+            _writeGeneration++;
             _pendingWrites[monitorKey] = clamped;
             if (_disposed)
                 return;
@@ -208,6 +252,7 @@ internal sealed class ExternalBrightnessService : IDisposable
             {
                 _syncWriteResult = null;
                 _lastWriteError = null;
+                _writeGeneration++;
                 _monitors = updated;
                 if (!_disposed)
                     SignalWriteWorkerLocked();
