@@ -3802,3 +3802,15 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
   - `Features/EyeCare/EyeCarePage.cs`：`RestoreBiosColorProfileAsync` 传给 `HardwareCommand.ApplyInlineAsync` 的参数改为 `BiosColorCalibration.RestoreInteractiveArgument`（`--set-bios-color-profile`），确保二级 UAC 回退展示具体 BIOS 错误并顺带注册任务。
   - 同期第 1 批其他非面板修复：`CI-F01`（排除 `media_work\**`）、`CI-F02`（CI 版本正则精确边界）、`PH-01`/`CSB-03`（电池报告固定路径 + 系统工具绝对路径）、`PH-05`/`RS-F7`（`TryParseDefined` 拒未定义数值与逗号组合 + 默认分支抛 `ArgumentOutOfRangeException`）、`BC-REP-01`（启用 DPS 改为 120 s 长超时）、`DR-F09`（取消重抛前观察 `driverTask`）、`KA-05`（保持亮屏改用单调时钟 `Environment.TickCount64` 并在早醒时重排定时器）。
 - **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 32 个套件（含新增 `Batch1AuditFixes`）通过，Debug DLL 已确认不含 `DshRec`，`CI-F02` 正则已通过正负例验证。概览页停留超 30 s 自动重读与切回概览页恢复仍待在替换运行版本后于真机目视确认。
+
+## 140. 审计修复第 2 批：主路径高/中严重度缺陷修复
+
+- **背景**：按 `verification/code-audit-2026-12-27/FIX_PLAN.md` 完成第 2 批全部 6 条（1 High / 5 Medium）：`IN-K01`（Win 键跨模式粘滞）、`IN-M01`（`--set-camera-off` 绕过支持性守卫）、`IN-T01`（I2C 触控板冷接入被过滤）、`HWT-F01`（WMI 首次订阅失败无重连）、`CS-01`（`StatusChange` 覆盖手动刷新率）、`CU-05`（外接屏探测覆盖滑块乐观值）。
+- **改动**：
+  - `Features/Keyboard/WinKeyHookFilter.cs`：新增 `_passedDownLWin` / `_passedDownRWin` 跟踪首次 KeyDown 是否已放行；被吞按下后续重复与 KeyUp 均继续吞，已放行按下切入 `BlockAll` 后重复可吞但不得置 `_suppressed` 或清 `_unsuppressed`，确保 OS 收到的 Down/Up 严格配对。
+  - `Features/MediaKeys/CameraMuteController.cs`、`App/Program.cs`：新增 `EnsureSupported`，移除 `SetCameraOff` / `GrantAccess` 的 `CreateSubKey` 自建键行为，仅打开已存在的 `ASvidDMFT\Settings` 键，同步更新 `GrantAccess` 旧注释。
+  - `Features/Touchpad/TouchpadBrightnessService.cs`、`Hardware/TouchpadVendorLink.cs`：抽出可注入的 `IsSupportedDevicePath` 重载，冷接入未命中已知前缀时枚举候选 HID（在 `KnownDeviceIdsLock` 外执行）并学习前缀；`FindDevice` 仅在找到设备时置 `_cacheValid = true`，未找到时按既有重试间隔节流。
+  - `Hardware/ResilientWmiWatcher.cs`、`Features/Performance/PowerModeEventService.cs`：`StartLocked(throwOnError: false)` 首次失败时按既有退避调度重连（`ShouldScheduleInitialReconnect`）；`PowerModeEventService.Start()` 改为非抛错启动，使 `HelperApplicationContext` 保留实例并在退出时取消重连。
+  - `App/HelperApplicationContext.cs`：`StatusChange` 仅在 `currentPowerLine != previousPowerLine` 时调用 `_refreshRate.ApplyAsync("power")`；`CycleRefreshRate`（Fn+R）改走 `_refreshRate.ApplyManualAsync`。
+  - `Features/Display/ExternalBrightnessService.cs`：新增 `_writeGeneration` 与纯函数 `MergeProbeResults`，探测返回时若探测期间发生写入或键仍在 `_pendingWrites` 中，保留现有 `Percent` 而不回退为旧 DDC 读数。
+- **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 33 个套件（含新增 `Batch2AuditFixes`）通过。Win 键跨模式物理按住、冷接入 I2C 触控板、DDC/CI 外接屏并发拖动滑块与开机 WMI 异常重连仍待真机或对应外设复测；`IsSupportedDevicePath` 在未识别外设到达时会执行一次 `HidDevice.Enumerate()`，已知前缀与 VID/PID 命中路径不受影响。
