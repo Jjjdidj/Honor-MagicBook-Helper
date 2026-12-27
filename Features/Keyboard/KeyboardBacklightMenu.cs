@@ -62,7 +62,7 @@ internal static class KeyboardBacklightMenu
         menu.AddSeparator();
 
         AddHeader(menu, "Расписание", "Schedule", "计划");
-        BuildScheduleItems(menu, scheduleService);
+        BuildScheduleItems(menu, scheduleService, notify);
 
         if (FnLockController.IsSupported())
         {
@@ -93,27 +93,41 @@ internal static class KeyboardBacklightMenu
     private static void AddHeader(NativePopupMenu menu, string russian, string english, string chinese)
         => menu.AddItem(L.T(russian, english, chinese), null, enabled: false);
 
-    private static void BuildScheduleItems(NativePopupMenu menu, BacklightScheduleService scheduleService)
+    private static void BuildScheduleItems(
+        NativePopupMenu menu,
+        BacklightScheduleService scheduleService,
+        Action<string, PanelIcon?> notify)
     {
         menu.AddItem(
             L.T("Включено", "Enabled", "启用"),
             async () =>
             {
-                HardwareSettings.BacklightScheduleEnabled = !HardwareSettings.BacklightScheduleEnabled;
-                await scheduleService.SettingsChangedAsync();
+                var previous = HardwareSettings.BacklightScheduleEnabled;
+                HardwareSettings.BacklightScheduleEnabled = !previous;
+                var (outcome, error) = await scheduleService.ApplySettingsInlineAsync();
+                if (outcome != HardwareApplyOutcome.Applied)
+                {
+                    HardwareSettings.BacklightScheduleEnabled = previous;
+                    scheduleService.RestoreScheduleTimer();
+                    notify(BacklightScheduleService.FormatMenuOutcome(outcome, error), null);
+                }
             },
             @checked: HardwareSettings.BacklightScheduleEnabled);
 
         BuildHourSubMenu(
             menu.AddSubMenu(L.T("Включать в", "Turn on at", "开启时间")),
             HardwareSettings.BacklightOnHour,
+            () => HardwareSettings.BacklightOnHour,
             hour => HardwareSettings.BacklightOnHour = hour,
-            scheduleService.SettingsChangedAsync);
+            scheduleService,
+            notify);
         BuildHourSubMenu(
             menu.AddSubMenu(L.T("Выключать в", "Turn off at", "关闭时间")),
             HardwareSettings.BacklightOffHour,
+            () => HardwareSettings.BacklightOffHour,
             hour => HardwareSettings.BacklightOffHour = hour,
-            scheduleService.SettingsChangedAsync);
+            scheduleService,
+            notify);
 
         var levelSub = menu.AddSubMenu(L.T("Уровень по расписанию", "Scheduled level", "计划亮度"));
         var scheduleLevel = HardwareSettings.BacklightScheduleLevel;
@@ -126,15 +140,27 @@ internal static class KeyboardBacklightMenu
                 L.T(ru, en, zh),
                 async () =>
                 {
+                    var previous = HardwareSettings.BacklightScheduleLevel;
                     HardwareSettings.BacklightScheduleLevel = value;
-                    await scheduleService.SettingsChangedAsync();
+                    var (outcome, error) = await scheduleService.ApplySettingsInlineAsync();
+                    if (outcome != HardwareApplyOutcome.Applied)
+                    {
+                        HardwareSettings.BacklightScheduleLevel = previous;
+                        scheduleService.RestoreScheduleTimer();
+                        notify(BacklightScheduleService.FormatMenuOutcome(outcome, error), null);
+                    }
                 },
                 @checked: scheduleLevel == value);
         }
     }
 
     private static void BuildHourSubMenu(
-        NativePopupMenu menu, int current, Action<int> save, Func<Task> settingsChanged)
+        NativePopupMenu menu,
+        int current,
+        Func<int> read,
+        Action<int> save,
+        BacklightScheduleService scheduleService,
+        Action<string, PanelIcon?> notify)
     {
         for (var hour = 0; hour < 24; hour++)
         {
@@ -143,8 +169,15 @@ internal static class KeyboardBacklightMenu
                 $"{hour:00}:00",
                 async () =>
                 {
+                    var previous = read();
                     save(value);
-                    await settingsChanged();
+                    var (outcome, error) = await scheduleService.ApplySettingsInlineAsync();
+                    if (outcome != HardwareApplyOutcome.Applied)
+                    {
+                        save(previous);
+                        scheduleService.RestoreScheduleTimer();
+                        notify(BacklightScheduleService.FormatMenuOutcome(outcome, error), null);
+                    }
                 },
                 @checked: hour == current);
         }

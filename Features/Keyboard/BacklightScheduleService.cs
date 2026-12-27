@@ -129,20 +129,58 @@ internal sealed class BacklightScheduleService : IDisposable
     }
 
     /// <summary>
-    /// Interactive schedule change from the control panel: reports the real hardware outcome
-    /// instead of swallowing failures behind a background-style catch.
+    /// Formats a non-applied schedule outcome for tray notifications, keeping Busy, Declined
+    /// and Failed distinct from a silent log entry.
+    /// </summary>
+    internal static string FormatMenuOutcome(HardwareApplyOutcome outcome, string? error) => outcome switch
+    {
+        HardwareApplyOutcome.Declined => L.T(
+            "Отменено, нужны права администратора.",
+            "Cancelled, administrator rights are required.",
+            "已取消，需要管理员权限。"),
+        HardwareApplyOutcome.Busy => error ?? L.T(
+            "Другая настройка ещё применяется. Изменение расписания не сохранено.",
+            "Another setting is still being applied. The schedule change was not saved.",
+            "另一项设置正在应用，定时更改未保存。"),
+        _ => L.T("Не удалось применить расписание: ", "Could not apply the schedule: ", "无法应用定时设置：")
+            + (error ?? string.Empty)
+    };
+
+    /// <summary>Re-arms or stops the schedule timer to match persisted settings after a rollback.</summary>
+    internal void RestoreScheduleTimer()
+    {
+        if (!HardwareSettings.BacklightScheduleEnabled)
+        {
+            StopTimer();
+            return;
+        }
+
+        ScheduleNextCheck(DateTime.Now);
+    }
+
+    /// <summary>
+    /// Interactive schedule change from the control panel or tray menu: reports the real
+    /// hardware outcome instead of swallowing failures behind a background-style catch.
     /// </summary>
     internal async Task<(HardwareApplyOutcome Outcome, string? Error)> ApplySettingsInlineAsync()
     {
         if (_disposed)
             return (HardwareApplyOutcome.Failed, null);
 
-        ClearManualOverride();
         await _applyLock.WaitAsync();
         try
         {
             if (_disposed)
                 return (HardwareApplyOutcome.Failed, null);
+
+            DateTime? previousOverrideUntil;
+            int previousOverrideGeneration;
+            lock (_timerLock)
+            {
+                previousOverrideUntil = _manualOverrideUntil;
+                previousOverrideGeneration = _manualOverrideGeneration;
+                _manualOverrideUntil = null;
+            }
 
             _pendingSettingsChange = false;
             if (!HardwareSettings.BacklightScheduleEnabled)
@@ -161,7 +199,18 @@ internal sealed class BacklightScheduleService : IDisposable
                 "--set-keyboard-backlight",
                 level.ToString());
             if (outcome == HardwareApplyOutcome.Applied)
+            {
                 TryCommitBacklightIfNoOverride(level);
+            }
+            else
+            {
+                // Preserve any active manual override when the new schedule did not apply.
+                lock (_timerLock)
+                {
+                    if (_manualOverrideGeneration == previousOverrideGeneration && previousOverrideUntil is { } until && until > DateTime.Now)
+                        _manualOverrideUntil = until;
+                }
+            }
 
             ScheduleNextCheck(DateTime.Now);
             if (_pendingSettingsChange && !_disposed)
