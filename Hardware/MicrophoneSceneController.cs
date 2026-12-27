@@ -65,6 +65,7 @@ internal static class MicrophoneSceneController
     private static bool _probeInFlight;
     private static long _probeStartedTick;
     private static int _activeProbeId;
+    private static int _inFlightProbeId;
     private static int _stuckProbeCount;
     private static int _readInFlight;
     private static int _cachedScene = -1;
@@ -94,6 +95,14 @@ internal static class MicrophoneSceneController
     {
         if (fresh != MicrophoneBackendKind.None)
         {
+            // Keep a higher-priority cached backend (lower enum ordinal) against transient
+            // fallback hits during self-test re-probing.
+            if (cached != MicrophoneBackendKind.None && fresh > cached)
+            {
+                replaceCache = false;
+                return cached;
+            }
+
             replaceCache = fresh != cached;
             return fresh;
         }
@@ -182,6 +191,7 @@ internal static class MicrophoneSceneController
             _probeInFlight = true;
             _probeStartedTick = now;
             probeId = ++_activeProbeId;
+            _inFlightProbeId = probeId;
         }
 
         if (retryAttempt is { } attempt)
@@ -201,7 +211,7 @@ internal static class MicrophoneSceneController
             {
                 lock (ProbeStateGate)
                 {
-                    if (probeId == _activeProbeId)
+                    if (probeId == _inFlightProbeId)
                     {
                         _probeInFlight = false;
                         _probeStartedTick = 0;

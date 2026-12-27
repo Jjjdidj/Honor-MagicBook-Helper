@@ -88,6 +88,7 @@ internal static class VerifyMain
         Run("Batch6AuditFixes", VerifyBatch6AuditFixes);
         Run("Batch7AuditFixes", VerifyBatch7AuditFixes);
         Run("Batch8AuditFixes", VerifyBatch8AuditFixes);
+        Run("PostAuditReviewFixes", VerifyPostAuditReviewFixes);
 
         Console.WriteLine($"ALL {_passed} VERIFICATION SUITES PASSED.");
         return 0;
@@ -3481,7 +3482,11 @@ internal static class VerifyMain
         AssertEqual(PrivilegedHardware.EvaluateTaskReadiness(true, true, true, 3, 1, @"OTHER\Admin", "S-1-5-21-1-1000", @"PC\User"),
             PrivilegedTaskState.PrincipalMismatch, "PH-03: different domain\\user rejected");
         AssertEqual(PrivilegedHardware.EvaluateTaskReadiness(true, true, true, 3, 1, "User", "S-1-5-21-1-1000", @"PC\User"),
-            PrivilegedTaskState.Ready, "PH-03: matching bare username accepted");
+            PrivilegedTaskState.PrincipalMismatch, "PH-03: unresolved bare username rejected instead of leaf-name match");
+        Assert(PrivilegedHardware.IsSamePrincipal("User", "S-1-5-21-1-1000", @"PC\User", _ => "S-1-5-21-1-1000"),
+            "PH-03: bare username matching current SID via resolver accepted");
+        Assert(!PrivilegedHardware.IsSamePrincipal("Administrator", "S-1-5-21-1-1000", @"CORP\Administrator", _ => "S-1-5-21-1-500"),
+            "PH-03: bare username resolving to different SID rejected");
 
         // PH-07: RunAppliedCallbackSafely isolates callback exceptions without rethrowing.
         Exception? logged = null;
@@ -3506,6 +3511,66 @@ internal static class VerifyMain
         Assert(!HonorServicesController.IsAllowedRestoreStartType(4), "CSB-05: Disabled (4) rejected");
         AssertEqual(HonorServicesController.RestoredStartType(true, 1, 4, true), (uint?)null,
             "CSB-05: tampered saved StartType rejected for helper-owned service");
+    }
+
+    private static void VerifyPostAuditReviewFixes()
+    {
+        // AreAllComponentsAnswered ignores catalog-only placeholders (CurrentVersion == "0" or empty).
+        var catalogMix = new[]
+        {
+            new DriverComponent(23, "bios", "BIOS", "1.0", "BIOS"),
+            new DriverComponent(10, "gpu", "GPU", "2.0", "DRV"),
+            new DriverComponent(30, "npu", "NPU", "0", "DRV"),
+            new DriverComponent(31, "nfc", "NFC", "", "DRV")
+        };
+        Assert(DriverUpdateService.AreAllComponentsAnswered(
+                catalogMix, DriverUpdateService.CollectAnsweredComponentIds([10, 23])),
+            "Post-audit: absent catalog placeholders do not mark check incomplete");
+        Assert(!DriverUpdateService.AreAllComponentsAnswered(
+                catalogMix, DriverUpdateService.CollectAnsweredComponentIds([10])),
+            "Post-audit: missing installed component still marks check incomplete");
+
+        // ReconcileSelfTestBackend does not downgrade a higher-priority cached backend.
+        AssertEqual(MicrophoneSceneController.ReconcileSelfTestBackend(
+                MicrophoneBackendKind.RealtekCom, MicrophoneBackendKind.ForteMediaRpc, out var downgradeFlag),
+            MicrophoneBackendKind.RealtekCom, "Post-audit: cached RealtekCom is not downgraded to ForteMediaRpc");
+        Assert(!downgradeFlag, "Post-audit: rejected downgrade does not churn cache");
+
+        // DriverArchive.EnsureNoReparsePoints accepts legitimate filenames starting with "..".
+        var tempRoot = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "HonorArchiveDotDot_" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(tempRoot);
+        try
+        {
+            DriverArchive.EnsureNoReparsePoints(tempRoot, System.IO.Path.Combine(tempRoot, "..notes.txt"));
+        }
+        finally
+        {
+            if (System.IO.Directory.Exists(tempRoot))
+                System.IO.Directory.Delete(tempRoot, recursive: true);
+        }
+
+        // HardwareSelfTestService.WriteReportAtomically cleans up .tmp when target is a directory (move failure).
+        var reportTempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "HonorReportTmp_" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(reportTempDir);
+        try
+        {
+            var targetIsDir = System.IO.Path.Combine(reportTempDir, "hardware-self-test.txt");
+            System.IO.Directory.CreateDirectory(targetIsDir);
+            var activeGenField = typeof(HardwareSelfTestService).GetField("_activeGeneration",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+            var currentGen = (int)activeGenField.GetValue(null)!;
+            var threw = false;
+            try { HardwareSelfTestService.WriteReportAtomically(targetIsDir, "hello", currentGen); }
+            catch (Exception) { threw = true; }
+            Assert(threw, "Post-audit: WriteReportAtomically throws when move fails");
+            AssertEqual(System.IO.Directory.GetFiles(reportTempDir, "*.tmp").Length, 0,
+                "Post-audit: WriteReportAtomically cleans up .tmp on failure");
+        }
+        finally
+        {
+            if (System.IO.Directory.Exists(reportTempDir))
+                System.IO.Directory.Delete(reportTempDir, recursive: true);
+        }
     }
 }
 '@

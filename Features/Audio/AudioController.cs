@@ -13,7 +13,17 @@ internal static class AudioController
     private static readonly TimeSpan DtsOperationTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MicrophoneOperationTimeout = TimeSpan.FromSeconds(5);
     private static int _dtsWriteInFlight;
+    private static int _dtsInFlightProfileRaw = -1;
     private static int _microphoneWriteInFlight;
+
+    internal static AudioProfile? InFlightDtsProfile
+    {
+        get
+        {
+            var raw = Volatile.Read(ref _dtsInFlightProfileRaw);
+            return raw >= 0 && Enum.IsDefined((AudioProfile)raw) ? (AudioProfile)raw : null;
+        }
+    }
 
     /// <summary>
     /// Raised on a background thread after an in-flight DTS:X Ultra user-mode write exits
@@ -25,7 +35,10 @@ internal static class AudioController
         => Interlocked.CompareExchange(ref _dtsWriteInFlight, 1, 0) == 0;
 
     internal static void EndDtsWrite()
-        => Volatile.Write(ref _dtsWriteInFlight, 0);
+    {
+        Volatile.Write(ref _dtsInFlightProfileRaw, -1);
+        Volatile.Write(ref _dtsWriteInFlight, 0);
+    }
 
     internal static bool TryBeginMicrophoneWrite()
         => Interlocked.CompareExchange(ref _microphoneWriteInFlight, 1, 0) == 0;
@@ -75,6 +88,7 @@ internal static class AudioController
 
     private static Task<SpeakerWriteStatus> StartDtsWriteWithTimeout(AudioProfile profile)
     {
+        Volatile.Write(ref _dtsInFlightProfileRaw, (int)profile);
         Task<SpeakerWriteStatus> task;
         try
         {

@@ -678,9 +678,9 @@ internal sealed class ControlPanelForm : Form
             var succeeded = _sensorsFinishedSucceeded;
             _sensorsFinishedPending = false;
             _sensorsFinishedSucceeded = false;
-            _refreshWhenSettled = false;
+            if (succeeded)
+                _refreshWhenSettled = false;
             NotifySensorsFinished(succeeded);
-            return;
         }
         if (_refreshWhenSettled)
         {
@@ -961,11 +961,11 @@ internal sealed class ControlPanelForm : Form
 
     internal void AnnounceBackgroundAccessBound()
     {
+        _replayStartupRestoreCallback?.Invoke();
         if (_pages.Count > 0 && _pages[0] is OverviewPage overview)
             overview.OnBackgroundTaskBound();
         else
             _requestSensorRefresh();
-        _replayStartupRestoreCallback?.Invoke();
     }
 
     internal Task<RefreshRateApplyOutcome> ApplyRefreshRateSetting(bool allowMultiDisplay = false)

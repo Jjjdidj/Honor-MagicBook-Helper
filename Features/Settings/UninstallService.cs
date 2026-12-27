@@ -41,7 +41,7 @@ internal static class UninstallService
 
     private static bool IsWorkInFlight()
         => HasInFlightWork(
-            PrivilegedHardware.IsCommandPending(),
+            PrivilegedHardware.IsCommandPending(failClosedOnTaskQueryError: false),
             ApplicationUpdateService.IsApplying,
             DriverTransferService.HasActiveTransfer());
 

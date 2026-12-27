@@ -352,10 +352,19 @@ internal static class PrivilegedHardware
             int? logonType = null;
             int? runLevel = null;
             string? userId = null;
-            try { enabled = Convert.ToBoolean(settings.Enabled); } catch (Exception) { }
-            try { logonType = Convert.ToInt32(principal.LogonType); } catch (Exception) { }
-            try { runLevel = Convert.ToInt32(principal.RunLevel); } catch (Exception) { }
-            try { userId = Convert.ToString(principal.UserId); } catch (Exception) { }
+            try
+            {
+                enabled = Convert.ToBoolean(settings.Enabled);
+                logonType = Convert.ToInt32(principal.LogonType);
+                runLevel = Convert.ToInt32(principal.RunLevel);
+                userId = Convert.ToString(principal.UserId);
+            }
+            catch (Exception exception)
+            {
+                if (logMismatch)
+                    AppLog.Error($"Could not read privileged task '{TaskName}' metadata", exception);
+                return new PrivilegedTaskInspection(PrivilegedTaskState.Unavailable, registeredPath, expected, exception.Message);
+            }
 
             using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
             var state = EvaluateTaskReadiness(
@@ -419,24 +428,42 @@ internal static class PrivilegedHardware
         return PrivilegedTaskState.Ready;
     }
 
-    private static bool IsSamePrincipal(string taskUserId, string? currentUserSid, string? currentUserName)
+    internal static bool IsSamePrincipal(
+        string taskUserId,
+        string? currentUserSid,
+        string? currentUserName,
+        Func<string, string?>? resolveAccountToSid = null)
     {
         var trimmed = taskUserId.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+            return false;
         if (!string.IsNullOrEmpty(currentUserSid)
             && string.Equals(trimmed, currentUserSid, StringComparison.OrdinalIgnoreCase))
             return true;
-        if (string.IsNullOrEmpty(currentUserName))
-            return false;
-        if (string.Equals(trimmed, currentUserName, StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrEmpty(currentUserName)
+            && string.Equals(trimmed, currentUserName, StringComparison.OrdinalIgnoreCase))
             return true;
+        if (string.IsNullOrEmpty(currentUserSid))
+            return false;
 
-        var taskLeaf = trimmed.Contains('\\') ? trimmed[(trimmed.LastIndexOf('\\') + 1)..] : trimmed;
-        var currentLeaf = currentUserName.Contains('\\')
-            ? currentUserName[(currentUserName.LastIndexOf('\\') + 1)..]
-            : currentUserName;
-        return !string.IsNullOrEmpty(taskLeaf)
-            && string.Equals(taskLeaf, currentLeaf, StringComparison.OrdinalIgnoreCase)
-            && !trimmed.Contains('\\');
+        var resolver = resolveAccountToSid ?? TryTranslateAccountToSid;
+        var resolvedSid = resolver(trimmed);
+        return !string.IsNullOrEmpty(resolvedSid)
+            && string.Equals(resolvedSid, currentUserSid, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? TryTranslateAccountToSid(string accountName)
+    {
+        try
+        {
+            return new System.Security.Principal.NTAccount(accountName)
+                .Translate(typeof(System.Security.Principal.SecurityIdentifier))
+                .Value;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -1459,7 +1486,7 @@ internal static class PrivilegedHardware
     /// The uninstall cleanup asks before deleting the task: removing it in the middle of a
     /// write would leave that setting half applied.
     /// </summary>
-    internal static bool IsCommandPending()
+    internal static bool IsCommandPending(bool failClosedOnTaskQueryError = true)
     {
         if (Volatile.Read(ref _activeElevatedFallbackCount) > 0)
             return true;
@@ -1472,10 +1499,10 @@ internal static class PrivilegedHardware
                 return true;
         }
 
-        return IsTaskCurrentlyRunning();
+        return IsTaskCurrentlyRunning(failClosedOnTaskQueryError);
     }
 
-    private static bool IsTaskCurrentlyRunning()
+    private static bool IsTaskCurrentlyRunning(bool failClosedOnTaskQueryError)
     {
         dynamic? service = null;
         dynamic? folder = null;
@@ -1497,9 +1524,11 @@ internal static class PrivilegedHardware
         }
         catch (Exception exception)
         {
-            // PH-04: fail closed so uninstall does not delete a task registration mid-write.
+            // PH-04: elevated cleanup fails closed so it does not delete a task mid-write;
+            // unelevated tray preflight logs and defers the authoritative check to UAC so
+            // restrictive task ACLs or transient scheduler errors cannot deadlock uninstall.
             AppLog.Error("Could not query privileged hardware task state", exception);
-            return true;
+            return failClosedOnTaskQueryError;
         }
         finally
         {

@@ -37,6 +37,7 @@ internal static class HonorAcpiDirect
     private static bool _accessDenied;
     private static bool _grantRequested;
     private static long _nextGrantAttempt;
+    private static long _nextBackgroundGrantAttempt;
 
     /// <summary>
     /// Returns false when the direct path did not succeed (unavailable, access denied,
@@ -188,22 +189,28 @@ internal static class HonorAcpiDirect
     // block, retrying at most once every five minutes after a failed attempt.
     private static void RequestAccessOnce(bool allowElevation)
     {
-        if (_grantRequested)
-            return;
-
         // Background syncs must not trigger UAC on fresh installs, and skipping them must
         // not start the five-minute cooldown that would hold back an explicit hotkey press.
         if (!allowElevation && !PrivilegedHardware.AreTasksAvailable())
             return;
 
         // The right is not granted instantly, and a failed attempt must not start
-        // a new UAC prompt on every key press.
+        // a new UAC prompt on every key press or hammer a broken task in the background.
         var now = Environment.TickCount64;
-        if (now < Interlocked.Read(ref _nextGrantAttempt))
+        var nextAllowed = allowElevation
+            ? Interlocked.Read(ref _nextGrantAttempt)
+            : Interlocked.Read(ref _nextBackgroundGrantAttempt);
+        if (now < nextAllowed)
             return;
 
+        lock (Gate)
+        {
+            if (_grantRequested)
+                return;
+            _grantRequested = true;
+        }
+
         var elevation = allowElevation ? Elevation.UnlessDeclined : Elevation.Never;
-        _grantRequested = true;
         _ = Task.Run(() =>
         {
             try
@@ -219,11 +226,16 @@ internal static class HonorAcpiDirect
             }
             finally
             {
-                // HWT-F02: only start the five-minute retry cooldown for explicit user-driven
-                // attempts so a background Elevation.Never failure cannot suppress a hotkey press.
+                // HWT-F02: keep background and interactive cooldowns separate so a background
+                // Elevation.Never failure cannot suppress a hotkey press while still rate-limiting retries.
+                var retryAt = Environment.TickCount64 + GrantRetryDelayMilliseconds;
                 if (allowElevation)
-                    Interlocked.Exchange(ref _nextGrantAttempt, Environment.TickCount64 + GrantRetryDelayMilliseconds);
-                _grantRequested = false;
+                    Interlocked.Exchange(ref _nextGrantAttempt, retryAt);
+                else
+                    Interlocked.Exchange(ref _nextBackgroundGrantAttempt, retryAt);
+
+                lock (Gate)
+                    _grantRequested = false;
             }
             lock (Gate)
             {
@@ -233,6 +245,7 @@ internal static class HonorAcpiDirect
             // The grant succeeded - the next possible block can request
             // permission again without waiting five minutes.
             Interlocked.Exchange(ref _nextGrantAttempt, 0);
+            Interlocked.Exchange(ref _nextBackgroundGrantAttempt, 0);
             AppLog.Info("Honor ACPI direct access granted");
         });
     }
@@ -290,14 +303,18 @@ internal static class HonorAcpiDirect
             descriptor.DiscretionaryAcl.InsertAce(
                 descriptor.DiscretionaryAcl.Count,
                 new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, 0x2001f, sid, false, null));
-            // CSB-04 / HWT-F07: record the SID only when this helper actually added the ACE so
-            // uninstall cleans up the right account without removing pre-existing entries.
-            RecordGrantedSid(GrantedSidValueName, sid.Value);
         }
 
         var binary = new byte[descriptor.BinaryLength];
         descriptor.GetBinaryForm(binary, 0);
         key.SetValue(DataBlockGuid, binary, RegistryValueKind.Binary);
+
+        if (!hasUserAce)
+        {
+            // CSB-04 / HWT-F07: record the SID only after the ACE write succeeds so uninstall
+            // cleans up the right account without removing pre-existing entries or dangling on error.
+            RecordGrantedSid(GrantedSidValueName, sid.Value);
+        }
     }
 
     // Runs in the elevated uninstall cleanup instance: removes only the ACE recorded by GrantAccess
@@ -368,27 +385,14 @@ internal static class HonorAcpiDirect
 
     internal static string? ReadGrantedSid(string valueName)
     {
-        try
-        {
-            using var key = Registry.LocalMachine.OpenSubKey(HelperMachineKeyPath, false);
-            return key?.GetValue(valueName) as string;
-        }
-        catch (Exception)
-        {
-            return null;
-        }
+        using var key = Registry.LocalMachine.OpenSubKey(HelperMachineKeyPath, false);
+        return key?.GetValue(valueName) as string;
     }
 
     internal static void ClearGrantedSid(string valueName)
     {
-        try
-        {
-            using var key = Registry.LocalMachine.OpenSubKey(HelperMachineKeyPath, true);
-            key?.DeleteValue(valueName, throwOnMissingValue: false);
-        }
-        catch (Exception)
-        {
-        }
+        using var key = Registry.LocalMachine.OpenSubKey(HelperMachineKeyPath, true);
+        key?.DeleteValue(valueName, throwOnMissingValue: false);
     }
 
     private static RawSecurityDescriptor CreateDefaultDescriptor()

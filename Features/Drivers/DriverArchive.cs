@@ -106,7 +106,9 @@ internal static class DriverArchive
             return;
 
         var relative = Path.GetRelativePath(fullRoot, fullTarget);
-        if (relative.StartsWith("..", StringComparison.Ordinal))
+        if (relative == ".."
+            || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            || relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal))
             throw new InvalidDataException(L.T(
                 "Архив драйверов содержит небезопасный путь.",
                 "The driver archive contains an unsafe path.",

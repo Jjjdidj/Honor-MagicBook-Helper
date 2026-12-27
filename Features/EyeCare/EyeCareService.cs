@@ -50,6 +50,7 @@ internal sealed class EyeCareService : IDisposable
     private string? _lutError;
     private long _toneTicket;
     private long _lutTicket;
+    private int _temperatureDirty;
 
     internal EyeCareService()
     {
@@ -140,6 +141,8 @@ internal sealed class EyeCareService : IDisposable
                 if (_disposed || ticket != Volatile.Read(ref _toneTicket))
                     return null;
                 var outcome = SyncLocked("toggle");
+                if (Interlocked.Exchange(ref _temperatureDirty, 0) == 1 && _applied)
+                    outcome = SyncLocked("temperature", force: true);
                 ArmLocked();
                 return new EyeCareOutcome(WantsEffect(DateTime.Now) && outcome.Applied, outcome.Error);
             }
@@ -164,9 +167,13 @@ internal sealed class EyeCareService : IDisposable
     {
         HardwareSettings.EyeCareTemperature = temperature;
         // DI-E3: do not bump _toneTicket when eye care is not yet applied, otherwise this call
-        // can cancel a queued SetEnabledAsync(true) waiting on _gate.
+        // can cancel a queued SetEnabledAsync(true) waiting on _gate. Record a dirty flag so an
+        // in-flight enable re-syncs with the new temperature before completing.
         if (!_applied)
+        {
+            Volatile.Write(ref _temperatureDirty, 1);
             return Task.FromResult<EyeCareOutcome?>(null);
+        }
 
         var ticket = Interlocked.Increment(ref _toneTicket);
         return Task.Run<EyeCareOutcome?>(() =>
@@ -358,6 +365,8 @@ internal sealed class EyeCareService : IDisposable
 
             if (_lutActive)
                 RestoreLutLocked();
+            else if (_profileCaptured || ColorPipelineBackup.HasProfileBackup)
+                RestoreProfileLocked();
         }
 
         _rhythm.Dispose();
@@ -389,6 +398,7 @@ internal sealed class EyeCareService : IDisposable
         if (_disposed)
             return;
 
+        var notifyScheduleBoundary = false;
         try
         {
             lock (_gate)
@@ -398,7 +408,7 @@ internal sealed class EyeCareService : IDisposable
 
                 try
                 {
-                    TickLocked();
+                    notifyScheduleBoundary = TickLocked();
                 }
                 finally
                 {
@@ -408,6 +418,8 @@ internal sealed class EyeCareService : IDisposable
                         ArmLocked();
                 }
             }
+            if (notifyScheduleBoundary && !_disposed)
+                ScheduleBoundaryChanged?.Invoke();
         }
         catch (Exception exception)
         {
@@ -415,7 +427,7 @@ internal sealed class EyeCareService : IDisposable
         }
     }
 
-    private void TickLocked()
+    private bool TickLocked()
     {
         // The e-book matrices change every six hours, so the LUT is rebuilt when the
         // block of the day changes even though nothing was clicked.
@@ -429,10 +441,10 @@ internal sealed class EyeCareService : IDisposable
         // Outside a schedule there is nothing that changes on its own, so the timer
         // does not touch the driver at all.
         if (!HardwareSettings.EyeCareEnabled || !HardwareSettings.EyeCareScheduleEnabled)
-            return;
+            return false;
 
         SyncLocked("schedule");
-        ScheduleBoundaryChanged?.Invoke();
+        return true;
     }
 
     /// <summary>
@@ -826,6 +838,8 @@ internal sealed class EyeCareService : IDisposable
         {
             if (_lutActive)
                 return RestoreLutLocked();
+            if (_profileCaptured || ColorPipelineBackup.HasProfileBackup)
+                RestoreProfileLocked();
             _lutError = null;
             return new EyeCareOutcome(false, null);
         }
@@ -881,10 +895,10 @@ internal sealed class EyeCareService : IDisposable
     private EyeCareOutcome RestoreLutLocked()
     {
         var restored = ColorPipelineBackup.Restore() || PixelTransformation.RestoreNative();
-        RestoreProfileLocked();
         if (!restored)
         {
-            // DI-E4: retain _lutActive so closing, display changes, and exit retry restore.
+            // DI-E4: retain _lutActive and the ICC backup so closing, display changes, and exit
+            // retry restoring both together instead of putting native ICC over an active 3D LUT.
             _lutError = L.T(
                 "Не удалось вернуть исходный цветовой профиль.",
                 "The original colour profile could not be restored.",
@@ -893,6 +907,7 @@ internal sealed class EyeCareService : IDisposable
             return new EyeCareOutcome(false, _lutError);
         }
 
+        RestoreProfileLocked();
         _lutActive = false;
         _lutHourBlock = -1;
         _lutError = null;

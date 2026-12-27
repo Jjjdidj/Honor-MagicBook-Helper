@@ -1084,8 +1084,22 @@ internal static class HardwareSelfTestService
             var directory = Path.GetDirectoryName(outputPath)!;
             Directory.CreateDirectory(directory);
             var tempPath = $"{outputPath}.{generation}.tmp";
-            File.WriteAllText(tempPath, reportText, Encoding.UTF8);
-            File.Move(tempPath, outputPath, overwrite: true);
+            try
+            {
+                File.WriteAllText(tempPath, reportText, Encoding.UTF8);
+                File.Move(tempPath, outputPath, overwrite: true);
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempPath))
+                        File.Delete(tempPath);
+                }
+                catch (IOException)
+                {
+                }
+            }
         }
     }
 

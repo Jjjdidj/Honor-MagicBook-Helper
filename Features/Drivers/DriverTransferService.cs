@@ -154,9 +154,17 @@ internal static class DriverTransferService
     private static FileStream? TryAcquireChildLock()
     {
         EnsureProtectedDirectory(ResultDirectory, allowUsersRead: true);
+        FileStream? stream = null;
         try
         {
-            var stream = new FileStream(LockFilePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+            if (File.Exists(LockFilePath)
+                && (File.GetAttributes(LockFilePath) & FileAttributes.ReparsePoint) != 0)
+            {
+                AppLog.Error($"Refusing to open reparse-point driver transfer lock file: {LockFilePath}");
+                return null;
+            }
+
+            stream = new FileStream(LockFilePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
             ApplyProtectedFileAcl(LockFilePath, allowUsersRead: true);
             using var process = Process.GetCurrentProcess();
             var info = new TransferLockInfo(process.Id, process.StartTime.ToUniversalTime());
@@ -167,7 +175,13 @@ internal static class DriverTransferService
         }
         catch (IOException)
         {
+            stream?.Dispose();
             return null;
+        }
+        catch
+        {
+            stream?.Dispose();
+            throw;
         }
     }
 

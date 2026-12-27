@@ -67,6 +67,11 @@ internal sealed class AudioPage : ControlPanelPage
                 {
                     if (status == SpeakerWriteStatus.Applied)
                         SetApplied(statusLabel);
+                    else if (status == SpeakerWriteStatus.NeedsElevation)
+                        SetStatus(statusLabel, DescribeOutcome(HardwareApplyOutcome.Failed, L.T(
+                            "Для применения профиля DTS:X Ultra требуются права администратора.",
+                            "Administrator rights are required to apply the DTS:X Ultra profile.",
+                            "应用该 DTS:X Ultra 音效模式需要管理员权限。")), AppTheme.Danger);
                     else
                         SetStatus(statusLabel, DescribeOutcome(HardwareApplyOutcome.Failed, L.T(
                             "Служба DTS:X Ultra не приняла профиль звука.",
@@ -280,7 +285,19 @@ internal sealed class AudioPage : ControlPanelPage
 
         _busy = true;
         var generation = ++_speakerGeneration;
-        _pendingDtsProfile = null;
+        var previousPendingProfile = _pendingDtsProfile;
+        var isDts = SpeakerEffectController.ActiveBackend == SpeakerBackendKind.DtsXUltra;
+        if (isDts)
+        {
+            // Set before awaiting so a native completion arriving right after WaitAsync(5s)
+            // times out cannot beat the continuation and miss reconciliation.
+            _pendingDtsProfile = profile;
+            _pendingDtsGeneration = generation;
+        }
+        else
+        {
+            _pendingDtsProfile = null;
+        }
         var status = _speakerStatus;
         if (status is not null)
             SetBusy(status, L.T("Применяется…", "Applying…", "正在应用…"));
@@ -316,16 +333,40 @@ internal sealed class AudioPage : ControlPanelPage
         {
             if (outcome == HardwareApplyOutcome.Applied)
             {
+                if (_pendingDtsGeneration == generation)
+                    _pendingDtsProfile = null;
                 SetApplied(status);
             }
             else
             {
-                if (outcome == HardwareApplyOutcome.Busy
-                    && SpeakerEffectController.ActiveBackend == SpeakerBackendKind.DtsXUltra)
+                if (outcome == HardwareApplyOutcome.Busy && isDts)
                 {
-                    // CC2-02: reconcile when the in-flight native DTS write finishes.
-                    _pendingDtsProfile = profile;
-                    _pendingDtsGeneration = generation;
+                    // Only track this profile if it is the write actually in flight; an immediate
+                    // Busy rejection must not overwrite reconciliation for an earlier timed-out write.
+                    var inFlight = AudioController.InFlightDtsProfile;
+                    if (inFlight == profile)
+                    {
+                        _pendingDtsProfile = profile;
+                        _pendingDtsGeneration = generation;
+                    }
+                    else if (previousPendingProfile is { } prior && (inFlight is null || inFlight == prior))
+                    {
+                        _pendingDtsProfile = prior;
+                        _pendingDtsGeneration = generation;
+                    }
+                    else if (inFlight is { } activeProfile)
+                    {
+                        _pendingDtsProfile = activeProfile;
+                        _pendingDtsGeneration = generation;
+                    }
+                    else
+                    {
+                        _pendingDtsProfile = null;
+                    }
+                }
+                else if (_pendingDtsGeneration == generation)
+                {
+                    _pendingDtsProfile = null;
                 }
 
                 SetStatus(status, DescribeOutcome(outcome, error),

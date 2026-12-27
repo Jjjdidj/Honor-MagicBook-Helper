@@ -3944,3 +3944,27 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
   - **§133 / §136（`CC2-02`）**：DTS:X Ultra 5 s 写入超时改映射为 `Busy`（尚未确认），完成后发 `DtsWriteCompleted` 供页面对账（见 `§145`）。
   - **覆盖断言口径（`CI-F03`、`CI-F05`、`CI-F06`）**：`VerifyBrightnessRhythm` 现调用生产 `RiseAt`/`ComputeTarget`；`BiosColorCalibration` 第 7 项真测 `finally` 删除 `.tmp`；`AmdAdlWhitePoint.ProbeDiagnostics` 反射测试现覆盖 `_available`（见 `§146`）。
 - **验证边界**：纯文档与文案变更未改动运行时逻辑；按仓库规范保留历史 `RELEASE_NOTES.md`（已发布 `v3.1.0`）与 `.csproj` `<Version>` 不变，下一发版时再统一汇总。
+
+## 148. 独立复审修复（`3b3d942..8a4b00d` 四组高风险 diff 盲审）
+
+- **背景**：全部 9 批审计修复完成后，对 `3b3d942..8a4b00d` 变动最大的 4 组文件（提权/ACL/服务、托盘主状态机/面板生命周期、驱动更新与自更新、音频/护眼/自检）做了独立只读对抗性复审，检出 0 Critical、5 High、12 Medium、11 Low。本节修复全部 5 High、12 Medium 及数项低风险边界修复，并在 `verify.ps1` 新增 `PostAuditReviewFixes`。
+- **关键改动**：
+  - **提权、ACL 与服务（组 1）**：
+    - `Features/HonorServices/ServicesController.cs`：`RefreshSecurityPids` 保留初次采集为 `null` 的 PID 条目，避免自保护进程退出后 PID 复用时锁定新进程的 `StartTime`；`TryFallbackRestoreAutostart` 对 `DelayedAutostart` 复用 `IsAllowedRestoreStartType`。
+    - `Privileged/PrivilegedHardware.cs`、`Features/Settings/UninstallService.cs`：`IsCommandPending(failClosedOnTaskQueryError)` 让未提权托盘预检在任务计划查错/拒绝访问时记录日志并继续走 UAC 权威复核，避免死锁显式卸载；`InspectTaskCore` 读 COM 元数据异常改 fail-closed 返回 `Unavailable`；`IsSamePrincipal` 去除不安全的无域尾巴字符串匹配，改为 `NTAccount -> SecurityIdentifier` 解析比对。
+    - `Hardware/HonorAcpiDirect.cs`：为 `allowElevation: false` 增加独立的 `_nextBackgroundGrantAttempt` 冷却并在 `Gate` 锁内读写 `_grantRequested`；`GrantAccess` 延后至 `key.SetValue` 成功后写 `GrantedAcpiSid`；`ReadGrantedSid`/`ClearGrantedSid` 不再静默吞错。
+  - **托盘主状态机与面板（组 2）**：
+    - `ControlPanel/ControlPanelForm.cs`：`FinishSlide()` 不再在 `_sensorsFinishedPending` 后提前 `return`，确保始终执行 `DrainPendingAudioSupportRefresh()`、`DrainPendingTouchpadCapabilitiesRefresh()` 与 `SlideCompleted`（且 `succeeded == false` 时保留 `_refreshWhenSettled`）；`AnnounceBackgroundAccessBound()` 先触发 `_replayStartupRestoreCallback`。
+    - `App/HelperApplicationContext.cs`：在显式模式切换、唤醒与自动策略提交/回滚时清 `_pendingPollTransitionActive` 并在 `RunSensorRefreshAsync` 校验 `(recentPoll == 1) == isPerformanceActive`；`ApplyAutoWindowsPowerModeAsync` 不再因无关 `OnBattery` 规则改动回滚交流高性能，回滚前校验 `_disposed` 并刷新 UI；启动/唤醒补偿写入成功后同步更新 `HardwareSettings` 缓存；`HandleKeyboardBacklightChanged` 的 `BeginInvoke` 补 `_disposed` 守卫；`Suspend` 不再提前清 `_suppressBacklightEventsUntil`。
+  - **驱动更新、导入导出与自更新（组 3）**：
+    - `Features/Drivers/DriverUpdateService.cs`：`AreAllComponentsAnswered` 跳过无本地可读版本（`"0"` 或空）的目录占位组件；`ReadSupportPackagesAsync` 将 `incomplete` 改为 `Interlocked` 原子位并独立返回 `Incomplete`（与 `Ambiguous` 拆分），即使 `updates.Count > 0` 也如实向 `CheckSupportSiteAsync` 传递 `IsComplete = false`。
+    - `Features/Drivers/DriverTransferService.cs`、`Features/Drivers/DriverArchive.cs`、`Features/Updates/ApplicationUpdateService.cs`：`TryAcquireChildLock` 打开前检查 `ReparsePoint` 并在异常路径释放 `FileStream`；`EnsureNoReparsePoints` 改精确段前缀判别以放行 `..notes.txt` 类合法文件名；`GetAsync` 在 `ProxyOverride` 含 `*` 时跳过代理探测与 10 s 超时上限。
+  - **音频、护眼与自检（组 4）**：
+    - `Hardware/MicrophoneSceneController.cs`：拆分 `_inFlightProbeId` 与 `_activeProbeId` 防止 `ProbeForSelfTest()` 遗留 `_probeInFlight`；`ReconcileSelfTestBackend` 不再将高优先级缓存后端静默降级为低优先级。
+    - `Features/Audio/AudioController.cs`、`Features/Audio/AudioPage.cs`：追踪 `InFlightDtsProfile`，在 `await` 前登记 `_pendingDtsProfile` 以消除超时完成竞态，拒绝立即 `Busy` 覆写已有待对账写入，并单独提示 `SpeakerWriteStatus.NeedsElevation`。
+    - `Features/EyeCare/EyeCareService.cs`、`Features/EyeCare/EyeCarePage.cs`：`RestoreLutLocked()` 移至 3D LUT 恢复成功后再调 `RestoreProfileLocked()`，且 `SyncLutLocked`/`Dispose` 在 ICC 备份残留时持续重试；`SetTemperatureAsync` 在 `!_applied` 时置 `_temperatureDirty` 供在途开启完成后补同步；`Tick()` 在 `_gate` 锁外触发 `ScheduleBoundaryChanged`；`RefreshScheduleStatusLine` 改按真实 `IsApplied`/`Error` 调用 `ShowOutcome`。
+    - `Features/Settings/HardwareSelfTestService.cs`：`WriteReportAtomically` 在 `finally` 中清理残留 `.tmp`。
+- **真机反馈排查记录**：
+  - **触控板角落手势**：本机日志 `17:56:02–17:56:12` 记录了 8 次 `TopLeft`/`TopRight` 按压，均在控制面板处于前台（`17:56:12.865` 才以功能键收起）时被 `WindowCornerActions.IsMainWindow` 按设计忽略；未改相关代码。
+  - **触摸屏开关**：本机 `ACPI\FTSC1000\2` 当前处于 `ProblemCode = 22` / `ConfigFlags = 1` / `DevNodeStatus = 0x01802400`，`HKLM\SOFTWARE\HonorMagicBookHelper\TouchscreenControllerId` 指向正确且日志无触摸屏报错；`0x281`/`0x282` 为 F1/F2 亮度键事件。待用户补充具体失效表现后继续排查。
+- **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 40 个套件（含新增 `PostAuditReviewFixes`）通过。实机 DTS:X Ultra、高优先级/降级双 APO 麦克风、Intel 3D LUT + ICC 恢复失败重试、跨账号任务主体解析、受限任务 ACL 卸载等路径未在本机复现验证。

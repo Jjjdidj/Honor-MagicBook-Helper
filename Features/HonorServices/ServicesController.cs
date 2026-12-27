@@ -646,7 +646,7 @@ internal static partial class HonorServicesController
             if (pid <= 0)
                 continue;
 
-            current[pid] = targetPids.TryGetValue(pid, out var existing) && existing.HasValue
+            current[pid] = targetPids.TryGetValue(pid, out var existing)
                 ? existing
                 : TryGetProcessStartTimeUtc(pid);
         }
@@ -1583,7 +1583,7 @@ internal static partial class HonorServicesController
         var states = ReadSavedStartStates();
         var hasSaved = states.TryGetValue(name, out var saved);
         var target = FallbackRestoreStartType(hasSaved, hasSaved ? saved.StartType : ServiceDisabled);
-        var delayed = hasSaved && saved.StartType != ServiceDisabled && saved.DelayedAutostart;
+        var delayed = hasSaved && IsAllowedRestoreStartType(saved.StartType) && saved.DelayedAutostart;
         restoredStartType = target;
         return TrySetServiceStartType(name, target, delayed)
             ? RestoreOutcome.Restored

@@ -464,7 +464,8 @@ internal sealed class HelperApplicationContext : ApplicationContext
                             && HardwareSettings.PreferredKeyboardBacklight is { } userLevel
                             && userLevel != appliedBacklight)
                         {
-                            _ = await PrivilegedHardware.TryRunBacklightTaskAsync(userLevel, Elevation.Never);
+                            if (await PrivilegedHardware.TryRunBacklightTaskAsync(userLevel, Elevation.Never) && !_disposed)
+                                HardwareSettings.KeyboardBacklight = userLevel;
                         }
                     }
 
@@ -482,7 +483,11 @@ internal sealed class HelperApplicationContext : ApplicationContext
                             && _batteryProtection.DesiredResumeMode() is { } latestBattery
                             && latestBattery != appliedBattery)
                         {
-                            _ = await PrivilegedHardware.TryRunBatteryTaskSilentlyAsync(latestBattery);
+                            if (await PrivilegedHardware.TryRunBatteryTaskSilentlyAsync(latestBattery) && !_disposed)
+                            {
+                                HardwareSettings.BatteryProtection = latestBattery;
+                                _batteryProtection.NoteRestoredMode(latestBattery);
+                            }
                         }
                     }
 
@@ -496,7 +501,8 @@ internal sealed class HelperApplicationContext : ApplicationContext
                             && HardwareSettings.PreferredFnLock is { } userFnLock
                             && userFnLock != appliedFnLock)
                         {
-                            _ = await PrivilegedHardware.TryRunFnLockTaskAsync(userFnLock, Elevation.Never);
+                            if (await PrivilegedHardware.TryRunFnLockTaskAsync(userFnLock, Elevation.Never) && !_disposed)
+                                HardwareSettings.FnLock = userFnLock;
                         }
                     }
                 }
@@ -1122,6 +1128,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
 
         if (notify)
             HardwareSettings.PreferredPerformanceMode = enabled;
+        Interlocked.Exchange(ref _pendingPollTransitionActive, -1);
         if (enabled)
             WindowsPowerModeService.RememberCurrentBeforePerformance();
         _ = WindowsPowerModeService.SyncForPerformanceMode(enabled, notify ? "fn+p" : "firmware");
@@ -1310,7 +1317,8 @@ internal sealed class HelperApplicationContext : ApplicationContext
                             {
                                 // The user pressed Fn+Space or changed the panel while this resume write
                                 // was in flight; silently write the user's chosen level back once.
-                                _ = await PrivilegedHardware.TryRunBacklightTaskAsync(userLevel, Elevation.Never);
+                                if (await PrivilegedHardware.TryRunBacklightTaskAsync(userLevel, Elevation.Never) && !_disposed)
+                                    HardwareSettings.KeyboardBacklight = userLevel;
                             }
                         }
                         if (_disposed)
@@ -1326,7 +1334,11 @@ internal sealed class HelperApplicationContext : ApplicationContext
                                 && _batteryProtection.DesiredResumeMode() is { } latestBattery
                                 && latestBattery != appliedBattery)
                             {
-                                _ = await PrivilegedHardware.TryRunBatteryTaskSilentlyAsync(latestBattery);
+                                if (await PrivilegedHardware.TryRunBatteryTaskSilentlyAsync(latestBattery) && !_disposed)
+                                {
+                                    HardwareSettings.BatteryProtection = latestBattery;
+                                    _batteryProtection.NoteRestoredMode(latestBattery);
+                                }
                             }
                         }
                         if (fnLockMode is { } appliedFnLock)
@@ -1340,7 +1352,8 @@ internal sealed class HelperApplicationContext : ApplicationContext
                                 && HardwareSettings.PreferredFnLock is { } userFnLock
                                 && userFnLock != appliedFnLock)
                             {
-                                _ = await PrivilegedHardware.TryRunFnLockTaskAsync(userFnLock, Elevation.Never);
+                                if (await PrivilegedHardware.TryRunFnLockTaskAsync(userFnLock, Elevation.Never) && !_disposed)
+                                    HardwareSettings.FnLock = userFnLock;
                                 fnLockChecked = true;
                             }
                         }
@@ -1382,6 +1395,8 @@ internal sealed class HelperApplicationContext : ApplicationContext
         {
             _uiDispatcher.BeginInvoke(() =>
             {
+                if (_disposed)
+                    return;
                 HardwareSettings.KeyboardBacklight = level;
                 HardwareSettings.PreferredKeyboardBacklight = level;
                 _backlightSchedule.SetManualOverride();
@@ -2177,6 +2192,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             {
                 var recentPoll = Interlocked.Exchange(ref _pendingPollTransitionActive, -1);
                 if (recentPoll >= 0
+                    && (recentPoll == 1) == isPerformanceActive
                     && Environment.TickCount64 - Interlocked.Read(ref _pendingPollTransitionTick) < 2000)
                 {
                     transitionChanged = true;
@@ -2435,7 +2451,6 @@ internal sealed class HelperApplicationContext : ApplicationContext
             Interlocked.Exchange(ref _pendingManualPerformanceOnWake, 0);
             // CS-04: reset resume debounce across distinct suspend cycles so quick wake/sleep/wake still restores.
             Interlocked.Exchange(ref _lastResumeRestore, -ResumeDebounceMilliseconds);
-            Interlocked.Exchange(ref _suppressBacklightEventsUntil, 0);
             _powerAlerts.CancelPendingChargerCheck();
             await DisablePerformanceModeAsync(Elevation.Never);
             return;
@@ -2496,6 +2511,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             Interlocked.Exchange(ref _pendingAcPerformanceOnCharge, 0);
             Interlocked.Exchange(ref _pendingManualPerformanceOnWake, 0);
             Interlocked.Exchange(ref _lastPowerLineStatus, (int)SystemInformation.PowerStatus.PowerLineStatus);
+            Interlocked.Exchange(ref _pendingPollTransitionActive, -1);
             HardwareSettings.PerformanceModeActive = false;
             _ = WindowsPowerModeService.SyncForPerformanceMode(false, "resume");
             RefreshPerformanceUiOnUiThread(clearPendingAutoAc: false);
@@ -2593,7 +2609,8 @@ internal sealed class HelperApplicationContext : ApplicationContext
                     if (_disposed)
                         return;
 
-                    // BP-03: re-check auto-switch generation and target after awaiting elevation.
+                    // BP-03: re-check auto-switch state and AC target after awaiting elevation.
+                    // Ignore unrelated OnBattery rule edits that leave the AC target unchanged.
                     var latestTarget = WindowsPowerModeService.ResolveTargetForPowerLine(
                         HardwareSettings.WindowsPowerModeAutoSwitch,
                         SystemInformation.PowerStatus.PowerLineStatus,
@@ -2602,18 +2619,20 @@ internal sealed class HelperApplicationContext : ApplicationContext
                     if (SystemInformation.PowerStatus.PowerLineStatus != PowerLineStatus.Online
                         || !PerformanceModePolicy.CanEnable(out _)
                         || HardwareSettings.HunterModeActive
-                        || !WindowsPowerModeService.ShouldCommitAutoSwitch(
-                            startAutoGeneration,
-                            HardwareSettings.AutoPowerModeGeneration,
-                            HardwareSettings.WindowsPowerModeAutoSwitch,
-                            target,
-                            latestTarget))
+                        || !HardwareSettings.WindowsPowerModeAutoSwitch
+                        || latestTarget != target)
                     {
-                        await PrivilegedHardware.TryRunPowerUnlockTaskAsync(false, Elevation.Never);
-                        HardwareSettings.WindowsPowerModeBeforePerformance = null;
+                        if (!_disposed)
+                        {
+                            Interlocked.Exchange(ref _pendingPollTransitionActive, -1);
+                            await PrivilegedHardware.TryRunPowerUnlockTaskAsync(false, Elevation.Never);
+                            HardwareSettings.WindowsPowerModeBeforePerformance = null;
+                            RefreshPerformanceUiOnUiThread(clearPendingAutoAc: false);
+                        }
                         return;
                     }
 
+                    Interlocked.Exchange(ref _pendingPollTransitionActive, -1);
                     HardwareSettings.PerformanceModeActive = true;
                 }
 
@@ -2806,6 +2825,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
         }
         if (_disposed)
             return;
+        Interlocked.Exchange(ref _pendingPollTransitionActive, -1);
         HardwareSettings.PerformanceModeActive = false;
         // CS-02 / CCL-02 (Decision 0.2 = §63): app-initiated exit from performance mode always
         // restores the Windows power mode overlay even when "handle hardware shortcuts" is off.

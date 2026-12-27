@@ -294,7 +294,7 @@ internal sealed class EyeCarePage : ControlPanelPage
         }
         else if (_status.Text.Length > 0 && HardwareSettings.EyeCareEnabled)
         {
-            SetApplied(_status);
+            ShowOutcome(_status, new EyeCareOutcome(_eyeCare.IsApplied, _eyeCare.Error), false);
         }
     }
 

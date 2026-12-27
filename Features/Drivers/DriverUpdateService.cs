@@ -255,7 +255,12 @@ internal sealed partial class DriverUpdateService
         var sawAny = false;
         foreach (var component in components)
         {
-            if (component.Id <= 0 || component.Id is 87 or 88)
+            // Catalog-only placeholders without a locally installed/readable version (e.g.
+            // optional Intel components absent on this model) may legitimately have no package
+            // on either endpoint and must not mark a healthy check incomplete.
+            if (component.Id <= 0 || component.Id is 87 or 88
+                || string.IsNullOrWhiteSpace(component.CurrentVersion)
+                || component.CurrentVersion == "0")
                 continue;
             sawAny = true;
             if (!answeredIds.Contains(component.Id))
@@ -1211,8 +1216,13 @@ internal sealed partial class DriverUpdateService
                 if (result.Updates.Count > 0)
                 {
                     AppLog.Info($"Official HONOR support matched {string.Join(',', offerings)}; "
-                        + $"{result.Updates.Count} package(s)");
-                    return (result.Components, result.Updates, result.AvailableVersions, true);
+                        + $"{result.Updates.Count} package(s) (incomplete={result.Incomplete})");
+                    return (result.Components, result.Updates, result.AvailableVersions, !result.Incomplete);
+                }
+                if (result.Incomplete)
+                {
+                    hadFailure = true;
+                    break;
                 }
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -1369,7 +1379,8 @@ internal sealed partial class DriverUpdateService
         IReadOnlyList<DriverComponent> Components,
         IReadOnlyList<DriverUpdate> Updates,
         IReadOnlyDictionary<int, string> AvailableVersions,
-        bool Ambiguous)> ReadSupportPackagesAsync(
+        bool Ambiguous,
+        bool Incomplete)> ReadSupportPackagesAsync(
         SupportEndpoint endpoint,
         IReadOnlyList<string> offeringCodes,
         IReadOnlyList<DriverComponent> installedComponents,
@@ -1390,7 +1401,7 @@ internal sealed partial class DriverUpdateService
             List<DriverComponent> Discovered,
             List<DriverUpdate> Updates,
             Dictionary<int, string> Versions)>(offeringCodes.Count);
-        var incomplete = false;
+        var incomplete = 0;
         var offeringCodesCount = offeringCodes.Count;
         foreach (var offeringCode in offeringCodes)
         {
@@ -1409,7 +1420,8 @@ internal sealed partial class DriverUpdateService
                 || !catalogData.TryGetProperty("catalogList", out var catalogList)
                 || catalogList.ValueKind != JsonValueKind.Array)
             {
-                incomplete = true;
+                Interlocked.Exchange(ref incomplete, 1);
+                AppLog.Error($"HONOR support catalog response for offering '{offeringCode}' was missing catalogList");
                 continue;
             }
 
@@ -1441,7 +1453,8 @@ internal sealed partial class DriverUpdateService
                         || !data.TryGetProperty("detailList", out var details)
                         || details.ValueKind != JsonValueKind.Array)
                     {
-                        incomplete = true;
+                        Interlocked.Exchange(ref incomplete, 1);
+                        AppLog.Error($"HONOR support package list for offering '{offeringCode}' category '{category.Id}' was missing detailList");
                         return Array.Empty<SupportPackage>();
                     }
                     return details.EnumerateArray()
@@ -1492,7 +1505,7 @@ internal sealed partial class DriverUpdateService
         if (HasConflictingTiedOfferings(perOffering.Select(item => (IReadOnlyDictionary<int, string>)item.Versions).ToList()))
         {
             AppLog.Error($"Ambiguous tied HONOR support offerings ({string.Join(", ", offeringCodes)}) disagreed on BIOS or board drivers; skipping support catalog merge");
-            return ([], [], new Dictionary<int, string>(), true);
+            return ([], [], new Dictionary<int, string>(), true, false);
         }
 
         foreach (var offering in perOffering)
@@ -1506,9 +1519,8 @@ internal sealed partial class DriverUpdateService
             }
             updates.AddRange(offering.Updates);
         }
-        if (incomplete && offeringCodesCount > 0 && updates.Count == 0)
-            return ([], [], new Dictionary<int, string>(), true);
-        return (discovered.Values.ToList(), updates, versions, false);
+        return (discovered.Values.ToList(), updates, versions, false,
+            offeringCodesCount > 0 && Volatile.Read(ref incomplete) == 1);
     }
 
     /// <summary>

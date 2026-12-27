@@ -435,6 +435,12 @@ internal sealed class ApplicationUpdateService
     private static async Task<HttpResponseMessage> GetAsync(Uri url, CancellationToken cancellationToken)
     {
         var route = SystemProxyRoute.ReadSettings(url);
+        if (route is not null
+            && route.Overrides?.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Any(entry => entry == "*") == true)
+        {
+            route = null;
+        }
         if (route is not null && !await SystemProxyRoute.IsListeningAsync(route.Proxy, ProxyProbeTimeout))
         {
             AppLog.Info($"Nothing listens on the system proxy {route.Proxy}; update requests connect directly");
