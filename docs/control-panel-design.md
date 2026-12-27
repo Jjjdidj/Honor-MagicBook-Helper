@@ -3814,3 +3814,27 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
   - `App/HelperApplicationContext.cs`：`StatusChange` 仅在 `currentPowerLine != previousPowerLine` 时调用 `_refreshRate.ApplyAsync("power")`；`CycleRefreshRate`（Fn+R）改走 `_refreshRate.ApplyManualAsync`。
   - `Features/Display/ExternalBrightnessService.cs`：新增 `_writeGeneration` 与纯函数 `MergeProbeResults`，探测返回时若探测期间发生写入或键仍在 `_pendingWrites` 中，保留现有 `Percent` 而不回退为旧 DDC 读数。
 - **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 33 个套件（含新增 `Batch2AuditFixes`）通过。Win 键跨模式物理按住、冷接入 I2C 触控板、DDC/CI 外接屏并发拖动滑块与开机 WMI 异常重连仍待真机或对应外设复测；`IsSupportedDevicePath` 在未识别外设到达时会执行一次 `HidDevice.Enumerate()`，已知前缀与 VID/PID 命中路径不受影响。
+
+## 141. 审计修复第 3 批：控件对比度、文本一致性、通知浮层与窗口状态（26 条）
+
+- **背景**：按 `verification/code-audit-2026-12-27/FIX_PLAN.md` 完成第 3 批全部 26 条（3a 8 条、3b 8 条、3c 10 条，覆盖工作区 L 全部与工作区 K 剩余条目）。
+- **改动**：
+  - **控件视觉、无障碍与布局（3a/3b）**：
+    - `Controls/RangeBar.cs`、`Controls/TileMeter.cs`（`CT-F01`、`CT-F06`）：抽出联合避让布局 `ResolveLabelLayout`，避免 95–100% 等窄区间独立 clamp 叠印；0%/100% 处的当前值三角指针与竖线夹入客户区内不再半裁。
+    - `Controls/FlatSwitch.cs`（`CT-F02`）：新增 `ResolveColors`，启用关闭态改用 `Muted` 描边与 `Muted` 滑块，确保深浅主题下对比度 ≥ 3:1（恢复 §77 回归）。
+    - `Controls/StatusLine.cs`（`CT-F03`、`CT-F09`）：新增 `RelativeLuminance`/`ContrastRatio`/`BadgeMarkColor` 自动按对比度选择徽标内标记颜色（深色亮青底改用深色勾）；覆写 `OnParentVisibleChanged`、在 `OnTick` 判有效可见性并在不可见时延迟 `_pendingTransientStart`。
+    - `Controls/FlatSlider.cs`（`CT-F04`）：焦点框改为与其他自绘控件一致的 `ControlPaint.DrawFocusRectangle`。
+    - `Controls/HourStepper.cs`（`CT-F05`）：按 §78 迁移至 `FlatPaint.BackdropColor` + `FillAndDrawBorder` + `StrokeWidth`，`Padding` 随缩放边框同步。
+    - `Controls/InfoRow.cs`（`CT-F08`）：设置 `AccessibleRole.StaticText`，`SetText` 同步 `Text` 与 `AccessibleName`。
+    - `Controls/FlatChoiceButton.cs`（`CT-F07`）：双行分支与测量共用 `WordBreak | NoPrefix`。
+    - `Controls/OverviewTile.cs`（`OV-F06`）：空格改为 `OnKeyUp` 激活并过滤自动重复，失焦清除按下标记。
+    - `Controls/NativePopupMenu.cs`、`Controls/WallpaperPickerPopup.cs`（`OV-F04`、`OV-F05`、`OV-F07`）：菜单测量与绘制共用 `NoPrefix` 并按菜单屏缩放创建/释放像素单位字体；壁纸浏览格按 `DeviceDpi` 建像素字体并经 `LayoutBrowseTile` 钳位。
+    - `Controls/NotificationOverlay.cs`（`OV-F01`、`OV-F02`、`OV-F03`）：`DecodeDwmAccent` 位模式转换避免负 `REG_DWORD` 抛 `OverflowException`；`UpdateInPlace` 分层更新失败时重开 `_holdTimer`；`ReplacingOut` 入队保存目标屏并在换卡前复核 `MatchesEnvironment`，变化时销毁重建。
+  - **面板窗口、滑行、日志与系统基线（3c）**：
+    - `ControlPanel/ControlPanelForm.cs`、`App/HelperApplicationContext.cs`（`MPI-03`、`MPI-04`、`MPI-06`、`CCL-04`）：浮动窗恢复通过 `ClampBoundsToWorkingArea` 同步处理 `MinimumSize` 与工作区夹取；重建经 `_reopen(PanelPageKind, scrollOffset, targetScreen)` 保持原屏与原页（兼容 `Docked` / `DockedLeft` 及音频项动态插入）；滑行期暂存 `NotifySensorsFinished` 与 `RefreshCurrentAndOverview` 至 `FinishSlide` 后执行；`CU-07` 将纯日志方法重命名为 `LogError`，并为触控板与 WMI 监听启动失败新增 30 s 限频可见通知 `ReportVisibleError`。
+    - `ControlPanel/ControlPanelPage.cs`、`Controls/FadingLabel.cs`（`MPI-05`）：标题、分区标题、分组标题与 `FadingLabel` 统一设置 `UseMnemonic = false`，避免英文 `&` 被吞。
+    - `Infrastructure/AppLog.cs`（`MPI-07`）：抽出 `TryRotateLog`/`PromoteStaged`，禁止覆盖遗留 `.rotating` 并在中途失败时回滚原日志。
+    - `Infrastructure/SystemTheme.cs`（`MPI-08`）：`SendMessageTimeoutW` 补 `SetLastError = true` 并移至后台线程广播，仅在 `ERROR_TIMEOUT(1460)` 时记超时错误（避免把 `WM_SETTINGCHANGE` 正常返回 `0` 误判为失败）。
+    - `Infrastructure/PanelSlideAnimator.cs`（`MPI-09`）：`Start()` 改为先写 `_origin` 再递增 `_generation`。
+    - `State/SystemStateReader.cs`、`ControlPanel/OverviewPage.cs`（`RS-F6`）：可见采样会话开始时调用 `SystemSensors.ResetBaselines()`，并增加 `ShouldResetForGap` 兜底长间隔基线重建。
+- **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 34 个套件（含新增 `Batch3AuditFixes`）通过。混合 DPI 双屏菜单/壁纸格渲染、全屏 layered 通知失败分支、深浅主题开关/徽标视觉观感、读屏器实际朗读与俄语最小浮动窗排版仍待真机目视/工具核验。
