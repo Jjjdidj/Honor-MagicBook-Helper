@@ -31,8 +31,8 @@ internal sealed class HourStepper : Panel
         AccessibleRole = AccessibleRole.SpinButton;
         BackColor = AppTheme.Surface;
         ForeColor = AppTheme.Foreground;
-        // The frame is drawn by this panel, so the children have to stay one pixel inside it.
-        Padding = new Padding(1);
+        // The frame is drawn by this panel, so the children stay inside its scaled stroke width.
+        Padding = new Padding(FlatPaint.StrokeWidth(this));
 
         var buttonWidth = Metrics.Scale(this, Metrics.HourStepperButtonWidth);
         _down = new FlatActionButton
@@ -101,6 +101,7 @@ internal sealed class HourStepper : Panel
     protected override void OnDpiChangedAfterParent(EventArgs eventArgs)
     {
         base.OnDpiChangedAfterParent(eventArgs);
+        Padding = new Padding(FlatPaint.StrokeWidth(this));
         ButtonWidth = Metrics.Scale(this, Metrics.HourStepperButtonWidth);
     }
 
@@ -169,12 +170,14 @@ internal sealed class HourStepper : Panel
     {
         var graphics = paint.Graphics;
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        graphics.Clear(Enabled ? AppTheme.Surface : AppTheme.Card);
-
-        var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
-        using var path = FlatPaint.RoundedRect(bounds, Metrics.Scale(this, Metrics.Radius));
-        using var pen = new Pen(AppTheme.Separator);
-        graphics.DrawPath(pen, path);
+        graphics.Clear(FlatPaint.BackdropColor(this));
+        FlatPaint.FillAndDrawBorder(
+            graphics,
+            new Size(Width, Height),
+            Metrics.Scale(this, Metrics.Radius),
+            Enabled ? AppTheme.Surface : AppTheme.Card,
+            AppTheme.Separator,
+            FlatPaint.StrokeWidth(this));
 
         base.OnPaint(paint);
     }

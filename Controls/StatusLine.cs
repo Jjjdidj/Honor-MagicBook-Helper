@@ -34,6 +34,7 @@ internal sealed class StatusLine : Label
     private float _fadeProgress;
     private bool _transient;
     private bool _busy;
+    private bool _pendingTransientStart;
 
     internal StatusLine()
     {
@@ -49,6 +50,7 @@ internal sealed class StatusLine : Label
     {
         _busy = false;
         _transient = false;
+        _pendingTransientStart = false;
         _fadeProgress = 0f;
         _timer.Stop();
         Apply(text, color ?? AppTheme.Muted);
@@ -59,16 +61,24 @@ internal sealed class StatusLine : Label
     {
         _busy = false;
         _transient = true;
+        _pendingTransientStart = false;
         _fadeProgress = 0f;
         _timer.Stop();
         Apply(text, color ?? AppTheme.Muted);
         if (string.IsNullOrEmpty(Text))
             return;
 
+        if (!Visible)
+        {
+            // Defer the hold clock until the parent page becomes visible again so returning
+            // to the page shows the full transient notice instead of flashing an expired frame.
+            _pendingTransientStart = true;
+            return;
+        }
+
         _startTimestamp = Stopwatch.GetTimestamp();
         _timer.Interval = Motion.AnimationsEnabled ? TimerIntervalMilliseconds : HoldMilliseconds;
-        if (Visible)
-            _timer.Start();
+        _timer.Start();
     }
 
     /// <summary>Shows the text with a spinner in front of it.</summary>
@@ -76,6 +86,7 @@ internal sealed class StatusLine : Label
     {
         _busy = true;
         _transient = false;
+        _pendingTransientStart = false;
         _fadeProgress = 0f;
         _timer.Stop();
         Apply(text, AppTheme.Muted);
@@ -135,8 +146,24 @@ internal sealed class StatusLine : Label
     protected override void OnVisibleChanged(EventArgs eventArgs)
     {
         base.OnVisibleChanged(eventArgs);
+        SyncTimerWithVisibility();
+    }
+
+    protected override void OnParentVisibleChanged(EventArgs eventArgs)
+    {
+        base.OnParentVisibleChanged(eventArgs);
+        SyncTimerWithVisibility();
+    }
+
+    private void SyncTimerWithVisibility()
+    {
         if (Visible && !string.IsNullOrEmpty(Text) && (_transient || (_busy && Motion.AnimationsEnabled)))
         {
+            if (_transient && _pendingTransientStart)
+            {
+                _pendingTransientStart = false;
+                _startTimestamp = Stopwatch.GetTimestamp();
+            }
             _timer.Interval = _busy || Motion.AnimationsEnabled ? TimerIntervalMilliseconds : HoldMilliseconds;
             _timer.Start();
         }
@@ -148,6 +175,12 @@ internal sealed class StatusLine : Label
 
     private void OnTick(object? sender, EventArgs eventArgs)
     {
+        if (!Visible)
+        {
+            _timer.Stop();
+            return;
+        }
+
         if (_busy)
         {
             if (!Motion.AnimationsEnabled)
@@ -221,11 +254,12 @@ internal sealed class StatusLine : Label
         }
         else if (HasBadge)
         {
-            // Paint with the fading foreground and fade the inner mark toward BackColor too,
-            // so both leave together instead of leaving a white tick floating on a dark card.
+            // Choose the inner mark polarity with higher contrast against the badge fill
+            // (dark mode Accent is bright cyan where white falls below 3:1).
+            var baseMark = BadgeMarkColor(ForeColor, AppTheme.Background, Color.White);
             var markColor = _fadeProgress > 0f
-                ? FlatPaint.Interpolate(Color.White, BackColor, _fadeProgress)
-                : Color.White;
+                ? FlatPaint.Interpolate(baseMark, BackColor, _fadeProgress)
+                : baseMark;
             DrawBadge(graphics, size, top, ForeColor, markColor, warning: _target == AppTheme.Danger);
             left = BadgeSlot;
         }
@@ -239,6 +273,29 @@ internal sealed class StatusLine : Label
             TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak
                 | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
+
+    internal static double RelativeLuminance(Color color)
+    {
+        static double Channel(byte value)
+        {
+            var s = value / 255.0;
+            return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+
+        return 0.2126 * Channel(color.R) + 0.7152 * Channel(color.G) + 0.0722 * Channel(color.B);
+    }
+
+    internal static double ContrastRatio(Color a, Color b)
+    {
+        var la = RelativeLuminance(a);
+        var lb = RelativeLuminance(b);
+        return (Math.Max(la, lb) + 0.05) / (Math.Min(la, lb) + 0.05);
+    }
+
+    internal static Color BadgeMarkColor(Color badgeColor, Color darkMark, Color lightMark)
+        => ContrastRatio(badgeColor, darkMark) >= ContrastRatio(badgeColor, lightMark)
+            ? darkMark
+            : lightMark;
 
     /// <summary>A filled dot with a mark inside: an exclamation for a failure, a tick for "applied".</summary>
     private static void DrawBadge(Graphics graphics, int size, int top, Color color, Color markColor, bool warning)

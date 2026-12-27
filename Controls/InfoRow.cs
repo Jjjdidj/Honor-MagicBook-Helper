@@ -28,6 +28,7 @@ internal sealed class InfoRow : Control
         BackColor = AppTheme.Card;
         ForeColor = AppTheme.Muted;
         Font = AppTheme.LegendFont;
+        AccessibleRole = AccessibleRole.StaticText;
     }
 
     /// <summary>Colour of the bar at the left edge.</summary>
@@ -45,6 +46,8 @@ internal sealed class InfoRow : Control
             return;
 
         _text = text;
+        Text = text;
+        AccessibleName = text;
         Height = MeasureHeight();
         Invalidate();
     }

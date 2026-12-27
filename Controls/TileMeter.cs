@@ -108,8 +108,9 @@ internal sealed class TileMeter : Control
                 // pixels of height a knob would cover the band it is supposed to sit in.
                 var markerX = Position(marker, left, right);
                 var stroke = Math.Max(2, Metrics.Scale(this, Metrics.Space2));
+                var strokeX = Math.Clamp(markerX - stroke / 2, 0, Math.Max(0, Width - stroke));
                 using var brush = new SolidBrush(AppTheme.Foreground);
-                graphics.FillRectangle(brush, markerX - stroke / 2, 0, stroke, Height);
+                graphics.FillRectangle(brush, strokeX, 0, stroke, Height);
             }
 
             return;

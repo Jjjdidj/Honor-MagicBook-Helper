@@ -188,7 +188,9 @@ internal sealed class FlatChoiceButton : RadioButton
         else
         {
             // Two stacked lines, each measured on its own so that the block stays centred
-            // whatever the wrapping does.
+            // whatever the wrapping does. Share WordBreak/NoPrefix with MeasureText above
+            // so narrow widths never reserve two lines while painting only one.
+            const TextFormatFlags stackedFlags = TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix;
             var gap = Metrics.Scale(this, Metrics.Space2);
             var top = textArea.Y + Math.Max(0, (textArea.Height - titleSize.Height - gap - subSize.Height) / 2);
 
@@ -198,14 +200,14 @@ internal sealed class FlatChoiceButton : RadioButton
                 Font,
                 new Rectangle(textArea.X, top, textArea.Width, titleSize.Height),
                 textColor,
-                alignment | TextFormatFlags.NoPrefix);
+                alignment | stackedFlags);
             TextRenderer.DrawText(
                 graphics,
                 SubText,
                 AppTheme.LegendFont,
                 new Rectangle(textArea.X, top + titleSize.Height + gap, textArea.Width, subSize.Height),
                 AppTheme.Muted,
-                alignment | TextFormatFlags.NoPrefix);
+                alignment | stackedFlags);
         }
 
         if (Focused && ShowFocusCues)

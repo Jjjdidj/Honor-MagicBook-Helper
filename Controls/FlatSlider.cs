@@ -245,9 +245,7 @@ internal sealed class FlatSlider : Control
         {
             var inset = Metrics.Scale(this, Metrics.FocusInset);
             var focusRect = new Rectangle(inset, inset, Math.Max(1, Width - inset * 2 - 1), Math.Max(1, Height - inset * 2 - 1));
-            using var focusPen = new Pen(AppTheme.Separator);
-            using var focusPath = FlatPaint.RoundedRect(focusRect, Metrics.Scale(this, Metrics.Radius));
-            graphics.DrawPath(focusPen, focusPath);
+            ControlPaint.DrawFocusRectangle(graphics, focusRect, ForeColor, BackColor);
         }
     }
 

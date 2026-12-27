@@ -134,6 +134,32 @@ internal sealed class FlatSwitch : CheckBox
         _position = _targetPosition;
     }
 
+    /// <summary>
+    /// Resolves high-contrast track fill, border, and knob colours so the enabled-off state
+    /// stays clearly legible in both dark and light themes (matching native Windows 11 toggles).
+    /// </summary>
+    internal static (Color TrackFill, Color TrackBorder, Color Knob) ResolveColors(
+        bool enabled, float position, bool hovered, bool isDark,
+        Color card, Color surface, Color background, Color separator, Color muted, Color accent)
+    {
+        if (!enabled)
+            return (separator, separator, muted);
+
+        var offFill = hovered ? surface : card;
+        var offBorder = muted;
+        var onKnob = isDark ? background : Color.White;
+
+        if (position <= 0f)
+            return (offFill, offBorder, muted);
+        if (position >= 1f)
+            return (accent, accent, onKnob);
+
+        return (
+            FlatPaint.Interpolate(offFill, accent, position),
+            FlatPaint.Interpolate(offBorder, accent, position),
+            FlatPaint.Interpolate(muted, onKnob, position));
+    }
+
     protected override void OnPaint(PaintEventArgs paint)
     {
         var graphics = paint.Graphics;
@@ -144,31 +170,30 @@ internal sealed class FlatSwitch : CheckBox
         var track = new Rectangle(Math.Max(0, Width - TrackWidth), top, TrackWidth, TrackHeight);
         var position = _timer.Enabled ? _position : Checked ? 1f : 0f;
 
-        // A disabled switch keeps the neutral track: an accent track on something that
-        // cannot be clicked reads as "on and available".
-        Color trackColor;
-        var offTrack = _hovered ? AppTheme.Hover(AppTheme.Separator) : AppTheme.Separator;
-        if (!Enabled)
-            trackColor = AppTheme.Separator;
-        else if (position <= 0f)
-            trackColor = offTrack;
-        else if (position >= 1f)
-            trackColor = AppTheme.Accent;
-        else
-            trackColor = FlatPaint.Interpolate(offTrack, AppTheme.Accent, position);
+        var (trackColor, borderColor, knobColor) = ResolveColors(
+            Enabled, position, _hovered, AppTheme.IsDark,
+            AppTheme.Card, AppTheme.Surface, AppTheme.Background,
+            AppTheme.Separator, AppTheme.Muted, AppTheme.Accent);
 
-        using (var path = FlatPaint.RoundedRect(track, TrackHeight / 2))
+        var radius = TrackHeight / 2;
+        using (var path = FlatPaint.RoundedRect(track, radius))
         using (var fill = new SolidBrush(trackColor))
             graphics.FillPath(fill, path);
+
+        if (borderColor != trackColor)
+        {
+            using var path = FlatPaint.RoundedRect(
+                new Rectangle(track.X, track.Y, Math.Max(0, track.Width - 1), Math.Max(0, track.Height - 1)),
+                radius);
+            using var border = new Pen(borderColor, FlatPaint.StrokeWidth(this));
+            graphics.DrawPath(border, path);
+        }
 
         var inset = Math.Max(1, (TrackHeight - KnobSize) / 2);
         var minKnobLeft = track.Left + inset;
         var maxKnobLeft = track.Right - inset - KnobSize;
         var knobLeft = minKnobLeft + (int)Math.Round((maxKnobLeft - minKnobLeft) * position);
-        // The knob follows the theme, not the track: the Windows 11 accent is a light cyan in
-        // dark mode, and a white knob on it is nearly invisible - the native dark toggle puts
-        // a dark thumb on the accent track for the same reason.
-        using (var knob = new SolidBrush(!Enabled ? AppTheme.Muted : AppTheme.IsDark ? AppTheme.Background : Color.White))
+        using (var knob = new SolidBrush(knobColor))
             graphics.FillEllipse(knob, knobLeft, top + inset, KnobSize, KnobSize);
 
         if (Icon is { } icon)

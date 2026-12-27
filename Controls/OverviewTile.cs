@@ -26,19 +26,43 @@ internal sealed class OverviewTile : Panel
         AccessibleRole = AccessibleRole.PushButton;
     }
 
+    private bool _spaceHeld;
+
     protected override bool IsInputKey(Keys keyData)
         => keyData is Keys.Enter or Keys.Space || base.IsInputKey(keyData);
 
     protected override void OnKeyDown(KeyEventArgs eventArgs)
     {
-        if (eventArgs.KeyCode is Keys.Enter or Keys.Space)
+        if (eventArgs.KeyCode == Keys.Enter)
         {
             eventArgs.Handled = true;
             Activate?.Invoke();
             return;
         }
 
+        if (eventArgs.KeyCode == Keys.Space)
+        {
+            eventArgs.Handled = true;
+            _spaceHeld = true;
+            return;
+        }
+
         base.OnKeyDown(eventArgs);
+    }
+
+    protected override void OnKeyUp(KeyEventArgs eventArgs)
+    {
+        if (eventArgs.KeyCode == Keys.Space)
+        {
+            eventArgs.Handled = true;
+            var armed = _spaceHeld;
+            _spaceHeld = false;
+            if (armed)
+                Activate?.Invoke();
+            return;
+        }
+
+        base.OnKeyUp(eventArgs);
     }
 
     protected override void OnGotFocus(EventArgs eventArgs)
@@ -49,6 +73,7 @@ internal sealed class OverviewTile : Panel
 
     protected override void OnLostFocus(EventArgs eventArgs)
     {
+        _spaceHeld = false;
         base.OnLostFocus(eventArgs);
         Invalidate();
     }

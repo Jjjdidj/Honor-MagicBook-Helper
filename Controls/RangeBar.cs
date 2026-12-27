@@ -117,28 +117,23 @@ internal sealed class RangeBar : Control
             var height = Math.Max(3, Metrics.Scale(this, Metrics.RangeBarMarkerHeight));
             var apex = top - Metrics.Scale(this, Metrics.RangeBarMarkerGap);
             var stroke = Math.Max(2, Metrics.Scale(this, Metrics.RangeBarMarkerStroke));
+            var triX = Math.Clamp(markerX, half, Math.Max(half, Width - 1 - half));
+            var strokeX = Math.Clamp(markerX - stroke / 2, 0, Math.Max(0, Width - stroke));
             using var brush = new SolidBrush(AppTheme.Foreground);
             graphics.FillPolygon(brush, new[]
             {
-                new Point(markerX - half, apex - height),
-                new Point(markerX + half, apex - height),
-                new Point(markerX, apex)
+                new Point(triX - half, apex - height),
+                new Point(triX + half, apex - height),
+                new Point(triX, apex)
             });
-            graphics.FillRectangle(brush, markerX - stroke / 2, top, stroke, trackHeight);
+            graphics.FillRectangle(brush, strokeX, top, stroke, trackHeight);
         }
 
         var labelHeight = Font.Height;
-        var startLabel = PercentRect(_start, startX, labelHeight);
-        var endLabel = PercentRect(_end, endX, labelHeight);
-        if (startLabel.IntersectsWith(endLabel))
-        {
-            // 0–100 % or a degenerate range: keep the two labels side by side around the
-            // middle instead of drawing them on top of each other.
-            var gap = Metrics.Scale(this, Metrics.RangeBarLabelGap);
-            var middle = (startX + endX) / 2;
-            startLabel.X = Math.Clamp(middle - startLabel.Width - gap, 0, Math.Max(0, Width - startLabel.Width));
-            endLabel.X = Math.Clamp(middle + gap, 0, Math.Max(0, Width - endLabel.Width));
-        }
+        var startWidth = TextRenderer.MeasureText(_start + "%", Font).Width;
+        var endWidth = TextRenderer.MeasureText(_end + "%", Font).Width;
+        var gap = Metrics.Scale(this, Metrics.RangeBarLabelGap);
+        var (startLabel, endLabel) = ResolveLabelLayout(Width, startX, endX, startWidth, endWidth, labelHeight, gap);
 
         DrawPercent(graphics, _start, startLabel);
         DrawPercent(graphics, _end, endLabel);
@@ -178,6 +173,35 @@ internal sealed class RangeBar : Control
         var size = TextRenderer.MeasureText(percent + "%", Font);
         var left = Math.Clamp(centerX - size.Width / 2, 0, Math.Max(0, Width - size.Width));
         return new Rectangle(left, 0, size.Width, height);
+    }
+
+    /// <summary>
+    /// Lays out the start and end percentage labels jointly so narrow ranges like 95–100%
+    /// stay separated inside <paramref name="totalWidth"/> instead of independently clamping
+    /// on top of each other.
+    /// </summary>
+    internal static (Rectangle Start, Rectangle End) ResolveLabelLayout(
+        int totalWidth, int startX, int endX, int startWidth, int endWidth, int labelHeight, int gap)
+    {
+        var maxStart = Math.Max(0, totalWidth - startWidth);
+        var maxEnd = Math.Max(0, totalWidth - endWidth);
+        var startLeft = Math.Clamp(startX - startWidth / 2, 0, maxStart);
+        var endLeft = Math.Clamp(endX - endWidth / 2, 0, maxEnd);
+
+        if (startLeft + startWidth > endLeft)
+        {
+            var effectiveGap = startWidth + gap + endWidth <= totalWidth
+                ? gap
+                : Math.Max(0, totalWidth - startWidth - endWidth);
+            var combined = startWidth + effectiveGap + endWidth;
+            var middle = (startX + endX) / 2;
+            startLeft = Math.Clamp(middle - combined / 2, 0, Math.Max(0, totalWidth - combined));
+            endLeft = startLeft + startWidth + effectiveGap;
+        }
+
+        return (
+            new Rectangle(startLeft, 0, startWidth, labelHeight),
+            new Rectangle(endLeft, 0, endWidth, labelHeight));
     }
 
     private void DrawPercent(Graphics graphics, int percent, Rectangle bounds) => TextRenderer.DrawText(
