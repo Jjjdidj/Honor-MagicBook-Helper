@@ -135,6 +135,7 @@ internal sealed class NotificationOverlay : Form
 
     private Spec _activeSpec;
     private Spec? _pendingSpec;
+    private Screen? _pendingScreen;
     private MotionPhase _phase = MotionPhase.Hidden;
     private long _phaseStartTimestamp;
     private int _restLeft;
@@ -595,8 +596,7 @@ internal sealed class NotificationOverlay : Form
                 var raw = Registry.GetValue(
                     @"HKEY_CURRENT_USER\Software\Microsoft\Windows\DWM",
                     "AccentColor", null);
-                if (raw is not null)
-                    dwmAccent = unchecked((int)Convert.ToUInt32(raw));
+                dwmAccent = DecodeDwmAccent(raw);
             }
             catch (Exception)
             {
@@ -605,6 +605,18 @@ internal sealed class NotificationOverlay : Form
 
         return ResolveAccentColor(palette, dwmAccent, dark);
     }
+
+    /// <summary>
+    /// Preserves the 32-bit ABGR bit pattern of DWM's REG_DWORD AccentColor (commonly negative
+    /// as a signed int when alpha is 0xFF) without triggering OverflowException.
+    /// </summary>
+    internal static int? DecodeDwmAccent(object? raw) => raw switch
+    {
+        int signed => signed,
+        uint unsigned => unchecked((int)unsigned),
+        long wide => unchecked((int)wide),
+        _ => null
+    };
 
     /// <summary>
     /// Returns true if <paramref name="text"/> contains CJK ideographs or full-width punctuation
@@ -963,12 +975,14 @@ internal sealed class NotificationOverlay : Form
             // Another card waits until this one is out of sight: the shell's flyouts leave and enter one after
             // the other, never at the same time.
             _pendingSpec = spec;
+            _pendingScreen = screen;
             if (_phase != MotionPhase.ReplacingOut)
                 BeginSlideOut(MotionPhase.ReplacingOut);
             return true;
         }
 
         _pendingSpec = null;
+        _pendingScreen = null;
         return ApplySpecAndSlideIn(spec, screen);
     }
 
@@ -1005,7 +1019,7 @@ internal sealed class NotificationOverlay : Form
                 _phase = MotionPhase.SlidingIn;
                 _phaseStartTimestamp = Stopwatch.GetTimestamp();
                 if (!PresentLayeredSurface(redrawContent: true, _contentAlpha))
-                    return false;
+                    return RecoverFromLayeredUpdateFailure();
             }
             else
             {
@@ -1022,7 +1036,7 @@ internal sealed class NotificationOverlay : Form
             else if (_useLayeredPopup)
             {
                 if (!PresentLayeredSurface(redrawContent: true, 1.0))
-                    return false;
+                    return RecoverFromLayeredUpdateFailure();
             }
             else
             {
@@ -1035,7 +1049,7 @@ internal sealed class NotificationOverlay : Form
         else if (_useLayeredPopup)
         {
             if (!PresentLayeredSurface(redrawContent: true, _contentAlpha))
-                return false;
+                return RecoverFromLayeredUpdateFailure();
         }
         else
         {
@@ -1798,8 +1812,22 @@ internal sealed class NotificationOverlay : Form
                 {
                     // Out of sight with another card waiting: the window stays as it is and the next card rises
                     // in it; hiding it would make DWM drop the Acrylic backdrop for good (see FinishHide).
+                    var nextScreen = _pendingScreen ?? Screen.FromPoint(Cursor.Position);
                     _pendingSpec = null;
-                    ApplySpecAndSlideIn(next, Screen.FromPoint(Cursor.Position));
+                    _pendingScreen = null;
+                    var dark = ShellPrefersDark();
+                    var transparency = ShellTransparencyEnabled();
+                    var accent = ShellAccentColor(dark);
+                    var textScale = ShellTextScaleFactor();
+                    var layeredPopup = IsFullScreenOverlayMode();
+                    if (!MatchesEnvironment(nextScreen, dark, transparency, accent, textScale, layeredPopup))
+                    {
+                        FinishHide();
+                        TryPresent(next.Title, next.Icon, next.Meter);
+                        return;
+                    }
+                    if (!ApplySpecAndSlideIn(next, nextScreen))
+                        FinishHide();
                     return;
                 }
                 else
@@ -1924,6 +1952,14 @@ internal sealed class NotificationOverlay : Form
     private void OnCardClick(object? sender, EventArgs eventArgs) => Dismiss();
 
     private void Dismiss() => FinishHide();
+
+    private bool RecoverFromLayeredUpdateFailure()
+    {
+        // Re-arm the hold timer so a visible layered card cannot stay stuck on screen forever.
+        _phase = MotionPhase.Holding;
+        _holdTimer.Start();
+        return false;
+    }
 
     private void FinishHide()
     {

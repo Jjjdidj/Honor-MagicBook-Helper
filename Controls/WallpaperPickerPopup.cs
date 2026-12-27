@@ -202,6 +202,34 @@ internal sealed class WallpaperPickerPopup : Form
     {
         private bool _hovered;
         private Image? _preview;
+        private Font? _captionFont;
+        private int _captionFontDpi;
+
+        private Font CaptionFont()
+        {
+            var dpi = DeviceDpi > 0 ? DeviceDpi : 96;
+            if (_captionFont is not null && _captionFontDpi == dpi)
+                return _captionFont;
+
+            _captionFont?.Dispose();
+            _captionFontDpi = dpi;
+            _captionFont = new Font(
+                AppTheme.BaseFont.FontFamily,
+                NativePopupMenu.FontPixelSize(AppTheme.BaseFont.SizeInPoints, dpi / 96F),
+                AppTheme.BaseFont.Style,
+                GraphicsUnit.Pixel);
+            return _captionFont;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _captionFont?.Dispose();
+                _captionFont = null;
+            }
+            base.Dispose(disposing);
+        }
 
         internal WallpaperTile()
         {
@@ -281,20 +309,16 @@ internal sealed class WallpaperPickerPopup : Form
             // blank on its surface, which reads as "no preview" rather than as this one.
             if (Caption is { Length: > 0 } caption)
             {
+                var font = CaptionFont();
                 var iconSize = Metrics.Scale(this, Metrics.IconTile);
                 var gap = Metrics.Scale(this, Metrics.Space4);
-                var block = iconSize + gap + Font.Height;
-                var top = Math.Max(0, (Height - block) / 2);
-                PanelIcons.Draw(
-                    graphics,
-                    PanelIcon.Open,
-                    new Rectangle((Width - iconSize) / 2, top, iconSize, iconSize),
-                    AppTheme.Muted);
+                var (iconRect, captionRect) = LayoutBrowseTile(Width, Height, iconSize, gap, font.Height);
+                PanelIcons.Draw(graphics, PanelIcon.Open, iconRect, AppTheme.Muted);
                 TextRenderer.DrawText(
                     graphics,
                     caption,
-                    Font,
-                    new Rectangle(0, top + iconSize + gap, Width, Font.Height),
+                    font,
+                    captionRect,
                     AppTheme.Muted,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
                         | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
@@ -308,5 +332,17 @@ internal sealed class WallpaperPickerPopup : Form
             if (Focused && ShowFocusCues)
                 ControlPaint.DrawFocusRectangle(graphics, Rectangle.Inflate(bounds, -2, -2), ForeColor, AppTheme.Surface);
         }
+    }
+
+    internal static (Rectangle IconRect, Rectangle CaptionRect) LayoutBrowseTile(
+        int width, int height, int iconSize, int gap, int captionHeight)
+    {
+        var block = iconSize + gap + captionHeight;
+        var top = Math.Max(0, (height - block) / 2);
+        var captionTop = Math.Min(Math.Max(0, height - captionHeight), top + iconSize + gap);
+        var fittedCaptionHeight = Math.Max(0, Math.Min(captionHeight, height - captionTop));
+        return (
+            new Rectangle((width - iconSize) / 2, top, iconSize, iconSize),
+            new Rectangle(0, captionTop, width, fittedCaptionHeight));
     }
 }

@@ -48,6 +48,10 @@ internal sealed class NativePopupMenu : IDisposable
 
     private static readonly MenuEntry SeparatorEntry = new(string.Empty, false, false, true, false, false);
 
+    private const TextFormatFlags MeasureFlags = TextFormatFlags.NoPrefix;
+    private const TextFormatFlags DrawFlags = TextFormatFlags.VerticalCenter | TextFormatFlags.Left
+        | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis;
+
     /// <summary>Shared state of the root menu and all of its submenus.</summary>
     private sealed class MenuState
     {
@@ -60,7 +64,34 @@ internal sealed class NativePopupMenu : IDisposable
         internal int NextId = FirstItemId;
         internal int NextEntryKey = 1;
         internal float Scale = 1F;
+        internal Font? BodyFont;
+        internal Font? HeaderFont;
+        private float _fontScale;
+
+        internal (Font Body, Font Header) EnsureFonts()
+        {
+            if (BodyFont is not null && HeaderFont is not null && MathF.Abs(_fontScale - Scale) < 0.001F)
+                return (BodyFont, HeaderFont);
+
+            DisposeFonts();
+            _fontScale = Scale;
+            BodyFont = new Font(AppTheme.BaseFont.FontFamily, FontPixelSize(AppTheme.BaseFont.SizeInPoints, Scale), AppTheme.BaseFont.Style, GraphicsUnit.Pixel);
+            HeaderFont = new Font(AppTheme.LegendFont.FontFamily, FontPixelSize(AppTheme.LegendFont.SizeInPoints, Scale), AppTheme.LegendFont.Style, GraphicsUnit.Pixel);
+            return (BodyFont, HeaderFont);
+        }
+
+        internal void DisposeFonts()
+        {
+            BodyFont?.Dispose();
+            HeaderFont?.Dispose();
+            BodyFont = null;
+            HeaderFont = null;
+            _fontScale = 0F;
+        }
     }
+
+    internal static float FontPixelSize(float pointSize, float scale)
+        => Math.Max(1F, pointSize * (96F / 72F) * scale);
 
     // The menu is tracked only in the UI thread where it is created and handled.
     [ThreadStatic] private static NativePopupMenu? _activeMenu;
@@ -245,8 +276,9 @@ internal sealed class NativePopupMenu : IDisposable
                 return;
             }
 
-            var font = entry.Header ? AppTheme.LegendFont : AppTheme.BaseFont;
-            var textWidth = TextRenderer.MeasureText(entry.Text, font).Width;
+            var (bodyFont, headerFont) = menu._state.EnsureFonts();
+            var font = entry.Header ? headerFont : bodyFont;
+            var textWidth = TextRenderer.MeasureText(entry.Text, font, new Size(int.MaxValue, int.MaxValue), MeasureFlags).Width;
             var arrow = entry.SubMenu ? Scaled(scale, ArrowWidth) : 0;
             item.ItemWidth = (uint)(Scaled(scale, GutterWidth) + textWidth + Scaled(scale, TextPadding) + arrow);
             item.ItemHeight = (uint)Math.Max(
@@ -314,7 +346,8 @@ internal sealed class NativePopupMenu : IDisposable
             if (entry.Checked)
                 DrawCheck(graphics, bounds, scale, entry.Enabled ? AppTheme.Accent : AppTheme.Muted);
 
-            var font = entry.Header ? AppTheme.LegendFont : AppTheme.BaseFont;
+            var (bodyFont, headerFont) = menu._state.EnsureFonts();
+            var font = entry.Header ? headerFont : bodyFont;
             var color = entry.Enabled && !entry.Header ? AppTheme.Foreground : AppTheme.Muted;
             var gutter = Scaled(scale, GutterWidth);
             var arrow = entry.SubMenu ? Scaled(scale, ArrowWidth) : 0;
@@ -324,8 +357,7 @@ internal sealed class NativePopupMenu : IDisposable
                 font,
                 new Rectangle(bounds.Left + gutter, bounds.Top, Math.Max(0, bounds.Width - gutter - arrow), bounds.Height),
                 color,
-                TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix
-                    | TextFormatFlags.EndEllipsis);
+                DrawFlags);
 
             if (entry.SubMenu)
                 DrawArrow(graphics, bounds, scale, selected ? AppTheme.Foreground : AppTheme.Muted);
@@ -393,8 +425,12 @@ internal sealed class NativePopupMenu : IDisposable
         if (_disposed)
             return;
         _disposed = true;
-        // DestroyMenu destroys nested submenus recursively.
-        if (_ownsHandle && Handle != IntPtr.Zero)
-            NativeMethods.DestroyMenu(Handle);
+        if (_ownsHandle)
+        {
+            _state.DisposeFonts();
+            // DestroyMenu destroys nested submenus recursively.
+            if (Handle != IntPtr.Zero)
+                NativeMethods.DestroyMenu(Handle);
+        }
     }
 }
