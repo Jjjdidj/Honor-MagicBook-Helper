@@ -33,6 +33,8 @@ internal static partial class SystemTheme
     /// <summary>Whether Windows currently draws applications dark.</summary>
     internal static bool IsDark => AppTheme.SystemPrefersDark();
 
+    private const int ErrorTimeout = 1460;
+
     internal static void SetDark(bool dark)
     {
         using (var key = Registry.CurrentUser.CreateSubKey(PersonalizePath, writable: true))
@@ -42,11 +44,24 @@ internal static partial class SystemTheme
             key.SetValue(ShellValue, light, RegistryValueKind.DWord);
         }
 
-        SendMessageTimeout(Broadcast, WmSettingChange, IntPtr.Zero, ImmersiveColorSet,
-            SmtoAbortIfHung, BroadcastTimeoutMilliseconds, IntPtr.Zero);
+        // Broadcast off the UI thread: SendMessageTimeout waits up to 2s per hung top-level window.
+        _ = Task.Run(() => BroadcastThemeChange(SendMessageTimeout));
     }
 
-    [LibraryImport("user32.dll", EntryPoint = "SendMessageTimeoutW", StringMarshalling = StringMarshalling.Utf16)]
+    internal static bool IsBroadcastTimeout(IntPtr result, int win32Error)
+        => result == IntPtr.Zero && win32Error == ErrorTimeout;
+
+    private static void BroadcastThemeChange(
+        Func<IntPtr, int, IntPtr, string, uint, uint, IntPtr, IntPtr> send)
+    {
+        var result = send(Broadcast, WmSettingChange, IntPtr.Zero, ImmersiveColorSet,
+            SmtoAbortIfHung, BroadcastTimeoutMilliseconds, IntPtr.Zero);
+        // WM_SETTINGCHANGE returns 0 on success from many windows, so only flag explicit timeouts.
+        if (IsBroadcastTimeout(result, Marshal.GetLastWin32Error()))
+            AppLog.Error("Windows theme change broadcast timed out; other apps may need a refresh");
+    }
+
+    [LibraryImport("user32.dll", EntryPoint = "SendMessageTimeoutW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     private static partial IntPtr SendMessageTimeout(
         IntPtr window, int message, IntPtr wParam, string lParam, uint flags, uint timeout, IntPtr result);
 }

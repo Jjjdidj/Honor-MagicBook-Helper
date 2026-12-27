@@ -28,39 +28,10 @@ internal static class AppLog
                     _directoryCreated = true;
                 }
 
-                var file = new FileInfo(FilePath);
                 // An overflowing log moves to .1: when analysing a problem,
                 // the previous entries are usually the most interesting ones.
-                // A failed rotation must not lose the current entry.
-                if (file.Exists && file.Length > MaxFileSize)
-                {
-                    try
-                    {
-                        // Move the active log first: if another process holds it open, we fail
-                        // before shifting or deleting .1/.2/.3 so historical logs stay intact.
-                        var staged = FilePath + ".rotating";
-                        file.MoveTo(staged, overwrite: true);
-
-                        // Three past logs: one is too few to see where
-                        // a recurring problem started.
-                        var oldest = new FileInfo(FilePath + ".3");
-                        if (oldest.Exists)
-                            oldest.Delete();
-                        for (var index = 2; index >= 1; index--)
-                        {
-                            var source = new FileInfo($"{FilePath}.{index}");
-                            if (source.Exists)
-                                source.MoveTo($"{FilePath}.{index + 1}", overwrite: true);
-                        }
-                        File.Move(staged, FilePath + ".1", overwrite: true);
-                    }
-                    catch (IOException)
-                    {
-                    }
-                    catch (UnauthorizedAccessException)
-                    {
-                    }
-                }
+                // A failed rotation must not lose the current entry or overwrite a prior .rotating file.
+                TryRotateLog(FilePath, MaxFileSize);
 
                 var details = exception is null ? string.Empty : $" | {exception}";
                 var line = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{level}] {message}{details}{Environment.NewLine}";
@@ -73,6 +44,67 @@ internal static class AppLog
         }
         catch
         {
+        }
+    }
+
+    internal static void TryRotateLog(string filePath, long maxFileSize)
+    {
+        var staged = filePath + ".rotating";
+        if (File.Exists(staged))
+            PromoteStaged(staged, filePath);
+
+        var file = new FileInfo(filePath);
+        if (!file.Exists || file.Length <= maxFileSize)
+            return;
+
+        // Never overwrite an unarchived .rotating file left by a prior failed rotation.
+        if (File.Exists(staged))
+            return;
+
+        try
+        {
+            file.MoveTo(staged, overwrite: false);
+        }
+        catch (IOException)
+        {
+            return;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return;
+        }
+
+        if (!PromoteStaged(staged, filePath) && !File.Exists(filePath))
+        {
+            try { File.Move(staged, filePath, overwrite: false); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private static bool PromoteStaged(string staged, string filePath)
+    {
+        try
+        {
+            var oldest = new FileInfo(filePath + ".3");
+            if (oldest.Exists)
+                oldest.Delete();
+            for (var index = 2; index >= 1; index--)
+            {
+                var source = new FileInfo($"{filePath}.{index}");
+                if (source.Exists)
+                    source.MoveTo($"{filePath}.{index + 1}", overwrite: true);
+            }
+            File.Move(staged, filePath + ".1", overwrite: true);
+            return true;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
         }
     }
 }

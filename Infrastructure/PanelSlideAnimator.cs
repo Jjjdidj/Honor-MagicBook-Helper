@@ -61,8 +61,10 @@ internal sealed class PanelSlideAnimator : IDisposable
         if (_disposed)
             return;
 
-        Interlocked.Increment(ref _generation);
+        // Write _origin before publishing the new generation so the frame thread can never
+        // observe the incremented generation paired with the previous run's timestamp.
         Volatile.Write(ref _origin, Stopwatch.GetTimestamp());
+        Interlocked.Increment(ref _generation);
         _running = true;
         _wake.Set();
     }
