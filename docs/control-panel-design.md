@@ -3906,3 +3906,19 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
   - **荣耀服务与奇安信停启（`SV-F02`、`SV-F10`）**：
     - `Features/HonorServices/ServicesController.cs`：`DisableAll`/`DisableSecuritySdk` 经 `WaitForServicesStopped` 有界等待 `STOP_PENDING` 收敛，并用 `QueryServiceStopStatus` + `IsServiceSettledStopped(queryOk, status)` 严格区分已不存在、已停止、过渡态与查询错误（`SV-F02`）；`targetPids` 改为 `Dictionary<int, DateTime?>` 每轮重建，`IsFallbackPidMatch` 核对启动时间（或路径/已知进程名兜底），防 PID 复用误杀或误计残留（`SV-F10`）。
 - **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 38 个套件（含新增 `Batch7AuditFixes`）通过。DTS:X Ultra、Histen+Awinic 双键、Senary Elevoc/PropertyStore、ForteMedia、多屏/失败的 DisplayConfig 查询及奇安信自保护服务 PID 复用场景均待对应真机复测。
+
+## 146. 审计修复第 8 批：特权加固、WMI 底层与测试补齐（21 条）
+
+- **背景**：按 `verification/code-audit-2026-12-27/FIX_PLAN.md` 与 §0.1 决策完成第 8 批全部 21 条（8a–8c）。
+- **改动**：
+  - **特权任务与回调（`CC2-01`、`CC2-05`、`CSB-05`–`CSB-07`、`PH-02`–`PH-04`、`PH-06`、`PH-07`）**：
+    - `Privileged/PrivilegedHardware.cs`：按决策 0.1（A）保留 `task.Run` 后 15 s 未取走不回退 UAC 的行为，但区分「未取走已取消（`NotPickedUpCommandMessage`）」与「可能仍在应用（`UnconfirmedCommandMessage`）」（`CC2-01`）；`TryReadSensorsSilentlyAsync` 成功后发 `SensorsReconciled` 供 `ControlPanelForm` 刷新当前页（`CC2-05`）；`RunElevatedAndInstall` 超时改抛 `HardwareCommandUnconfirmedException`（`CSB-07`）；`TryTakePendingCommand` 在互斥量存在但 2 s 获取失败时记错并放弃读槽（保留托盘退出无互斥量分支，`PH-02`）；`InspectTaskCore` 增加 `Enabled`/`RunLevel`/`LogonType`/`UserId` 校验与对应 `SettingsPage` 提示（`PH-03`）；`IsTaskCurrentlyRunning` 仅对 `0x80070002`/`FileNotFoundException` 返 `false`，其余异常记日志并 fail-closed 返 `true`（`PH-04`）；`TryRunTask` 在 `!taskStarted && CanElevate` 时清槽并回退 UAC（`PH-06`）。
+    - `Privileged/HardwareCommand.cs`：`onApplied()` 移出主 `try/catch`，经 `RunAppliedCallbackSafely` 隔离回调异常并记日志（`PH-07`）。
+    - `Features/HonorServices/ServicesController.cs`、`Features/Drivers/DriverTransferService.cs`：恢复启动类型白名单仅允许 `2`/`3`（`CSB-05`）；驱动导出改用随机 GUID 同目录临时文件并避免删除可预测 `<archivePath>.tmp`（`CSB-06`）。
+  - **ACL、WMI、HID 与 RPC（`CSB-04`、`HWT-F02`–`HWT-F08`）**：
+    - `Hardware/HonorAcpiDirect.cs`、`Features/MediaKeys/CameraMuteController.cs`：仅在实际新增 ACE 时于 `HKLM\SOFTWARE\HonorMagicBookHelper` 记录授权 SID，卸载撤销按记录 SID 精确删除并清理记录，兼顾跨账户清理与保留预存同权 ACE（`CSB-04`/`HWT-F07`）；后台 `Elevation.Never` 授权失败不再启动 5 分钟冷却压住显式热键（`HWT-F02`）。
+    - `Hardware/HonorWmi.cs`、`Hardware/ResilientWmiWatcher.cs`、`Features/Settings/HardwareSelfTestService.cs`：`scope.Connect()` 前统一设置 `scope.Options.Timeout = 20s`（`HWT-F03`）；`SelectInstance` 用 `try/finally` 释放 `current`/`chosen` 且 `IsPreferred` 捕获 `ManagementException`（`HWT-F08`）。
+    - `Hardware/HidDevice.cs`、`Hardware/LocalRpcClient.cs`、`Hardware/TouchpadVendorLink.cs`：`SetupDiEnumDeviceInterfaces` 仅 `ERROR_NO_MORE_ITEMS(259)` 结束枚举，其余抛 `Win32Exception`（`HWT-F04`）；`LocalRpcClient.TryCall` 拒绝异常/超长响应前设 `status = 1734`（`HWT-F05`）；`TouchpadVendorLink.TrySend` 拆分短写分支并报字节数而不读残留 `last-error`（`HWT-F06`）。
+  - **测试缺口补齐（`CI-F03`、`CI-F05`、`CI-F06`）**：
+    - `Features/EyeCare/BrightnessRhythm.cs`、`verify.ps1`：抽取 `RiseAt`/`ComputeTarget` 供生产与 `VerifyBrightnessRhythm` 共用（`CI-F03`）；`BiosColorCalibration` 第 7 项移除夹具内自删 `source` 以真测 `finally` 清理（`CI-F05`）；`AmdAdlWhitePoint.ProbeDiagnostics` 反射测试补齐 `_available` 字段（`CI-F06`）。
+- **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 39 个套件（含新增 `Batch8AuditFixes`）通过。跨账户 UAC 授权/卸载、禁用计划任务上 `task.Run` 抛错 vs 静默丢弃、WMI `ConnectionOptions.Timeout` 对 `Connect()` 的实际约束及真机 `HID`/`RPC` 异常路径均待实机复测。
