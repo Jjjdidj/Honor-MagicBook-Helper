@@ -235,7 +235,7 @@ internal sealed class BrightnessRhythm : IDisposable
                 return;
             }
 
-            var target = baseline + (int)Math.Round(Math.Min(MaxRise, Maximum - baseline) * Rise());
+            var target = ComputeTarget(baseline, (Environment.TickCount64 - _cycleStart) / 1000.0);
             if (target == written)
                 return;
 
@@ -367,12 +367,15 @@ internal sealed class BrightnessRhythm : IDisposable
     /// 0 for the first half of the minute, a cosine rise over ten seconds, then a slower fall
     /// over twenty: the same asymmetry Honor's IncreaseGradualTime / DecreaseGradulaTime pairs.
     /// </summary>
-    private double Rise()
+    internal static double RiseAt(double elapsedSeconds)
     {
-        var seconds = (Environment.TickCount64 - _cycleStart) / 1000.0 % CycleSeconds;
+        var seconds = ((elapsedSeconds % CycleSeconds) + CycleSeconds) % CycleSeconds;
         var phase = seconds < 30 ? 0 : seconds < 40 ? (seconds - 30) / 10 : (60 - seconds) / 20;
         return (1 - Math.Cos(phase * Math.PI)) / 2;
     }
+
+    internal static int ComputeTarget(int baseline, double elapsedSeconds)
+        => baseline + (int)Math.Round(Math.Min(MaxRise, Maximum - baseline) * RiseAt(elapsedSeconds));
 
     private bool ShouldRun(out string reason)
     {

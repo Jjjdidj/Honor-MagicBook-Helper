@@ -87,6 +87,7 @@ internal static class VerifyMain
         Run("Batch5AuditFixes", VerifyBatch5AuditFixes);
         Run("Batch6AuditFixes", VerifyBatch6AuditFixes);
         Run("Batch7AuditFixes", VerifyBatch7AuditFixes);
+        Run("Batch8AuditFixes", VerifyBatch8AuditFixes);
 
         Console.WriteLine($"ALL {_passed} VERIFICATION SUITES PASSED.");
         return 0;
@@ -224,14 +225,16 @@ internal static class VerifyMain
                 lastRead = now;
             if (now >= 30_000 && now <= 60_000)
             {
-                var sec = (now / 1000.0) % 60.0;
-                var phase = sec < 30 ? 0 : sec < 40 ? (sec - 30) / 10 : (60 - sec) / 20;
-                var step = (int)Math.Round(5 * ((1 - Math.Cos(phase * Math.PI)) / 2));
-                visitedSteps.Add(step);
+                // CI-F03: drive the real production target calculation rather than a copied formula.
+                var target = BrightnessRhythm.ComputeTarget(70, now / 1000.0);
+                visitedSteps.Add(target - 70);
             }
         }
         for (var s = 0; s <= 5; s++)
             Assert(visitedSteps.Contains(s), $"Rhythm visited step {s}");
+        AssertEqual(BrightnessRhythm.ComputeTarget(70, 0), 70, "CI-F03: plateau start is baseline 70");
+        AssertEqual(BrightnessRhythm.ComputeTarget(70, 40), 75, "CI-F03: peak at 40s is baseline+5");
+        AssertEqual(BrightnessRhythm.ComputeTarget(70, 60), 70, "CI-F03: cycle end returns to baseline 70");
     }
 
     private static void VerifyBatteryProtection()
@@ -1486,19 +1489,25 @@ internal static class VerifyMain
         AssertEqual(AmdAdlWhitePoint.ReadFixedAnsiString(identityBuffer, 8, 12), string.Empty,
             "Out-of-range fixed string read is empty");
 
-        // E1: self-test diagnostics must not mutate the cached probe state.
+        // E1: self-test diagnostics must not mutate the cached probe state (including _available).
         var probePermanentField = typeof(AmdAdlWhitePoint).GetField(
             "_probedPermanently", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
         var probeTickField = typeof(AmdAdlWhitePoint).GetField(
             "_lastTransientProbeTick", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
-        Assert(probePermanentField is not null && probeTickField is not null, "Probe cache fields discoverable");
+        var probeAvailableField = typeof(AmdAdlWhitePoint).GetField(
+            "_available", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        Assert(probePermanentField is not null && probeTickField is not null && probeAvailableField is not null,
+            "Probe cache fields discoverable");
         var beforePermanent = (bool)probePermanentField!.GetValue(null)!;
         var beforeTick = (long)probeTickField!.GetValue(null)!;
+        var beforeAvailable = (bool)probeAvailableField!.GetValue(null)!;
         _ = AmdAdlWhitePoint.ProbeDiagnostics();
         AssertEqual((bool)probePermanentField.GetValue(null)!, beforePermanent,
             "ProbeDiagnostics leaves permanent probe cache unchanged");
         AssertEqual((long)probeTickField.GetValue(null)!, beforeTick,
             "ProbeDiagnostics leaves transient probe retry timestamp unchanged");
+        AssertEqual((bool)probeAvailableField.GetValue(null)!, beforeAvailable,
+            "CI-F06: ProbeDiagnostics leaves _available probe cache unchanged");
 
         // E3 guard for ADL state reuse.
         Assert(EyeCareService.CanReuseAmdAdlState(false, true, true, null, EyeCareTemperature.Warm, EyeCareTemperature.Warm),
@@ -2566,8 +2575,10 @@ internal static class VerifyMain
             Assert(!System.IO.File.Exists(freshTarget), "Newly created target removed after readback exception");
 
             // 7. Partial File.Replace failure after original moved to .bak rolls back target.
+            // CI-F05: leave source intact when throwing so production finally truly cleans up .tmp.
             System.IO.File.WriteAllBytes(target, original);
             var partialReplaceThrew = false;
+            var sourceExistedOnThrow = false;
             try
             {
                 _ = BiosColorCalibration.WriteAtomicallyWithVerify(
@@ -2576,12 +2587,13 @@ internal static class VerifyMain
                     replaceFile: (source, destination, backup) =>
                     {
                         System.IO.File.Move(destination, backup);
-                        System.IO.File.Delete(source);
+                        sourceExistedOnThrow = System.IO.File.Exists(source);
                         throw new System.IO.IOException("simulated partial replace failure");
                     });
             }
             catch (PrivilegedCommandException) { partialReplaceThrew = true; }
             Assert(partialReplaceThrew, "Partial File.Replace failure surfaced as PrivilegedCommandException");
+            Assert(sourceExistedOnThrow, "CI-F05: temp source still existed when fake threw");
             Assert(System.IO.File.ReadAllBytes(target).SequenceEqual(original),
                 "Original restored after partial File.Replace failure");
             Assert(System.IO.Directory.GetFiles(ioDir, "*.bak").Length == 0,
@@ -3444,6 +3456,56 @@ internal static class VerifyMain
             "SV-F10: unreadable start time matches path under root");
         Assert(!HonorServicesController.IsFallbackPidMatch(999, t0, "QaxEngManager", null, pidMap, names, roots),
             "SV-F10: unknown PID rejected");
+    }
+
+    private static void VerifyBatch8AuditFixes()
+    {
+        // CC2-01: distinct messages for cancelled (not picked up) vs genuinely unconfirmed commands.
+        Assert(!string.Equals(
+                PrivilegedHardware.NotPickedUpCommandMessage(),
+                PrivilegedHardware.UnconfirmedCommandMessage(),
+                StringComparison.Ordinal),
+            "CC2-01: not-picked-up wording differs from unconfirmed wording");
+
+        // PH-03: EvaluateTaskReadiness rejects disabled, non-elevated, wrong logon type, and cross-account tasks.
+        AssertEqual(PrivilegedHardware.EvaluateTaskReadiness(true, true, true, 3, 1, "S-1-5-21-1-1000", "S-1-5-21-1-1000", @"PC\User"),
+            PrivilegedTaskState.Ready, "PH-03: matching SID/elevated/interactive/enabled is Ready");
+        AssertEqual(PrivilegedHardware.EvaluateTaskReadiness(true, true, false, 3, 1, "S-1-5-21-1-1000", "S-1-5-21-1-1000", @"PC\User"),
+            PrivilegedTaskState.Disabled, "PH-03: disabled task rejected");
+        AssertEqual(PrivilegedHardware.EvaluateTaskReadiness(true, true, true, 3, 0, "S-1-5-21-1-1000", "S-1-5-21-1-1000", @"PC\User"),
+            PrivilegedTaskState.NotElevated, "PH-03: non-highest RunLevel rejected");
+        AssertEqual(PrivilegedHardware.EvaluateTaskReadiness(true, true, true, 2, 1, "S-1-5-21-1-1000", "S-1-5-21-1-1000", @"PC\User"),
+            PrivilegedTaskState.PrincipalMismatch, "PH-03: non-interactive LogonType rejected");
+        AssertEqual(PrivilegedHardware.EvaluateTaskReadiness(true, true, true, 3, 1, "S-1-5-21-1-2000", "S-1-5-21-1-1000", @"PC\User"),
+            PrivilegedTaskState.PrincipalMismatch, "PH-03: different SID rejected");
+        AssertEqual(PrivilegedHardware.EvaluateTaskReadiness(true, true, true, 3, 1, @"OTHER\Admin", "S-1-5-21-1-1000", @"PC\User"),
+            PrivilegedTaskState.PrincipalMismatch, "PH-03: different domain\\user rejected");
+        AssertEqual(PrivilegedHardware.EvaluateTaskReadiness(true, true, true, 3, 1, "User", "S-1-5-21-1-1000", @"PC\User"),
+            PrivilegedTaskState.Ready, "PH-03: matching bare username accepted");
+
+        // PH-07: RunAppliedCallbackSafely isolates callback exceptions without rethrowing.
+        Exception? logged = null;
+        HardwareCommand.RunAppliedCallbackSafely(
+            () => throw new InvalidOperationException("post-apply boom"),
+            ex => logged = ex);
+        Assert(logged is InvalidOperationException, "PH-07: callback exception logged and contained");
+
+        // CSB-04 / HWT-F07: ShouldRevokeRecordedAce only deletes the exact recorded SID.
+        Assert(HonorAcpiDirect.ShouldRevokeRecordedAce("S-1-5-21-1-1000", "S-1-5-21-1-1000"),
+            "CSB-04/HWT-F07: recorded SID matches for cross-account revoke");
+        Assert(!HonorAcpiDirect.ShouldRevokeRecordedAce(null, "S-1-5-21-1-1000"),
+            "HWT-F07: missing recorded SID preserves pre-existing ACE");
+        Assert(!HonorAcpiDirect.ShouldRevokeRecordedAce("S-1-5-21-1-1000", "S-1-5-21-1-2000"),
+            "CSB-04: other account SID is never removed");
+
+        // CSB-05: service restore StartType whitelist allows only Auto (2) and Demand (3).
+        Assert(HonorServicesController.IsAllowedRestoreStartType(2), "CSB-05: Auto (2) allowed");
+        Assert(HonorServicesController.IsAllowedRestoreStartType(3), "CSB-05: Demand (3) allowed");
+        Assert(!HonorServicesController.IsAllowedRestoreStartType(0), "CSB-05: Boot (0) rejected");
+        Assert(!HonorServicesController.IsAllowedRestoreStartType(1), "CSB-05: System (1) rejected");
+        Assert(!HonorServicesController.IsAllowedRestoreStartType(4), "CSB-05: Disabled (4) rejected");
+        AssertEqual(HonorServicesController.RestoredStartType(true, 1, 4, true), (uint?)null,
+            "CSB-05: tampered saved StartType rejected for helper-owned service");
     }
 }
 '@
