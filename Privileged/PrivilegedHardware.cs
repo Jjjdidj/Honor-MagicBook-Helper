@@ -1362,6 +1362,9 @@ internal static class PrivilegedHardware
     /// </summary>
     internal static bool IsCommandPending()
     {
+        if (Volatile.Read(ref _activeElevatedFallbackCount) > 0)
+            return true;
+
         if (!string.IsNullOrEmpty(HardwareSettings.PendingHardwareCommand))
         {
             var now = Environment.TickCount64;
@@ -1559,6 +1562,8 @@ internal static class PrivilegedHardware
         };
     }
 
+    private static int _activeElevatedFallbackCount;
+
     private static bool RunElevatedAndInstall(string argument, string value)
     {
         var startInfo = new ProcessStartInfo(GetExecutablePath())
@@ -1569,6 +1574,7 @@ internal static class PrivilegedHardware
         startInfo.ArgumentList.Add(argument.Replace("--apply-", "--set-", StringComparison.Ordinal));
         startInfo.ArgumentList.Add(value);
 
+        Interlocked.Increment(ref _activeElevatedFallbackCount);
         try
         {
             using var process = Process.Start(startInfo);
@@ -1606,6 +1612,10 @@ internal static class PrivilegedHardware
         {
             AppLog.Error("Could not initialize privileged hardware control", exception);
             return false;
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _activeElevatedFallbackCount);
         }
     }
 

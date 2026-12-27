@@ -111,7 +111,7 @@ internal static class Program
             // The one elevated step of the uninstall cleanup. It is silent by design: the
             // settings card reads the exit code and reports the outcome in place, and an
             // error window here would be a second place saying the same thing.
-            "--remove-privileged-task" => Silent(RemovePrivilegedTask, value),
+            "--remove-privileged-task" => RemovePrivilegedTaskExitCode(),
             "--run-pending-hardware-command" => PrivilegedHardware.RunPendingCommand(),
             "--restart-after" => RunTrayAfter(value),
 
@@ -593,6 +593,25 @@ internal static class Program
     {
         PrivilegedHardware.RemoveRegistered();
         return RevokePrivilegedGrantsBestEffort();
+    }
+
+    private static int RemovePrivilegedTaskExitCode()
+    {
+        try
+        {
+            if (PrivilegedHardware.IsCommandPending() || DriverTransferService.HasActiveTransfer())
+            {
+                AppLog.Info("Refusing elevated uninstall cleanup while work is still active");
+                return UninstallService.BusyExitCode;
+            }
+
+            return RemovePrivilegedTask(null) ? 0 : 2;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("A hardware command launched without a window failed", exception);
+            return 1;
+        }
     }
 
     private static bool RemovePrivilegedTask(string? _)

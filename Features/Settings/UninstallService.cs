@@ -26,6 +26,7 @@ internal enum UninstallOutcome
 internal static class UninstallService
 {
     private const string RemoveTaskArgument = "--remove-privileged-task";
+    internal const int BusyExitCode = 3;
 
     // The elevated instance deletes one task and returns, so the wait only has to cover the
     // task scheduler, not a hardware write or a window of its own.
@@ -35,16 +36,33 @@ internal static class UninstallService
     // Application.Run returns, where nothing can write the settings again.
     private static volatile bool _removeState;
 
+    internal static bool HasInFlightWork(bool commandPending, bool updateApplying, bool transferActive)
+        => commandPending || updateApplying || transferActive;
+
+    private static bool IsWorkInFlight()
+        => HasInFlightWork(
+            PrivilegedHardware.IsCommandPending(),
+            ApplicationUpdateService.IsApplying,
+            DriverTransferService.HasActiveTransfer());
+
     internal static async Task<UninstallOutcome> RemoveRegistrationAsync()
     {
-        // Deleting the task while it applies a command would leave that command without a
-        // result, and the slot occupied until it goes stale on its own.
-        if (PrivilegedHardware.IsCommandPending())
+        // Deleting the task or removing state while a hardware command, self-update or
+        // driver transfer is in flight would race with its backup, staging or result files.
+        if (IsWorkInFlight())
             return UninstallOutcome.Busy;
 
         var task = await RemovePrivilegedTaskAsync();
         if (task != UninstallOutcome.Removed)
             return task;
+
+        // Re-check after the UAC wait: a background refresh, update or transfer may have
+        // started before the elevated step returned.
+        if (IsWorkInFlight())
+        {
+            AppLog.Info("Aborting uninstall cleanup because work started during elevation");
+            return UninstallOutcome.Busy;
+        }
 
         try
         {
@@ -96,7 +114,12 @@ internal static class UninstallService
                 return UninstallOutcome.Failed;
             }
 
-            return process.ExitCode == 0 ? UninstallOutcome.Removed : UninstallOutcome.Failed;
+            return process.ExitCode switch
+            {
+                0 => UninstallOutcome.Removed,
+                BusyExitCode => UninstallOutcome.Busy,
+                _ => UninstallOutcome.Failed
+            };
         }
         catch (Win32Exception exception) when (exception.NativeErrorCode == 1223)
         {
@@ -126,6 +149,13 @@ internal static class UninstallService
     {
         if (!_removeState)
             return;
+
+        if (ApplicationUpdateService.IsApplying || DriverTransferService.HasActiveTransfer())
+        {
+            AppLog.Info("Skipping application state removal because an update or driver transfer is still active");
+            _removeState = false;
+            return;
+        }
 
         _removeState = false;
         HardwareSettings.DeleteAll();

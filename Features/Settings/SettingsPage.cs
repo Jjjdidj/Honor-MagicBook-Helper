@@ -108,6 +108,7 @@ internal sealed class SettingsPage : ControlPanelPage
         BuildAboutCard();
         BuildUninstallCard();
 
+        ApplicationUpdateWatcher.Changed += OnApplicationUpdateStateChanged;
         ApplicationUpdateService.ActiveStateChanged += OnApplicationUpdateStateChanged;
         RefreshState();
     }
@@ -115,7 +116,10 @@ internal sealed class SettingsPage : ControlPanelPage
     protected override void Dispose(bool disposing)
     {
         if (disposing)
+        {
+            ApplicationUpdateWatcher.Changed -= OnApplicationUpdateStateChanged;
             ApplicationUpdateService.ActiveStateChanged -= OnApplicationUpdateStateChanged;
+        }
         base.Dispose(disposing);
     }
 
@@ -1286,7 +1290,6 @@ internal sealed class SettingsPage : ControlPanelPage
             return;
 
         _checking = true;
-        _pendingUpdate = null;
         SyncUpdateButton();
         _updateResult.ForeColor = AppTheme.Muted;
         _updateResult.Text = L.T("Проверка…", "Checking…", "正在检查…");
@@ -1368,6 +1371,7 @@ internal sealed class SettingsPage : ControlPanelPage
         finally
         {
             _checking = false;
+            AdoptCachedUpdate();
             SyncUpdateButton();
         }
     }
