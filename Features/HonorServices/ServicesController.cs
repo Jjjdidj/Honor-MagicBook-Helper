@@ -478,9 +478,10 @@ internal static partial class HonorServicesController
 
         var protectedIds = CollectProtectedProcessIds();
         var killedDuringStop = 0;
+        var stopOkByName = new Dictionary<string, bool>(names.Length, StringComparer.OrdinalIgnoreCase);
         foreach (var name in names)
         {
-            TryStopService(name);
+            stopOkByName[name] = TryStopService(name);
             // Once MBAMainService stops, kill MBAProcessWatcher right away so it does not keep
             // respawning companion components while the remaining services wind down.
             if (string.Equals(name, "MBAMainService", StringComparison.OrdinalIgnoreCase))
@@ -488,17 +489,24 @@ internal static partial class HonorServicesController
         }
 
         var (processesOk, killedLeftover, remaining) = StopLeftoverProcesses(roots, protectedIds, installedCount);
+        // SV-F02: give SCM a bounded moment to leave STOP_PENDING after leftover processes are gone
+        // before deciding whether a slow service truly settled at Stopped.
+        WaitForServicesStopped(names, 3000);
         var handled = 0;
         var allDisabled = true;
         var allStopped = true;
         foreach (var name in names)
         {
             var disabled = disabledByName[name];
-            var stopped = !QueryService(name).Running;
+            var (queryOk, status) = QueryServiceStopStatus(name);
+            var stopped = IsServiceSettledStopped(queryOk, status);
+            if (!stopped)
+            {
+                AppLog.Error($"HONOR service {name} did not reach Stopped (queryOk={queryOk}, status={status}, stopReturned={stopOkByName[name]})");
+                allStopped = false;
+            }
             if (!disabled)
                 allDisabled = false;
-            if (!stopped)
-                allStopped = false;
             if (installedByName[name] && disabled && stopped)
                 handled++;
         }
@@ -528,28 +536,23 @@ internal static partial class HonorServicesController
 
         var disabledByName = new Dictionary<string, bool>(SecurityServiceNames.Length, StringComparer.OrdinalIgnoreCase);
         var roots = new List<string>();
-        var targetPids = new HashSet<int>();
+        var targetPids = new Dictionary<int, DateTime?>();
         foreach (var name in SecurityServiceNames)
         {
             disabledByName[name] = TryDisableAutostart(name, isSecurity: true);
             var (running, acceptsStop, pid) = QueryServiceRuntime(name);
             if (pid > 0)
-                targetPids.Add(pid);
+                targetPids[pid] = TryGetProcessStartTimeUtc(pid);
 
             var dir = SecurityServiceDirectory(name);
             if (dir is not null && !roots.Contains(dir, StringComparer.OrdinalIgnoreCase))
                 roots.Add(dir);
 
             if (running && acceptsStop)
-                TryStopService(name);
+                _ = TryStopService(name);
         }
 
-        foreach (var name in SecurityServiceNames)
-        {
-            var (_, _, pid) = QueryServiceRuntime(name);
-            if (pid > 0)
-                targetPids.Add(pid);
-        }
+        RefreshSecurityPids(targetPids);
 
         var killed = 0;
         var remaining = new List<string>();
@@ -559,7 +562,7 @@ internal static partial class HonorServicesController
             Thread.Sleep(500);
             RefreshSecurityPids(targetPids);
             remaining = RemainingMatching(roots, includeKept: true, KnownSecurityProcessNames, targetPids);
-            if (remaining.Count > 0 || AnyServiceRunning(SecurityServiceNames))
+            if (remaining.Count > 0 || AnyServiceNotStopped(SecurityServiceNames))
             {
                 killed += KillMatching(roots, includeKept: true, KnownSecurityProcessNames, targetPids);
                 Thread.Sleep(500);
@@ -570,9 +573,7 @@ internal static partial class HonorServicesController
 
         // The service only reaches Stopped after its process is gone; give the
         // SCM a moment to update the record before judging the outcome.
-        var deadline = Environment.TickCount64 + 3000;
-        while (Environment.TickCount64 < deadline && AnyServiceRunning(SecurityServiceNames))
-            Thread.Sleep(200);
+        WaitForServicesStopped(SecurityServiceNames, 3000);
 
         foreach (var item in remaining)
             AppLog.Error($"QiAnXin process {item} is still running after the kill attempts");
@@ -582,7 +583,10 @@ internal static partial class HonorServicesController
         foreach (var name in SecurityServiceNames)
         {
             var disabled = disabledByName[name];
-            var stopped = !QueryService(name).Running;
+            var (queryOk, status) = QueryServiceStopStatus(name);
+            var stopped = IsServiceSettledStopped(queryOk, status);
+            if (!stopped)
+                AppLog.Error($"QiAnXin service {name} did not reach Stopped (queryOk={queryOk}, status={status})");
             if (!disabled || !stopped)
                 allOk = false;
             if (installedByName[name] && disabled && stopped)
@@ -593,24 +597,113 @@ internal static partial class HonorServicesController
         return new ActionOutcome(ok, handled, killed, remaining.Count);
     }
 
-    private static void RefreshSecurityPids(HashSet<int> targetPids)
+    internal static bool IsServiceSettledStopped(bool queryOk, System.ServiceProcess.ServiceControllerStatus? status)
+        => queryOk && (status is null || status == System.ServiceProcess.ServiceControllerStatus.Stopped);
+
+    private static (bool Ok, System.ServiceProcess.ServiceControllerStatus? Status) QueryServiceStopStatus(string name)
     {
-        foreach (var name in SecurityServiceNames)
+        try
         {
-            var (_, _, pid) = QueryServiceRuntime(name);
-            if (pid > 0)
-                targetPids.Add(pid);
+            using var service = new System.ServiceProcess.ServiceController(name);
+            return (true, service.Status);
+        }
+        catch (Exception exception) when (IsServiceMissing(exception))
+        {
+            return (true, null);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error($"Could not query status of HONOR service {name}", exception);
+            return (false, null);
         }
     }
 
-    private static bool AnyServiceRunning(string[] names)
+    private static void WaitForServicesStopped(string[] names, int timeoutMs)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline && AnyServiceNotStopped(names))
+            Thread.Sleep(200);
+    }
+
+    private static bool AnyServiceNotStopped(string[] names)
     {
         foreach (var name in names)
         {
-            if (QueryService(name).Running)
+            var (queryOk, status) = QueryServiceStopStatus(name);
+            if (!IsServiceSettledStopped(queryOk, status))
                 return true;
         }
         return false;
+    }
+
+    private static void RefreshSecurityPids(Dictionary<int, DateTime?> targetPids)
+    {
+        var current = new Dictionary<int, DateTime?>();
+        foreach (var name in SecurityServiceNames)
+        {
+            var (_, _, pid) = QueryServiceRuntime(name);
+            if (pid <= 0)
+                continue;
+
+            current[pid] = targetPids.TryGetValue(pid, out var existing) && existing.HasValue
+                ? existing
+                : TryGetProcessStartTimeUtc(pid);
+        }
+
+        targetPids.Clear();
+        foreach (var (pid, start) in current)
+            targetPids[pid] = start;
+    }
+
+    private static DateTime? TryGetProcessStartTimeUtc(int processId)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+            return TryGetProcessStartTimeUtc(process);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static DateTime? TryGetProcessStartTimeUtc(Process process)
+    {
+        try
+        {
+            return process.StartTime.ToUniversalTime();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Verifies that a fallback SCM PID still refers to the same process (matching captured
+    /// start time when both are readable, or falling back to install root / known QiAnXin name)
+    /// so PID reuse cannot kill an unrelated process or count it as remaining.
+    /// </summary>
+    internal static bool IsFallbackPidMatch(
+        int processId,
+        DateTime? processStartTimeUtc,
+        string? processName,
+        string? processPath,
+        IReadOnlyDictionary<int, DateTime?>? fallbackPids,
+        string[]? fallbackNames,
+        IReadOnlyList<string> roots)
+    {
+        if (fallbackPids is null || !fallbackPids.TryGetValue(processId, out var capturedStart))
+            return false;
+
+        if (capturedStart.HasValue && processStartTimeUtc.HasValue)
+            return capturedStart.Value == processStartTimeUtc.Value;
+
+        if (processPath is not null && IsUnder(processPath, roots))
+            return true;
+
+        return processName is not null && fallbackNames is not null && IsKnownName(processName, fallbackNames);
     }
 
     private static bool AnyProcessRunning(string[] names)
@@ -676,7 +769,7 @@ internal static partial class HonorServicesController
     }
 
     private static List<string> RemainingMatching(
-        List<string> roots, bool includeKept, string[] fallbackNames, HashSet<int>? fallbackIds)
+        List<string> roots, bool includeKept, string[] fallbackNames, IReadOnlyDictionary<int, DateTime?>? fallbackIds)
     {
         var remaining = new List<string>();
         foreach (var (process, path) in ProcessesMatching(roots, includeKept, fallbackNames, fallbackIds))
@@ -688,7 +781,7 @@ internal static partial class HonorServicesController
     }
 
     private static List<(Process Process, string Path)> ProcessesMatching(
-        List<string> roots, bool includeKept, string[]? fallbackNames, HashSet<int>? fallbackIds)
+        List<string> roots, bool includeKept, string[]? fallbackNames, IReadOnlyDictionary<int, DateTime?>? fallbackIds)
     {
         var result = new List<(Process, string)>();
         foreach (var process in Process.GetProcesses())
@@ -709,10 +802,14 @@ internal static partial class HonorServicesController
                 // The process has exited, or its module is inaccessible (for example WOW64/self-protected).
             }
 
+            var startTimeUtc = fallbackIds is not null ? TryGetProcessStartTimeUtc(process) : null;
+            var fallbackMatch = IsFallbackPidMatch(
+                process.Id, startTimeUtc, process.ProcessName, path, fallbackIds, fallbackNames, roots);
+
             if (path is not null)
             {
                 var kept = !includeKept && IsKeptProcessPath(path);
-                if (!kept && (IsUnder(path, roots) || fallbackIds?.Contains(process.Id) == true))
+                if (!kept && (IsUnder(path, roots) || fallbackMatch))
                 {
                     result.Add((process, path));
                     continue;
@@ -722,8 +819,7 @@ internal static partial class HonorServicesController
                 continue;
             }
 
-            if (fallbackIds?.Contains(process.Id) == true
-                || (fallbackNames is not null && IsKnownName(process.ProcessName, fallbackNames)))
+            if (fallbackMatch || (fallbackNames is not null && IsKnownName(process.ProcessName, fallbackNames)))
             {
                 result.Add((process, "<unknown>"));
             }
@@ -745,7 +841,7 @@ internal static partial class HonorServicesController
         return false;
     }
 
-    private static bool IsUnder(string path, List<string> roots)
+    private static bool IsUnder(string path, IReadOnlyList<string> roots)
     {
         foreach (var root in roots)
         {
@@ -770,7 +866,7 @@ internal static partial class HonorServicesController
         List<string> roots,
         bool includeKept,
         string[]? fallbackNames,
-        HashSet<int>? fallbackIds,
+        IReadOnlyDictionary<int, DateTime?>? fallbackIds,
         HashSet<int>? protectedIds = null)
     {
         var killed = 0;
