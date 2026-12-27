@@ -3887,3 +3887,22 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
     - `DisplayPage.cs`：非当前电源行仅保存不套用（`CS-12`）；自动切换关闭时不再承诺「下次电源事件切换」（`DI-D3`）；刷新率集合变化时禁用旧按钮并提示重开面板（`DI-D1`）；`ControlPanelForm.OnPowerModeChanged` 立即刷新 `BatteryPage`（`CU-04`）。
     - `BrightnessController.cs` 检查 `WmiSetBrightness` 返回码（`DI-D8`）；`ExternalMonitorBrightness.cs` 记录枚举失败错误码（`HWD-06`）并在粗范围下接受 ±1 raw 档位容差（`HWD-07`）；`ExternalBrightnessService.cs` 回写实际 `applied` 亮度（`DI-D4`）、批内聚合失败不被后续成功覆盖（`DI-D5`）、内屏写前先打防回显时间戳（`DI-D6`）。
 - **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 37 个套件（含新增 `Batch6AuditFixes` 及修正的 `CI-F04`）通过。AMD ADL、Intel IGCL、多屏 GDI Gamma 回滚、粗范围 DDC/CI 显示器、双外接屏批量写入及 24/25 Hz 面板均待对应硬件真机复测。
+
+## 145. 审计修复第 7 批：音频后端、硬件自检与服务停启（18 条）
+
+- **背景**：按 `verification/code-audit-2026-12-27/FIX_PLAN.md` 完成第 7 批全部 18 条（7a–7d）。
+- **改动**：
+  - **托盘背光排程（`CC2-03`）**：
+    - `Features/Keyboard/BacklightScheduleService.cs`、`Features/Keyboard/KeyboardBacklightMenu.cs`：托盘排程四处回调改走 `ApplySettingsInlineAsync()`；非 `Applied` 结果回滚已改偏好、保留原手动覆盖并经 `RestoreScheduleTimer()` 恢复定时器，通过 `FormatMenuOutcome` 弹通知提示 `Busy`/`Declined`/`Failed`，不再静默吞错。
+  - **音频后端与面板/菜单（`DI-A1`、`CC2-02`、`HB-F09`–`HB-F11`、`HB-F14`、`HB-F15`、`CU-06`）**：
+    - `Features/Audio/AudioController.cs`、`Features/Audio/AudioPage.cs`：DTS 5 s 超时改映射为 `HardwareApplyOutcome.Busy`（「仍在应用/尚未确认」），菜单路径在忙碌/超时时弹提示，后台写完（`EndDtsWrite()` 后）发 `DtsWriteCompleted` 供页面按代数对账（`CC2-02`）；麦克风写入加 `_microphoneWriteInFlight` 单飞与 5 s `WaitAsync` 超时，扬声器与麦克风状态读取拆分以免挂死麦克风连带冻结扬声器卡（`DI-A1`）。
+    - `Hardware/MicrophoneSceneController.cs`：`Read()` 加单飞并在返回 `null`（含 Elevoc `special`/`voiceid`）时清 `_cachedScene = -1`（`DI-A1`/`HB-F10`）；`ResolveBackend(probeId)` 与 `ProbeForSelfTest()` 按 `_activeProbeId` 丢弃过期后台探测并经 `ReconcileSelfTestBackend` 保持自检结果与实际读写缓存同源（`HB-F09`/`HB-F11`）。
+    - `Hardware/SpeakerEffectController.cs`：Histen+Awinic 双键写入抽取 `WriteHistenWithAwinic`，Awinic 失败时回滚 Histen 至旧值并记结构化日志/抛 `PrivilegedCommandException`（`HB-F14`）。
+    - `Hardware/DtsAudioRpc.cs`、`ControlPanel/ControlPanelForm.cs`：`RecordConfirmedProfile` 经 `StoreProbe(0, Ready, ...)` 恢复可用性并作废旧探测（`HB-F15`）；`BackendResolved` 在可用性双向变化时触发，`ApplyAudioSupportRefresh` 支持撤回失效的音频导航与扬声器/麦克风卡片（`CU-06`）。
+  - **显示拓扑/HDR、硬件自检与壁纸（`HWD-05`、`HWD-09`、`SV-F05`–`SV-F08`、`SV-F11`）**：
+    - `Hardware/DisplayTopology.cs`、`Hardware/AdvancedColor.cs`：新增保留返回码的 `TryQueryActivePaths` 与三态 `TryIsEnabled`，现有 `QueryActivePaths`/`IsEnabled` 保留保守降级供护眼等既有调用方使用。
+    - `Features/Settings/HardwareSelfTestService.cs`、`Features/Settings/SettingsPage.cs`：自检区分查询失败（`addAttention`）与真实无屏/HDR 关闭（`HWD-05`/`HWD-09`/`SV-F11`）；成功分支关联 ICC 名经 `FormatAssociatedIccForReport` 复用 `FilterHonorIccNames` 白名单脱敏（`SV-F05`）；音频 RPC 探测加 5 s `SafeCall*WithTimeout`，`RunSelfTestAsync` 加 30 s 总超时（`SV-F06`）；自检改为进程级单飞（`ActiveRun`）、带代号原子写盘并允许重建后的设置页接续（`SV-F07`）。
+    - `Features/Settings/SettingsPage.cs`、`Features/Settings/WallpaperSync.cs`：壁纸操作加 `_wallpaperGeneration` 与锁内 `requireEnabled` 复核，关闭开关后丢弃在途回调且不再切图或写回过期「已应用」（`SV-F08`）。
+  - **荣耀服务与奇安信停启（`SV-F02`、`SV-F10`）**：
+    - `Features/HonorServices/ServicesController.cs`：`DisableAll`/`DisableSecuritySdk` 经 `WaitForServicesStopped` 有界等待 `STOP_PENDING` 收敛，并用 `QueryServiceStopStatus` + `IsServiceSettledStopped(queryOk, status)` 严格区分已不存在、已停止、过渡态与查询错误（`SV-F02`）；`targetPids` 改为 `Dictionary<int, DateTime?>` 每轮重建，`IsFallbackPidMatch` 核对启动时间（或路径/已知进程名兜底），防 PID 复用误杀或误计残留（`SV-F10`）。
+- **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 38 个套件（含新增 `Batch7AuditFixes`）通过。DTS:X Ultra、Histen+Awinic 双键、Senary Elevoc/PropertyStore、ForteMedia、多屏/失败的 DisplayConfig 查询及奇安信自保护服务 PID 复用场景均待对应真机复测。
