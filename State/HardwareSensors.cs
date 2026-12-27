@@ -108,6 +108,9 @@ internal static class HardwareSensorController
         Func<HardwareSensorSnapshot, HardwareSensorSnapshot>? patch = null,
         bool updateFallbacks = true)
     {
+        // RS-F3: capture cross-process event revision before sampling EC so a hotkey event
+        // that fires while this read is in flight is not overwritten by stale samples.
+        var startRevision = HardwareSettings.CurrentStateRevision;
         using var session = new HonorWmiSession();
         var backlightMode = ReadValue(session, KeyboardBacklightModeGetCommand, 1, "keyboard backlight mode");
         var backlightTimeout = ReadKeyboardBacklightTimeout(session);
@@ -135,6 +138,16 @@ internal static class HardwareSensorController
         if (patch is not null)
             snapshot = patch(snapshot);
 
+        var revisionChanged = HardwareSettings.CurrentStateRevision != startRevision;
+        if (revisionChanged)
+        {
+            snapshot = ReconcileSnapshotWithRegistry(
+                snapshot,
+                HardwareSettings.HunterModeActive,
+                HardwareSettings.PerformanceModeActive,
+                HardwareSettings.KeyboardBacklight);
+        }
+
         HardwareSettings.SensorSnapshot = snapshot.Serialize(requestId);
         if (!updateFallbacks || keep is not null)
             return;
@@ -142,19 +155,22 @@ internal static class HardwareSensorController
         // The mode could have changed outside the application: from PC Manager or before it started.
         // The application does not switch to HUNTER, so performance mode
         // is considered off in that mode - otherwise going to sleep would clear HUNTER.
-        if (performanceMode is SmartMode or PerformanceMode or HunterMode)
+        if (!revisionChanged && performanceMode is SmartMode or PerformanceMode or HunterMode)
         {
             HardwareSettings.HunterModeActive = performanceMode == HunterMode;
             HardwareSettings.PerformanceModeActive = performanceMode == PerformanceMode;
         }
 
-        HardwareSettings.KeyboardBacklight = backlightMode switch
+        if (!revisionChanged)
         {
-            0x02 => KeyboardBacklightLevel.Off,
-            0x03 => KeyboardBacklightLevel.Low,
-            0x04 => KeyboardBacklightLevel.High,
-            _ => HardwareSettings.KeyboardBacklight
-        };
+            HardwareSettings.KeyboardBacklight = backlightMode switch
+            {
+                0x02 => KeyboardBacklightLevel.Off,
+                0x03 => KeyboardBacklightLevel.Low,
+                0x04 => KeyboardBacklightLevel.High,
+                _ => HardwareSettings.KeyboardBacklight
+            };
+        }
         HardwareSettings.BatteryProtection =
             BatteryProtectionController.FromThresholds(chargeStart, chargeEnd)
             ?? HardwareSettings.BatteryProtection;
@@ -162,6 +178,29 @@ internal static class HardwareSensorController
             HardwareSettings.FnLock = fnLock;
         if (LidOpenPowerOnController.FromRaw(lidOpenPowerOn) is { } lidOpen)
             HardwareSettings.LidOpenPowerOn = lidOpen;
+    }
+
+    internal static HardwareSensorSnapshot ReconcileSnapshotWithRegistry(
+        HardwareSensorSnapshot snapshot,
+        bool hunterActive,
+        bool performanceActive,
+        KeyboardBacklightLevel? backlight)
+    {
+        var rawMode = hunterActive
+            ? HunterMode
+            : performanceActive ? PerformanceMode : SmartMode;
+        int? rawBacklight = backlight switch
+        {
+            KeyboardBacklightLevel.Off => 0x02,
+            KeyboardBacklightLevel.Low => 0x03,
+            KeyboardBacklightLevel.High => 0x04,
+            _ => snapshot.KeyboardBacklightMode
+        };
+        return snapshot with
+        {
+            PerformanceMode = rawMode,
+            KeyboardBacklightMode = rawBacklight
+        };
     }
 
     /// <summary>

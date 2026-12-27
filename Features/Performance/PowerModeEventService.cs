@@ -455,7 +455,9 @@ internal sealed class PowerModeEventService : IDisposable
         var newState = code == 0x2A1;
         HardwareSettings.HunterModeActive = false;
         HardwareSettings.PerformanceModeActive = newState;
-        HardwareSettings.PreferredPerformanceMode = newState;
+        // CS-09: do not persist PreferredPerformanceMode before policy check; the handler
+        // records it only after verifying AC / >=20% / HUNTER constraints.
+        HardwareSettings.BumpCurrentStateRevision();
         if (eventAction == HotkeyEventAction.Handle)
             _onModeChanged(newState);
         else

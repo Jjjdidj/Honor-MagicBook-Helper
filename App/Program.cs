@@ -76,10 +76,10 @@ internal static class Program
             // did not answer, so this elevated instance changes the service itself. The
             // card has already asked the person before the command was sent.
             "--enable-diagnostic-policy" => Interactive(AlsoRegister(EnableDiagnosticPolicy), value),
-            "--apply-power-unlock" => Silent(SetPowerUnlock, value),
-            "--apply-keyboard-backlight" => Silent(SetKeyboardBacklight, value),
-            "--apply-keyboard-backlight-timeout" => Silent(SetKeyboardBacklightTimeout, value),
-            "--apply-fn-lock" => Silent(SetFnLock, value),
+            "--apply-power-unlock" => Silent(ApplyPowerUnlock, value),
+            "--apply-keyboard-backlight" => Silent(ApplyKeyboardBacklight, value),
+            "--apply-keyboard-backlight-timeout" => Silent(ApplyKeyboardBacklightTimeout, value),
+            "--apply-fn-lock" => Silent(ApplyFnLock, value),
             "--apply-lid-open-power-on" => Silent(SetLidOpenPowerOn, value),
             "--apply-honor-services" => Silent(SetHonorServices, value),
             "--apply-camera-off" => Silent(SetCameraOff, value),
@@ -474,10 +474,33 @@ internal static class Program
             return false;
 
         new PowerUnlockController().SetEnabled(enabled);
+        // RS-F2: direct CLI invocations persist user preference; --apply-* stays hardware-only.
+        HardwareSettings.PerformanceModeActive = enabled;
+        HardwareSettings.PreferredPerformanceMode = enabled;
+        return true;
+    }
+
+    private static bool ApplyPowerUnlock(string? value)
+    {
+        if (!bool.TryParse(value, out var enabled))
+            return false;
+
+        new PowerUnlockController().SetEnabled(enabled);
         return true;
     }
 
     private static bool SetKeyboardBacklight(string? value)
+    {
+        if (!PrivilegedHardware.TryParseDefined<KeyboardBacklightLevel>(value, out var level))
+            return false;
+
+        new KeyboardBacklightController().SetLevel(level);
+        HardwareSettings.KeyboardBacklight = level;
+        HardwareSettings.PreferredKeyboardBacklight = level;
+        return true;
+    }
+
+    private static bool ApplyKeyboardBacklight(string? value)
     {
         if (!PrivilegedHardware.TryParseDefined<KeyboardBacklightLevel>(value, out var level))
             return false;
@@ -492,10 +515,31 @@ internal static class Program
             return false;
 
         new KeyboardBacklightController().SetTimeout(seconds);
+        HardwareSettings.KeyboardBacklightTimeout = KeyboardBacklightController.ClampTimeout(seconds);
+        return true;
+    }
+
+    private static bool ApplyKeyboardBacklightTimeout(string? value)
+    {
+        if (!ushort.TryParse(value, out var seconds))
+            return false;
+
+        new KeyboardBacklightController().SetTimeout(seconds);
         return true;
     }
 
     private static bool SetFnLock(string? value)
+    {
+        if (!Enum.TryParse<FnLockMode>(value, true, out var mode) || !Enum.IsDefined(mode))
+            return false;
+
+        new FnLockController().SetMode(mode);
+        HardwareSettings.FnLock = mode;
+        HardwareSettings.PreferredFnLock = mode;
+        return true;
+    }
+
+    private static bool ApplyFnLock(string? value)
     {
         if (!Enum.TryParse<FnLockMode>(value, true, out var mode) || !Enum.IsDefined(mode))
             return false;

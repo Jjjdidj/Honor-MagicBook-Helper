@@ -943,12 +943,24 @@ internal sealed class ControlPanelForm : Form
     /// missing rights, so it asks the tray for a read at once and stops offering a binding
     /// that now exists - otherwise the strip would keep its dashes until the next page switch.
     /// </summary>
+    private Action? _pendingAcPerformanceCallback;
+    private Action? _replayStartupRestoreCallback;
+
+    internal void SetPowerCallbacks(Action pendingAcPerformance, Action replayStartupRestore)
+    {
+        _pendingAcPerformanceCallback = pendingAcPerformance;
+        _replayStartupRestoreCallback = replayStartupRestore;
+    }
+
+    internal void MarkPendingAcPerformanceOnCharge() => _pendingAcPerformanceCallback?.Invoke();
+
     internal void AnnounceBackgroundAccessBound()
     {
         if (_pages.Count > 0 && _pages[0] is OverviewPage overview)
             overview.OnBackgroundTaskBound();
         else
             _requestSensorRefresh();
+        _replayStartupRestoreCallback?.Invoke();
     }
 
     internal Task<RefreshRateApplyOutcome> ApplyRefreshRateSetting(bool allowMultiDisplay = false)
