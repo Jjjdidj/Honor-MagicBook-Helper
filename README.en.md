@@ -76,7 +76,7 @@ Get-FileHash .\HonorMagicBookHelper.exe -Algorithm SHA256
 
 ### Administrator rights
 
-The first time you change a hardware setting, Windows shows a UAC prompt once. The app creates a scheduled task named **Honor MagicBook Helper Privileged Hardware** so every later change runs without another prompt. The touchpad left-edge brightness swipe uses the same task for a one-time grant (before granting, brightness still changes in fixed 3% steps without the Windows OSD).
+The first time you change a hardware setting, Windows shows a UAC prompt once. The app creates a scheduled task named **Honor MagicBook Helper Privileged Hardware** so every later change runs without another prompt. The touchpad left-edge brightness swipe uses the same task for a one-time grant (before granting, brightness still changes in fixed 3% steps without the Windows OSD). Because the task binds to the full executable path and runs elevated, keep the portable `.exe` in a fixed, user-only writable folder (such as `C:\Tools\HonorMagicBookHelper` or `Program Files`) rather than a shared or Downloads folder; moving or renaming it triggers a fresh UAC prompt to rebind.
 
 ## Function keys
 

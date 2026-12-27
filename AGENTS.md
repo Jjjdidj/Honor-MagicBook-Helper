@@ -81,7 +81,7 @@
 
 ### 硬件写入与特权命令
 
-- 结果等待不能短于最长耗时：普通写入 30s，荣耀服务启停 120s，任务 `ExecutionTimeLimit` 为 `PT5M`。槽位已空说明任务已取走命令，超时抛 `HardwareCommandUnconfirmedException`（不退回 UAC，防写两次寄存器）；仅根本未取走时回退 UAC。
+- 结果等待不能短于最长耗时：普通写入 30s，荣耀服务启停 120s，任务 `ExecutionTimeLimit` 为 `PT5M`。`task.Run` 启动后 15s 内未取走不再回退 UAC：原子撤槽成功报「未取走已取消」，槽位已空则抛 `HardwareCommandUnconfirmedException`（「可能仍在应用」，防写两次寄存器）；仅 `task.Run` 之前失败/未启动时回退 UAC。
 - 等结果用 `RegNotifyChangeKeyValue`，先注册通知再查结果，勿 sleep 轮询。
 - 写入成功后 `RefreshSensorsBestEffort` 回填快照，并保留刚写入的阈值/背光/性能模式（防 EC 滞后回旧值）。
 - 固件事件 ≠ 固件动作：触控板 `0E` 只上报手势/按压，窗口动作须自实现（`WindowCornerActions`）；不认识的 `0E` 字节至少记一行日志。

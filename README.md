@@ -76,7 +76,7 @@ Get-FileHash .\HonorMagicBookHelper.exe -Algorithm SHA256
 
 ### 关于管理员权限
 
-首次修改硬件设置时，Windows 会弹出一次 UAC 确认。本程序借此创建名为 **Honor MagicBook Helper Privileged Hardware** 的计划任务，后续修改均通过该任务完成，不再反复弹窗。触控板左边缘调亮度手势首次使用时同样通过该任务完成一次性授权（授权前仍可调亮度，但固定步进 3% 且无系统亮度条）。
+首次修改硬件设置时，Windows 会弹出一次 UAC 确认。本程序借此创建名为 **Honor MagicBook Helper Privileged Hardware** 的计划任务，后续修改均通过该任务完成，不再反复弹窗。触控板左边缘调亮度手势首次使用时同样通过该任务完成一次性授权（授权前仍可调亮度，但固定步进 3% 且无系统亮度条）。由于计划任务按 exe 完整路径绑定且具备管理员权限，建议将便携版放在仅本人可写的固定目录（如 `C:\Tools\HonorMagicBookHelper` 或 `Program Files`），不要放在多人共享或临时下载目录中；移动或改名后下次修改会重新请求一次 UAC 绑定新路径。
 
 ## 功能键
 

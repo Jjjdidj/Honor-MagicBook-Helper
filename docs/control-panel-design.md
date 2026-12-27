@@ -3922,3 +3922,25 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
   - **测试缺口补齐（`CI-F03`、`CI-F05`、`CI-F06`）**：
     - `Features/EyeCare/BrightnessRhythm.cs`、`verify.ps1`：抽取 `RiseAt`/`ComputeTarget` 供生产与 `VerifyBrightnessRhythm` 共用（`CI-F03`）；`BiosColorCalibration` 第 7 项移除夹具内自删 `source` 以真测 `finally` 清理（`CI-F05`）；`AmdAdlWhitePoint.ProbeDiagnostics` 反射测试补齐 `_available` 字段（`CI-F06`）。
 - **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 39 个套件（含新增 `Batch8AuditFixes`）通过。跨账户 UAC 授权/卸载、禁用计划任务上 `task.Run` 抛错 vs 静默丢弃、WMI `ConnectionOptions.Timeout` 对 `Connect()` 的实际约束及真机 `HID`/`RPC` 异常路径均待实机复测。
+
+## 147. 审计修复第 9 批：附录 C 文档与规则全量对齐
+
+- **背景**：完成 `verification/code-audit-2026-12-27/FIX_PLAN.md` 附录 C 全部对齐项与 §0 三项文档决策；按本文件既有惯例，不回改旧章节历史正文，统一由本节声明最新权威契约（代码变更见 `§139`–`§146`）。
+- **规则与 README 对齐**：
+  - **`AGENTS.md`（决策 0.1 = A / `CC2-01`）**：将「仅根本未取走时回退 UAC」更新为现行行为：`task.Run` 后 15 s 未取走不再回退 UAC，原子撤槽成功提示「未取走已取消」，槽位已空则抛 `HardwareCommandUnconfirmedException`（「可能仍在应用」）；仅 `task.Run` 之前失败/未启动时回退 UAC。
+  - **三份 README（决策 0.3 = A / `CSB-02`）**：在「关于管理员权限 / Administrator rights / Права администратора」补充便携版放置建议——由于计划任务按 exe 完整路径绑定且提权运行，建议置于仅本人可写的固定目录，避免多人共享或下载目录；挪动/改名需重新 UAC 绑定。
+  - **`Features/Battery/ProtectionMenu.cs`（`BC-PROT-03`）**：统一三语提示为「下次拔电或重启后自动恢复原上限」（`next unplug or reboot`）。
+- **历史章节口径修正索引（以新节为准）**：
+  - **§63 对 §97（决策 0.2）**：以 §63 为准——「响应硬件快捷键」关闭时，程序自身退出高性能模式仍照常恢复 Windows 电源模式（见 `§143`）；`FunctionHotkeysEnabled` 复核边界见 `RS-F1`/`CS-02`（`§143`）。
+  - **§82（`BP-01`/`RS-F2`/`CS-05`）**：偏好写者清单现已拆分 `--set-*`（写偏好）与 `--apply-*`（不写偏好），电池页自动路径传 `manual: false`，背光偏好代数守卫已覆盖手动写入与唤醒恢复（见 `§143`）。
+  - **§107（`IN-M01`）**：`CameraMuteController` 已移除 `CreateSubKey`，CLI 与特权端均执行 `EnsureSupported`（见 `§140`）。
+  - **§45.3 / §65（`DR-F02`/`DR-F03`）**：平台畸形 JSON/业务错误及支持站缺失节点/零行均判不完整，行级绿色「已更新」仅依据 `AnsweredComponentIds`（见 `§142`）。
+  - **§77（`CT-F03`）与 §51.2 / §78（`CT-F05`）**：强调色实底含形状的既有例外与 `HourStepper` 边框缩放口径以 `§141` 为准。
+  - **§3 / §40.3（`MPI-02`）与 `HelperApplicationContext` 替换位置（`MPI-04`）**：切回概览重新判定新鲜度并重读，重建窗口保持原屏与停靠语义（见 `§139`/`§141`）。
+  - **§100（`DI-E2`、`CC2-01`）**：`BrightnessRhythm` 写前重读亮度且 `Stop`/`Dispose` 等 `_tickDone` 收敛并复核代数（见 `§144`）；未取走取消文案见 `§146`。
+  - **§130 / §134（`HB-F01`/`HB-F02`/`HB-F06`/`DI-E4`/`DI-E6`/`DI-E8`）**：Intel 3D/1D LUT、GammaRamp 与 AMD ADL 现均校验恢复/回读结果，失败保留待恢复状态并报错（见 `§144`）。
+  - **§49 / §94（`SV-F01`/`SV-F03`/`SV-F04`）**：卸载清理前/提权端（退出码 `3`）/提权后/最终删除四处均复查在途硬件命令（含 UAC 回退与 `RunLock`）、自更新与驱动传输（见 `§142`/`§146`）。
+  - **§109（`SV-F05`）**：自检成功分支关联 ICC 文件名已复用 `FilterHonorIccNames` 白名单脱敏（见 `§145`）。
+  - **§133 / §136（`CC2-02`）**：DTS:X Ultra 5 s 写入超时改映射为 `Busy`（尚未确认），完成后发 `DtsWriteCompleted` 供页面对账（见 `§145`）。
+  - **覆盖断言口径（`CI-F03`、`CI-F05`、`CI-F06`）**：`VerifyBrightnessRhythm` 现调用生产 `RiseAt`/`ComputeTarget`；`BiosColorCalibration` 第 7 项真测 `finally` 删除 `.tmp`；`AmdAdlWhitePoint.ProbeDiagnostics` 反射测试现覆盖 `_available`（见 `§146`）。
+- **验证边界**：纯文档与文案变更未改动运行时逻辑；按仓库规范保留历史 `RELEASE_NOTES.md`（已发布 `v3.1.0`）与 `.csproj` `<Version>` 不变，下一发版时再统一汇总。
