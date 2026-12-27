@@ -86,6 +86,7 @@ internal static class VerifyMain
         Run("Batch4AuditFixes", VerifyBatch4AuditFixes);
         Run("Batch5AuditFixes", VerifyBatch5AuditFixes);
         Run("Batch6AuditFixes", VerifyBatch6AuditFixes);
+        Run("Batch7AuditFixes", VerifyBatch7AuditFixes);
 
         Console.WriteLine($"ALL {_passed} VERIFICATION SUITES PASSED.");
         return 0;
@@ -3225,6 +3226,224 @@ internal static class VerifyMain
         Assert(!ExternalMonitorBrightness.IsReadbackAccepted(45, 2, 0, 10), "HWD-07: coarse 0..10 rejects distant step");
         Assert(ExternalMonitorBrightness.IsReadbackAccepted(50, 50, 0, 100), "HWD-07: 0..100 exact match accepted");
         Assert(!ExternalMonitorBrightness.IsReadbackAccepted(50, 45, 0, 100), "HWD-07: 0..100 5% error rejected");
+    }
+
+    private static void VerifyBatch7AuditFixes()
+    {
+        // CC2-03: tray schedule outcome formatting distinguishes Busy, Declined, and Failed.
+        var busyText = BacklightScheduleService.FormatMenuOutcome(HardwareApplyOutcome.Busy, null);
+        var declinedText = BacklightScheduleService.FormatMenuOutcome(HardwareApplyOutcome.Declined, null);
+        var failedText = BacklightScheduleService.FormatMenuOutcome(HardwareApplyOutcome.Failed, "exit 1");
+        Assert(!string.IsNullOrWhiteSpace(busyText) && !string.IsNullOrWhiteSpace(declinedText) && failedText.Contains("exit 1"),
+            "CC2-03: schedule menu outcomes produce distinct non-empty text");
+        Assert(!string.Equals(busyText, declinedText, StringComparison.Ordinal)
+            && !string.Equals(busyText, failedText, StringComparison.Ordinal),
+            "CC2-03: Busy text differs from Declined and Failed");
+
+        // CC2-02 & DI-A1: timeouts map to Busy (unconfirmed), not deterministic rejection, and microphone single-flight rejects re-entry.
+        var (dtsTimeoutOutcome, dtsTimeoutError) = AudioController.MapDtsWriteException(new TimeoutException());
+        AssertEqual(dtsTimeoutOutcome, HardwareApplyOutcome.Busy, "CC2-02: DTS timeout maps to Busy");
+        Assert(dtsTimeoutError is not null && !dtsTimeoutError.Contains("did not accept", StringComparison.OrdinalIgnoreCase)
+            && !dtsTimeoutError.Contains("没有接受", StringComparison.Ordinal),
+            "CC2-02: DTS timeout wording does not claim rejection");
+        var (dtsFailOutcome, _) = AudioController.MapDtsWriteException(new InvalidOperationException("boom"));
+        AssertEqual(dtsFailOutcome, HardwareApplyOutcome.Failed, "CC2-02: DTS non-timeout exception maps to Failed");
+
+        var (micTimeoutOutcome, _) = AudioController.MapMicrophoneWriteException(new TimeoutException());
+        AssertEqual(micTimeoutOutcome, HardwareApplyOutcome.Busy, "DI-A1: mic timeout maps to Busy");
+        var (micFailOutcome, _) = AudioController.MapMicrophoneWriteException(new InvalidOperationException("boom"));
+        AssertEqual(micFailOutcome, HardwareApplyOutcome.Failed, "DI-A1: mic non-timeout maps to Failed");
+
+        Assert(AudioController.TryBeginMicrophoneWrite(), "DI-A1: first mic write acquires single-flight");
+        try
+        {
+            Assert(!AudioController.TryBeginMicrophoneWrite(), "DI-A1: concurrent mic write rejected while active");
+        }
+        finally
+        {
+            AudioController.EndMicrophoneWrite();
+        }
+        Assert(AudioController.TryBeginMicrophoneWrite(), "DI-A1: mic single-flight released after end");
+        AudioController.EndMicrophoneWrite();
+
+        // HB-F09: stale background probe results dropped when active probe ID has advanced.
+        Assert(MicrophoneSceneController.ShouldAcceptProbeResult(2, 2, MicrophoneBackendKind.None),
+            "HB-F09: active probe accepted when cache empty");
+        Assert(!MicrophoneSceneController.ShouldAcceptProbeResult(1, 2, MicrophoneBackendKind.None),
+            "HB-F09: stale probe rejected");
+        Assert(MicrophoneSceneController.ShouldAcceptProbeResult(0, 2, MicrophoneBackendKind.None),
+            "HB-F09: direct probe (0) accepted when cache empty");
+        Assert(!MicrophoneSceneController.ShouldAcceptProbeResult(2, 2, MicrophoneBackendKind.RealtekCom),
+            "HB-F09: probe rejected when cache already populated");
+
+        // HB-F10: Elevoc non-radio states do not parse to a scene.
+        Assert(!SenaryElevocRpc.TryParseMode("{\"Content\":{\"mode\":\"special\"}}", out _),
+            "HB-F10: Elevoc special mode is not a radio scene");
+        Assert(!SenaryElevocRpc.TryParseMode("{\"Content\":{\"mode\":\"voiceid\"}}", out _),
+            "HB-F10: Elevoc voiceid mode is not a radio scene");
+
+        // HB-F11: self-test backend reconciliation keeps cache consistent with Read/Write.
+        AssertEqual(MicrophoneSceneController.ReconcileSelfTestBackend(
+                MicrophoneBackendKind.ForteMediaRpc, MicrophoneBackendKind.None, out var keepFlag),
+            MicrophoneBackendKind.ForteMediaRpc, "HB-F11: failed re-probe keeps cached backend");
+        Assert(!keepFlag, "HB-F11: failed re-probe does not replace cache");
+        AssertEqual(MicrophoneSceneController.ReconcileSelfTestBackend(
+                MicrophoneBackendKind.ForteMediaRpc, MicrophoneBackendKind.RealtekCom, out var replaceFlag),
+            MicrophoneBackendKind.RealtekCom, "HB-F11: new backend replaces cached backend");
+        Assert(replaceFlag, "HB-F11: new backend marks cache replacement");
+        AssertEqual(MicrophoneSceneController.ReconcileSelfTestBackend(
+                MicrophoneBackendKind.RealtekCom, MicrophoneBackendKind.RealtekCom, out var sameFlag),
+            MicrophoneBackendKind.RealtekCom, "HB-F11: matching backend stays same");
+        Assert(!sameFlag, "HB-F11: matching backend does not churn cache");
+
+        // HB-F14: Histen + Awinic write rolls back Histen when Awinic fails, or logs partial commit.
+        var histenWrites = new List<int>();
+        var awinicWrites = new List<int>();
+        var logs = new List<string>();
+        var rollbackThrew = false;
+        try
+        {
+            SpeakerEffectController.WriteHistenWithAwinic(
+                previousHisten: 1, value: 3, syncAwinic: true,
+                writeHisten: histenWrites.Add,
+                writeAwinic: _ => throw new InvalidOperationException("awinic fail"),
+                logError: logs.Add);
+        }
+        catch (PrivilegedCommandException) { rollbackThrew = true; }
+        Assert(rollbackThrew, "HB-F14: Awinic failure throws PrivilegedCommandException");
+        Assert(histenWrites.SequenceEqual([3, 1]), "HB-F14: Histen rolled back to previous value 1");
+        Assert(logs.Any(l => l.Contains("rolled back", StringComparison.OrdinalIgnoreCase)),
+            "HB-F14: rollback logged");
+
+        histenWrites.Clear();
+        logs.Clear();
+        var partialThrew = false;
+        try
+        {
+            SpeakerEffectController.WriteHistenWithAwinic(
+                previousHisten: null, value: 3, syncAwinic: true,
+                writeHisten: histenWrites.Add,
+                writeAwinic: _ => throw new InvalidOperationException("awinic fail"),
+                logError: logs.Add);
+        }
+        catch (PrivilegedCommandException) { partialThrew = true; }
+        Assert(partialThrew && histenWrites.SequenceEqual([3]), "HB-F14: no previous value skips rollback");
+        Assert(logs.Any(l => l.Contains("partial commit", StringComparison.OrdinalIgnoreCase)),
+            "HB-F14: partial commit logged");
+
+        histenWrites.Clear();
+        awinicWrites.Clear();
+        SpeakerEffectController.WriteHistenWithAwinic(
+            previousHisten: 1, value: 2, syncAwinic: true,
+            writeHisten: histenWrites.Add,
+            writeAwinic: awinicWrites.Add,
+            logError: logs.Add);
+        Assert(histenWrites.SequenceEqual([2]) && awinicWrites.SequenceEqual([2]),
+            "HB-F14: success writes both keys once");
+
+        // HB-F15: RecordConfirmedProfile restores availability after NotReady/Stopped.
+        var stateField = typeof(DtsAudioRpc).GetField("_state", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        var previousDtsState = stateField.GetValue(null);
+        var eventCount = 0;
+        Action dtsHandler = () => eventCount++;
+        DtsAudioRpc.BackendResolved += dtsHandler;
+        try
+        {
+            var notReady = DtsAudioRpc.ApplyProbeOutcome(
+                new DtsAvailabilityState(false, true, false, AudioProfile.Music, "ready", 0),
+                DtsProbeOutcome.NotReady, "not ready", null, 1000);
+            Assert(!notReady.Available, "HB-F15: NotReady clears Available");
+            stateField.SetValue(null, notReady);
+            DtsAudioRpc.RecordConfirmedProfile(AudioProfile.Movie);
+            Assert(DtsAudioRpc.IsConfirmedAvailable, "HB-F15: RecordConfirmedProfile restores Available");
+            AssertEqual(DtsAudioRpc.CachedProfile, (AudioProfile?)AudioProfile.Movie,
+                "HB-F15: RecordConfirmedProfile stores new profile");
+            AssertEqual(eventCount, 1, "HB-F15: NotReady -> confirmed transition raises BackendResolved once");
+            DtsAudioRpc.RecordConfirmedProfile(AudioProfile.Game);
+            AssertEqual(eventCount, 1, "HB-F15: already-available update does not re-raise BackendResolved");
+        }
+        finally
+        {
+            DtsAudioRpc.BackendResolved -= dtsHandler;
+            stateField.SetValue(null, previousDtsState);
+        }
+
+        // SV-F05: associated ICC name on success branch passes OEM whitelist.
+        AssertEqual(HardwareSelfTestService.FormatAssociatedIccForReport(null), "none", "SV-F05: null ICC -> none");
+        AssertEqual(HardwareSelfTestService.FormatAssociatedIccForReport("HonorNative.icc"), "HonorNative.icc",
+            "SV-F05: OEM ICC allowed");
+        AssertEqual(HardwareSelfTestService.FormatAssociatedIccForReport(@"C:\Windows\System32\spool\drivers\color\John_Doe_SN123456.icc"),
+            "custom (name redacted)", "SV-F05: personal ICC redacted");
+
+        // SV-F06: hung probe times out cleanly without throwing.
+        using var hangGate = new ManualResetEventSlim(false);
+        try
+        {
+            var _ = HardwareSelfTestService.SafeCallWithTimeout(() =>
+            {
+                hangGate.Wait(TimeSpan.FromSeconds(2));
+                return 42;
+            }, TimeSpan.FromMilliseconds(100), out var timedOut, out var probeErr);
+            Assert(timedOut && probeErr == "probe timed out", "SV-F06: hung probe reports timeout");
+        }
+        finally
+        {
+            hangGate.Set();
+        }
+
+        // SV-F07: atomic report write leaves no temp file (generation 0 skips when active generation != 0).
+        var stDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "HonorSelfTest_" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(stDir);
+        try
+        {
+            var stPath = System.IO.Path.Combine(stDir, "report.txt");
+            HardwareSelfTestService.WriteReportAtomically(stPath, "stale", generation: -1);
+            Assert(!System.IO.File.Exists(stPath), "SV-F07: stale generation does not overwrite report");
+            HardwareSelfTestService.WriteReportAtomically(stPath, "current", generation: 0);
+            AssertEqual(System.IO.File.ReadAllText(stPath), "current", "SV-F07: current generation writes report");
+            AssertEqual(System.IO.Directory.GetFiles(stDir, "*.tmp").Length, 0, "SV-F07: temp file cleaned up");
+        }
+        finally
+        {
+            try { System.IO.Directory.Delete(stDir, recursive: true); } catch { }
+        }
+
+        // SV-F02: only confirmed absent (queryOk=true, null) or Stopped counts as settled stopped.
+        Assert(HonorServicesController.IsServiceSettledStopped(queryOk: true, null), "SV-F02: absent service is settled stopped");
+        Assert(HonorServicesController.IsServiceSettledStopped(queryOk: true, System.ServiceProcess.ServiceControllerStatus.Stopped),
+            "SV-F02: Stopped is settled stopped");
+        Assert(!HonorServicesController.IsServiceSettledStopped(queryOk: false, null),
+            "SV-F02: SCM query error is not settled stopped");
+        Assert(!HonorServicesController.IsServiceSettledStopped(queryOk: true, System.ServiceProcess.ServiceControllerStatus.StopPending),
+            "SV-F02: StopPending is not settled stopped");
+        Assert(!HonorServicesController.IsServiceSettledStopped(queryOk: true, System.ServiceProcess.ServiceControllerStatus.Running),
+            "SV-F02: Running is not settled stopped");
+
+        // SV-F08: WallpaperSync respects requireEnabled gate inside lock.
+        Assert(!WallpaperSync.ShouldApplyWallpaper(requireEnabled: true, syncEnabled: false),
+            "SV-F08: disabled sync skips required apply");
+        Assert(WallpaperSync.ShouldApplyWallpaper(requireEnabled: true, syncEnabled: true),
+            "SV-F08: enabled sync permits apply");
+        Assert(WallpaperSync.ShouldApplyWallpaper(requireEnabled: false, syncEnabled: false),
+            "SV-F08: explicit unchecked call still permitted");
+
+        // SV-F10: fallback PID matching rejects recycled PIDs.
+        var t0 = new DateTime(2026, 12, 27, 10, 0, 0, DateTimeKind.Utc);
+        var pidMap = new Dictionary<int, DateTime?> { [100] = t0, [200] = null };
+        var roots = new[] { @"C:\Program Files\HONOR\QAX" };
+        var names = new[] { "QaxEngManager" };
+        Assert(HonorServicesController.IsFallbackPidMatch(100, t0, "other", null, pidMap, names, roots),
+            "SV-F10: exact PID + start time matches");
+        Assert(!HonorServicesController.IsFallbackPidMatch(100, t0.AddSeconds(5), "QaxEngManager", null, pidMap, names, roots),
+            "SV-F10: mismatched start time rejects recycled PID even with same name");
+        Assert(!HonorServicesController.IsFallbackPidMatch(200, t0, "notepad", @"C:\Windows\notepad.exe", pidMap, names, roots),
+            "SV-F10: unreadable captured start time rejects unrelated process");
+        Assert(HonorServicesController.IsFallbackPidMatch(200, null, "QaxEngManager", null, pidMap, names, roots),
+            "SV-F10: unreadable start time matches known QiAnXin name");
+        Assert(HonorServicesController.IsFallbackPidMatch(200, null, "engine", @"C:\Program Files\HONOR\QAX\engine.exe", pidMap, names, roots),
+            "SV-F10: unreadable start time matches path under root");
+        Assert(!HonorServicesController.IsFallbackPidMatch(999, t0, "QaxEngManager", null, pidMap, names, roots),
+            "SV-F10: unknown PID rejected");
     }
 }
 '@
