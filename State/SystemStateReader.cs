@@ -54,11 +54,29 @@ internal sealed class SystemStateReader
     private uint? _lastActiveInterface;
 
     private long _lastTimestamp;
+    private const long MaxBaselineGapMilliseconds = 5_000;
+
+    internal static bool ShouldResetForGap(long elapsedMs, long maxIntervalMs = MaxBaselineGapMilliseconds)
+        => elapsedMs > maxIntervalMs;
+
+    /// <summary>Clears rate baselines so the first sample of a new visible session starts fresh.</summary>
+    internal void ResetBaselines()
+    {
+        _hasCpuBaseline = false;
+        _hasNetworkBaseline = false;
+        _lastActiveInterface = null;
+        _lastTimestamp = 0;
+    }
 
     internal SystemState Read()
     {
         var now = Environment.TickCount64;
         var elapsed = _lastTimestamp == 0 ? 0 : now - _lastTimestamp;
+        if (ShouldResetForGap(elapsed))
+        {
+            ResetBaselines();
+            elapsed = 0;
+        }
         _lastTimestamp = now;
 
         var disk = ReadSystemDrive();
@@ -305,6 +323,9 @@ internal static class SystemSensors
     private static readonly SystemStateReader Reader = new();
 
     internal static SystemState Current { get; private set; } = SystemState.Empty;
+
+    /// <summary>Resets rate baselines at the start of a new visible sampling session.</summary>
+    internal static void ResetBaselines() => Reader.ResetBaselines();
 
     /// <summary>Samples again and stores the result. Must be called on the UI thread.</summary>
     internal static SystemState Refresh()

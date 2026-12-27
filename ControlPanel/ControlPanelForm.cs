@@ -47,7 +47,7 @@ internal enum PanelPageKind
 /// </summary>
 internal sealed class ControlPanelForm : Form
 {
-    private sealed record NavEntry(string Title, Func<ControlPanelPage> Factory);
+    private sealed record NavEntry(PanelPageKind Kind, string Title, Func<ControlPanelPage> Factory);
 
     private enum SlidePhase
     {
@@ -75,7 +75,7 @@ internal sealed class ControlPanelForm : Form
     private readonly Action _performanceModeChanged;
     private readonly Action _requestSensorRefresh;
     private readonly Action<string, PanelIcon?> _notify;
-    private readonly Action<int, int> _reopen;
+    private readonly Action<PanelPageKind, int, Screen?> _reopen;
     // Ends the tray: the uninstall card is the only place on the panel that does it, and it
     // keeps the way out of the process in the context that owns it.
     private readonly Action _exitApplication;
@@ -132,6 +132,8 @@ internal sealed class ControlPanelForm : Form
     // Set only right before the close that must happen without the slide: the animation
     // itself closes the window at the end, and the rebuild path replaces it at once.
     private bool _closeAllowed;
+    private bool _sensorsFinishedPending;
+    private bool _sensorsFinishedSucceeded;
     // Bounds captured when the user resets the floating window position, so closing the
     // panel without moving or resizing it afterwards does not write the old bounds back.
     private Rectangle? _boundsAtReset;
@@ -147,8 +149,9 @@ internal sealed class ControlPanelForm : Form
         Action performanceModeChanged,
         Action requestSensorRefresh,
         Action<string, PanelIcon?> notify,
-        Action<int, int> reopen,
-        Action exitApplication)
+        Action<PanelPageKind, int, Screen?> reopen,
+        Action exitApplication,
+        Screen? preferredScreen = null)
     {
         _schedule = schedule;
         _eyeCare = eyeCare;
@@ -179,7 +182,7 @@ internal sealed class ControlPanelForm : Form
         var saved = _docked ? null : RestoreSavedBounds();
         var screen = saved is { } remembered
             ? Screen.FromPoint(new Point(remembered.Left + remembered.Width / 2, remembered.Top + remembered.Height / 2))
-            : Screen.FromPoint(Cursor.Position);
+            : (preferredScreen ?? Screen.FromPoint(Cursor.Position));
         _scale = WindowDpi.ScaleOf(screen) ?? WindowDpi.ScaleOf(this);
         // On a small screen with a high scale, the design size of 760×470 may not
         // fit in physical pixels: the window must not open past the edge. A docked panel
@@ -240,12 +243,9 @@ internal sealed class ControlPanelForm : Form
         else if (saved is { } restored)
         {
             StartPosition = FormStartPosition.Manual;
-            Location = restored.Location;
-            // The remembered size belongs to the person: it used to be capped by the design
-            // size, which quietly snapped a floating window made taller than 470 back to 470
-            // on the next open. RestoreSavedBounds has already pulled it inside the working
-            // area, and MinimumSize still guards the lower bound.
-            Size = restored.Size;
+            // Apply MinimumSize together with working-area clamping so a DPI increase that
+            // raises MinimumSize above the saved size never pushes the close button off screen.
+            Bounds = ClampBoundsToWorkingArea(restored, MinimumSize, workingArea);
         }
         else
         {
@@ -332,6 +332,15 @@ internal sealed class ControlPanelForm : Form
         bounds.X = Math.Min(Math.Max(bounds.X, area.Left), area.Right - bounds.Width);
         bounds.Y = Math.Min(Math.Max(bounds.Y, area.Top), area.Bottom - bounds.Height);
         return bounds;
+    }
+
+    internal static Rectangle ClampBoundsToWorkingArea(Rectangle desired, Size minimumSize, Rectangle workingArea)
+    {
+        var width = Math.Min(Math.Max(desired.Width, minimumSize.Width), workingArea.Width);
+        var height = Math.Min(Math.Max(desired.Height, minimumSize.Height), workingArea.Height);
+        var x = Math.Clamp(desired.X, workingArea.Left, Math.Max(workingArea.Left, workingArea.Right - width));
+        var y = Math.Clamp(desired.Y, workingArea.Top, Math.Max(workingArea.Top, workingArea.Bottom - height));
+        return new Rectangle(x, y, width, height);
     }
 
     internal static Rectangle DefaultFloatingBounds(Rectangle workingArea, float scale)
@@ -659,6 +668,15 @@ internal sealed class ControlPanelForm : Form
 
         // The panel is in place and clear of the taskbar: the remembered choice applies again.
         ResumeTopMost();
+        if (_sensorsFinishedPending)
+        {
+            var succeeded = _sensorsFinishedSucceeded;
+            _sensorsFinishedPending = false;
+            _sensorsFinishedSucceeded = false;
+            _refreshWhenSettled = false;
+            NotifySensorsFinished(succeeded);
+            return;
+        }
         if (_refreshWhenSettled)
         {
             _refreshWhenSettled = false;
@@ -990,6 +1008,14 @@ internal sealed class ControlPanelForm : Form
         if (IsDisposed)
             return;
 
+        if (IsSliding)
+        {
+            _sensorsFinishedPending = true;
+            _sensorsFinishedSucceeded |= succeeded;
+            _refreshWhenSettled = true;
+            return;
+        }
+
         if (_pages.Count > 0 && _pages[0] is OverviewPage overview)
             overview.OnSensorsFinished(succeeded);
         if (_selected > 0)
@@ -1059,7 +1085,7 @@ internal sealed class ControlPanelForm : Form
         Func<ControlPanelPage> factory)
     {
         var index = _entries.Count;
-        _entries.Add(new NavEntry(L.T(russian, english, chinese), factory));
+        _entries.Add(new NavEntry(kind, L.T(russian, english, chinese), factory));
         _pages.Add(null);
         _pageIndices[kind] = index;
 
@@ -1415,13 +1441,16 @@ internal sealed class ControlPanelForm : Form
     internal static bool CanRunPendingReopen(bool disposed, bool hiding, bool closeAllowed, bool visible)
         => !disposed && !hiding && !closeAllowed && visible;
 
-    private void BeginRebuild(int? targetIndex = null)
+    private void BeginRebuild(PanelPageKind? targetKind = null)
     {
         if (IsDisposed || _reopenPending)
             return;
 
         _reopenPending = true;
-        var index = targetIndex ?? Math.Max(0, _selected);
+        var kind = targetKind ?? (_selected >= 0 && _selected < _entries.Count
+            ? _entries[_selected].Kind
+            : PanelPageKind.Overview);
+        var targetScreen = IsHandleCreated ? Screen.FromHandle(Handle) : Screen.FromControl(this);
         var scrollOffset = _selected >= 0 && _pages[_selected] is { } page
             ? -page.AutoScrollPosition.Y
             : 0;
@@ -1432,7 +1461,7 @@ internal sealed class ControlPanelForm : Form
                 _reopenPending = false;
                 if (!CanRunPendingReopen(IsDisposed, IsHiding, _closeAllowed, Visible))
                     return;
-                _reopen(index, scrollOffset);
+                _reopen(kind, scrollOffset, targetScreen);
             });
         }
         catch (InvalidOperationException)
@@ -1533,8 +1562,10 @@ internal sealed class ControlPanelForm : Form
         // is missing or an already created AudioPage lacks the newly discovered card.
         if (!_hasAudioNav)
         {
-            var targetIndex = _selected >= _audioNavInsertIndex ? _selected + 1 : _selected;
-            BeginRebuild(targetIndex);
+            var currentKind = _selected >= 0 && _selected < _entries.Count
+                ? _entries[_selected].Kind
+                : PanelPageKind.Overview;
+            BeginRebuild(currentKind);
             return;
         }
 
@@ -1695,6 +1726,12 @@ internal sealed class ControlPanelForm : Form
     {
         if (IsDisposed || _selected < 0)
             return;
+
+        if (IsSliding)
+        {
+            _refreshWhenSettled = true;
+            return;
+        }
 
         _pages[_selected]?.RefreshState();
         if (_selected != 0)

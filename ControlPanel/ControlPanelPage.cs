@@ -111,6 +111,7 @@ internal abstract class ControlPanelPage : Panel
             Text = title,
             Font = AppTheme.TitleFont,
             AutoSize = true,
+            UseMnemonic = false,
             ForeColor = AppTheme.Foreground,
             Location = Point.Empty,
             Margin = Padding.Empty
@@ -122,6 +123,7 @@ internal abstract class ControlPanelPage : Panel
             {
                 Text = subtitle,
                 Font = AppTheme.LegendFont,
+                UseMnemonic = false,
                 ForeColor = AppTheme.Muted,
                 BackColor = AppTheme.Background,
                 AutoSize = false,
@@ -246,6 +248,7 @@ internal abstract class ControlPanelPage : Panel
             Text = title,
             Font = AppTheme.SectionFont,
             AutoSize = true,
+            UseMnemonic = false,
             ForeColor = AppTheme.Foreground,
             BackColor = AppTheme.Card,
             Margin = Padding.Empty
@@ -499,6 +502,7 @@ internal abstract class ControlPanelPage : Panel
     {
         Text = text,
         Font = AppTheme.LegendBoldFont,
+        UseMnemonic = false,
         ForeColor = AppTheme.Muted,
         BackColor = AppTheme.Card,
         AutoSize = false,

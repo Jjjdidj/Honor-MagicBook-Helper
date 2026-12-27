@@ -60,6 +60,8 @@ internal sealed class HelperApplicationContext : ApplicationContext
     // Negative values, so that soon after system boot, when
     // TickCount64 is still small, the first sensor poll and the first display wake
     // do not fall under their own suppression intervals.
+    private const int ErrorNotificationIntervalMilliseconds = 30_000;
+    private long _lastErrorNotification = -ErrorNotificationIntervalMilliseconds;
     private long _lastSensorRefresh = -SensorRefreshIntervalMilliseconds;
     private long _suppressBacklightEventsUntil;
     private int _backlightUserChangeGeneration;
@@ -166,7 +168,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
         _deviceChangeTimer.Tick += OnDeviceChangeTimerTick;
 
         _touchpadService = new TouchpadBrightnessService(
-            ShowError,
+            ReportVisibleError,
             ToggleControlPanelFromTouchpad,
             HandleTouchpadWindowCorner,
             delta => _externalBrightness.StepAllIfSynced(delta),
@@ -309,7 +311,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
         catch (Exception exception)
         {
             AppLog.Error("Could not start HONOR WMI event monitoring", exception);
-            ShowError(L.T(
+            ReportVisibleError(L.T(
                 $"Не удалось отслеживать Fn+P: {exception.Message}",
                 $"Failed to monitor Fn+P: {exception.Message}",
                 $"无法注册 Fn+P 监听：{exception.Message}"));
@@ -758,7 +760,12 @@ internal sealed class HelperApplicationContext : ApplicationContext
         return menu;
     }
 
-    private ControlPanelForm ShowControlPanel(int pageIndex = 0, bool animate = true, int scrollOffset = 0)
+    private ControlPanelForm ShowControlPanel(
+        int pageIndex = 0,
+        bool animate = true,
+        int scrollOffset = 0,
+        PanelPageKind? pageKind = null,
+        Screen? preferredScreen = null)
     {
         var form = Application.OpenForms.OfType<ControlPanelForm>().FirstOrDefault();
         if (form is null || form.IsDisposed)
@@ -787,21 +794,25 @@ internal sealed class HelperApplicationContext : ApplicationContext
                 (title, icon) => ShowNotification(title, icon),
                 // A language or theme change closes the window and rebuilds it from the
                 // same factories, so the new controls read the new strings and colors. It is
-                // not a dismissal: the replacement appears where the old one stood.
-                (index, offset) =>
+                // not a dismissal: the replacement appears on the same screen and page kind.
+                (kind, offset, screen) =>
                 {
                     Application.OpenForms.OfType<ControlPanelForm>().FirstOrDefault()?.CloseWithoutAnimation();
-                    ShowControlPanel(index, animate: false, scrollOffset: offset);
+                    ShowControlPanel(animate: false, scrollOffset: offset, pageKind: kind, preferredScreen: screen);
                 },
                 // The uninstall card is the only thing on the panel that ends the tray. The
                 // window is not closed first: the process is leaving in a moment, and closing
                 // it would store its bounds in the settings key that is about to be deleted.
-                ExitThread);
+                ExitThread,
+                preferredScreen);
             // The page is built and laid out while the window is still below the screen edge,
             // and the first paint is forced before the clock starts: building a page and
             // painting a window that has never been on screen both take longer than a frame,
             // and paying for them inside the animation is what made the first movement late.
-            form.SelectPage(pageIndex);
+            var resolvedIndex = pageKind is { } targetKind && form.PageIndex(targetKind) is >= 0 and var mapped
+                ? mapped
+                : pageIndex;
+            form.SelectPage(resolvedIndex);
             Interlocked.Increment(ref _openWindowCount);
             form.FormClosed += (_, _) =>
             {
@@ -1007,12 +1018,33 @@ internal sealed class HelperApplicationContext : ApplicationContext
         }
     }
 
-    private void ShowError(string message)
+    private void LogError(string message)
     {
         if (_disposed)
             return;
 
         AppLog.Error(message);
+    }
+
+    private void ReportVisibleError(string message)
+    {
+        if (_disposed)
+            return;
+
+        AppLog.Error(message);
+        var now = Environment.TickCount64;
+        var last = Interlocked.Read(ref _lastErrorNotification);
+        if (now - last < ErrorNotificationIntervalMilliseconds)
+            return;
+
+        if (Interlocked.CompareExchange(ref _lastErrorNotification, now, last) != last)
+            return;
+
+        PostOnUiThread(() =>
+        {
+            if (!_disposed)
+                ShowNotification(message);
+        });
     }
 
     private async void ApplyPowerModeChange(bool enabled)
@@ -1053,7 +1085,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             // The person enabled the mode themselves with the Fn+P keys, so one UAC request
             // is acceptable here - but not after they have already declined.
             await DisablePerformanceModeAsync(Elevation.UnlessDeclined);
-            ShowError(reason);
+            LogError(reason);
             // The refusal is visible too: otherwise the key silently does nothing.
             ShowNotification(reason);
             return;

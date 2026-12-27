@@ -616,6 +616,9 @@ internal sealed class OverviewPage : ControlPanelPage
 
         try
         {
+            // Begin a fresh visible session so the first sample establishes new baselines
+            // instead of averaging CPU load or network rate across the whole hidden interval.
+            SystemSensors.ResetBaselines();
             SystemSensors.Refresh();
         }
         catch (Exception exception)

@@ -27,6 +27,7 @@ internal sealed class FadingLabel : Label
 
     internal FadingLabel()
     {
+        UseMnemonic = false;
         _timer.Tick += OnTick;
     }
 
