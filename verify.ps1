@@ -25,7 +25,7 @@ try {
   </ItemGroup>
   <ItemGroup>
     <Compile Include="VerifyMain.cs" />
-    <Compile Include="$root\**\*.cs" Exclude="$root\obj\**\*;$root\bin\**\*;$root\reverse_work\**\*" />
+    <Compile Include="$root\**\*.cs" Exclude="$root\obj\**\*;$root\bin\**\*;$root\reverse_work\**\*;$root\media_work\**\*" />
   </ItemGroup>
 </Project>
 "@
@@ -80,6 +80,7 @@ internal static class VerifyMain
         Run("ForteMediaMicrophoneBackend", VerifyForteMediaMicrophoneBackend);
         Run("SpeakerEffectBackends", VerifySpeakerEffectBackends);
         Run("BiosColorCalibration", VerifyBiosColorCalibration);
+        Run("Batch1AuditFixes", VerifyBatch1AuditFixes);
 
         Console.WriteLine($"ALL {_passed} VERIFICATION SUITES PASSED.");
         return 0;
@@ -2566,6 +2567,96 @@ internal static class VerifyMain
         }
 
         DisplayColorProfile.InvalidateCache();
+    }
+
+    private static void VerifyBatch1AuditFixes()
+    {
+        // CI-F01: untracked media_work scripts must never be compiled into the app or verify assembly.
+        Assert(typeof(Program).Assembly.GetType("DshRec") is null, "media_work DshRec type must not be compiled");
+
+        // PH-01: BatteryReport accepts only the canonical output path.
+        var allowed = BatteryReport.OutputPath;
+        Assert(BatteryReport.IsAllowedOutputPath(allowed), "Exact BatteryReport.OutputPath allowed");
+        Assert(BatteryReport.IsAllowedOutputPath(allowed.ToUpperInvariant()), "Case-insensitive canonical path allowed");
+        Assert(!BatteryReport.IsAllowedOutputPath(null), "Null report path rejected");
+        Assert(!BatteryReport.IsAllowedOutputPath(""), "Empty report path rejected");
+        Assert(!BatteryReport.IsAllowedOutputPath("battery-report.html"), "Relative report path rejected");
+        Assert(!BatteryReport.IsAllowedOutputPath(@"C:\Windows\Temp\evil.html"), "Foreign report path rejected");
+        Assert(!BatteryReport.IsAllowedOutputPath(@"\\?\" + allowed), "Extended-length device path rejected");
+        Assert(!BatteryReport.IsAllowedOutputPath(@"\\.\pipe\test"), "Device pipe path rejected");
+        var badPathThrew = false;
+        try { BatteryReport.Write(@"C:\Windows\Temp\evil-honor-report.html"); }
+        catch (InvalidOperationException) { badPathThrew = true; }
+        Assert(badPathThrew, "BatteryReport.Write rejects foreign path before touching filesystem");
+
+        // PH-05 / RS-F7: Enum parsing rejects undefined numbers and comma-separated combinations.
+        Assert(PrivilegedHardware.TryParseDefined<AudioProfile>("Smart", out var parsedSmart) && parsedSmart == AudioProfile.Smart,
+            "Defined enum name accepted");
+        Assert(PrivilegedHardware.TryParseDefined<AudioProfile>("4", out var parsedCall) && parsedCall == AudioProfile.Call,
+            "Defined enum number accepted");
+        foreach (var bad in new string?[] { null, "", "5", "99", "-1", "1,2", "Smart,Movie" })
+            Assert(!PrivilegedHardware.TryParseDefined<AudioProfile>(bad, out _), $"Undefined audio profile '{bad}' rejected");
+        Assert(!PrivilegedHardware.TryParseDefined<BatteryProtectionMode>("99", out _), "Undefined battery mode rejected");
+        Assert(!PrivilegedHardware.TryParseDefined<KeyboardBacklightLevel>("1,2", out _), "Combined backlight enum rejected");
+        Assert(PrivilegedHardware.SnapshotPatchFor("--apply-battery-mode", "99") is null,
+            "SnapshotPatchFor rejects undefined battery mode");
+        var nahimicBadThrew = false;
+        try { _ = NahimicAudio.ProfileId((AudioProfile)99); }
+        catch (ArgumentOutOfRangeException) { nahimicBadThrew = true; }
+        Assert(nahimicBadThrew, "NahimicAudio.ProfileId rejects undefined enum");
+        var histenBadThrew = false;
+        try { _ = SpeakerEffectController.HistenValueFor((AudioProfile)99); }
+        catch (ArgumentOutOfRangeException) { histenBadThrew = true; }
+        Assert(histenBadThrew, "SpeakerEffectController.HistenValueFor rejects undefined enum");
+
+        // KA-05: monotonic expiration helpers are immune to wall-clock adjustments.
+        Assert(!KeepAwakeService.IsExpiredAt(999, 1_000), "Before monotonic deadline is not expired");
+        Assert(KeepAwakeService.IsExpiredAt(1_000, 1_000), "Exact monotonic deadline is expired");
+        Assert(KeepAwakeService.IsExpiredAt(1_500, 1_000), "After monotonic deadline is expired");
+        AssertEqual(KeepAwakeService.RemainingAt(true, 61_000, 1_000), TimeSpan.FromSeconds(60), "Remaining matches monotonic delta");
+        AssertEqual(KeepAwakeService.RemainingAt(true, 1_000, 2_000), TimeSpan.Zero, "Overdue remaining clamps to zero");
+        AssertEqual(KeepAwakeService.RemainingAt(true, null, 2_000), (TimeSpan?)null, "Indefinite remaining is null");
+        AssertEqual(KeepAwakeService.RemainingAt(false, 61_000, 1_000), (TimeSpan?)null, "Inactive remaining is null");
+
+        // MPI-01 / MPI-02: OverviewPage freshness uses the same 30s window and preserves non-firmware settings.
+        var now = new DateTime(2026, 12, 27, 9, 0, 0, DateTimeKind.Utc);
+        Assert(HardwareSensorSnapshot.IsFreshAt(now.AddSeconds(-29.9), now), "29.9s snapshot is fresh");
+        Assert(!HardwareSensorSnapshot.IsFreshAt(now.AddSeconds(-30), now), "30s snapshot is stale");
+        Assert(!HardwareSensorSnapshot.IsFreshAt(now.AddSeconds(1), now), "Future snapshot is stale");
+        Assert(OverviewPage.HasFreshSnapshot(true, now.AddSeconds(-10), now), "HasFreshSnapshot true inside window");
+        Assert(!OverviewPage.HasFreshSnapshot(true, now.AddSeconds(-31), now), "HasFreshSnapshot false after 30s");
+        Assert(!OverviewPage.HasFreshSnapshot(false, now, now), "HasFreshSnapshot false when flag unset");
+
+        var freshState = new DeviceState(
+            HasHardwareState: true,
+            SampledAt: now.AddSeconds(-31),
+            Backlight: KeyboardBacklightLevel.Low,
+            BatteryMode: BatteryProtectionMode.Office,
+            ChargeStart: 70,
+            ChargeEnd: 90,
+            PerformanceModeActive: true,
+            HunterModeActive: false,
+            CpuTemperature: 62,
+            BatteryTemperature: 35,
+            Fan1Rpm: 2400,
+            Fan2Rpm: 2100,
+            Fan1TargetRpm: 2500,
+            Fan2TargetRpm: 2200,
+            FnLock: FnLockMode.FunctionKeys);
+        var expiredState = OverviewPage.ExpireIfStale(freshState, now);
+        Assert(!expiredState.HasHardwareState, "Expired state clears HasHardwareState");
+        AssertEqual(expiredState.SampledAt, (DateTime?)null, "Expired state clears SampledAt");
+        AssertEqual(expiredState.CpuTemperature, (int?)null, "Expired state clears CPU temperature");
+        AssertEqual(expiredState.BatteryTemperature, (int?)null, "Expired state clears battery temperature");
+        AssertEqual(expiredState.Fan1Rpm, (int?)null, "Expired state clears fan 1 RPM");
+        AssertEqual(expiredState.Fan2Rpm, (int?)null, "Expired state clears fan 2 RPM");
+        AssertEqual(expiredState.Backlight, (KeyboardBacklightLevel?)KeyboardBacklightLevel.Low, "Expired state preserves backlight");
+        AssertEqual(expiredState.BatteryMode, (BatteryProtectionMode?)BatteryProtectionMode.Office, "Expired state preserves battery mode");
+        Assert(expiredState.PerformanceModeActive, "Expired state preserves performance mode");
+
+        // Still fresh state is returned unchanged.
+        var stillFresh = freshState with { SampledAt = now.AddSeconds(-5) };
+        AssertEqual(OverviewPage.ExpireIfStale(stillFresh, now).CpuTemperature, (int?)62, "Fresh state keeps firmware readings");
     }
 }
 '@
