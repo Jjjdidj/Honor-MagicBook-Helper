@@ -101,20 +101,20 @@ internal sealed class KeepAwakeService : IDisposable
 
     internal void Stop(string reason = "manual")
     {
-        bool wasActive;
         int generation;
         lock (_gate)
         {
-            wasActive = _active;
+            // KA-01: do not advance _stateGeneration on a redundant stop, otherwise it
+            // cancels an already-queued ES_CONTINUOUS clear from an earlier transition.
+            if (!_active)
+                return;
+
             _active = false;
             generation = ++_stateGeneration;
             _expiresAtTick = null;
             if (!_disposed)
                 _timer.Change(Timeout.Infinite, Timeout.Infinite);
         }
-
-        if (!wasActive)
-            return;
 
         ApplyExecutionState(generation);
         AppLog.Info($"Keep awake stopped ({reason})");
@@ -182,6 +182,9 @@ internal sealed class KeepAwakeService : IDisposable
             ApplyExecutionState(generation, allowDisposed: true);
     }
 
+    internal static bool ShouldEmitExpiryEffects(int capturedGeneration, int currentGeneration, bool isActive)
+        => capturedGeneration == currentGeneration && !isActive;
+
     private void OnTimerExpired(object? state)
     {
         bool wasActive;
@@ -209,6 +212,13 @@ internal sealed class KeepAwakeService : IDisposable
             return;
 
         ApplyExecutionState(generation);
+        // KA-04: skip stale log/Changed/notification if a new Start took over after unlocking.
+        bool stillExpired;
+        lock (_gate)
+            stillExpired = ShouldEmitExpiryEffects(generation, _stateGeneration, _active);
+        if (!stillExpired)
+            return;
+
         AppLog.Info("Keep awake timer expired");
         Changed?.Invoke();
         _notify(L.T(
@@ -233,10 +243,27 @@ internal sealed class KeepAwakeService : IDisposable
                 ? EsContinuous | EsSystemRequired | EsDisplayRequired
                 : EsContinuous;
             if (SetThreadExecutionState(flags) == 0)
-                AppLog.Error($"SetThreadExecutionState(0x{flags:X8}) failed");
+            {
+                var error = Marshal.GetLastWin32Error();
+                AppLog.Error($"SetThreadExecutionState(0x{flags:X8}) failed (error {error})");
+                // KA-02: roll back committed state so UI never claims an unapplied hold/release succeeded.
+                var rolledBack = false;
+                lock (_gate)
+                {
+                    if (!_disposed && generation == _stateGeneration)
+                    {
+                        _active = !active;
+                        _expiresAtTick = null;
+                        _timer.Change(Timeout.Infinite, Timeout.Infinite);
+                        rolledBack = true;
+                    }
+                }
+                if (rolledBack)
+                    Changed?.Invoke();
+            }
         });
     }
 
-    [DllImport("kernel32.dll")]
+    [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint SetThreadExecutionState(uint esFlags);
 }

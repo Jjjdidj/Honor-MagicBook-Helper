@@ -83,10 +83,12 @@ internal static class BatteryCapacityReader
         return new BatteryCapacity(design, full, cycleCount);
     }
 
+    private const uint BatteryCapacityRelativeFlag = 0x40000000;
+
     /// <summary>
     /// Parses a raw 16-byte BATTERY_STATUS buffer into charge/discharge watts (positive
     /// while charging, negative while discharging). Rejects BATTERY_UNKNOWN_RATE
-    /// (int.MinValue / 0x80000000) and implausible readings above 500 W.
+    /// (int.MinValue / 0x80000000), 0xFFFFFFFF (-1), and implausible readings above 500 W.
     /// </summary>
     internal static double? ParseBatteryStatusRate(ReadOnlySpan<byte> buffer)
     {
@@ -94,11 +96,14 @@ internal static class BatteryCapacityReader
             return null;
 
         var rate = BinaryPrimitives.ReadInt32LittleEndian(buffer.Slice(12, 4));
-        if (rate == int.MinValue || Math.Abs((long)rate) > MaxPlausibleMilliwatts)
+        if (rate is int.MinValue or -1 || Math.Abs((long)rate) > MaxPlausibleMilliwatts)
             return null;
 
         return rate / 1000.0;
     }
+
+    internal static bool IsRelativeCapacity(uint capabilities)
+        => (capabilities & BatteryCapacityRelativeFlag) != 0;
 
     /// <summary>
     /// Reads live battery charge/discharge power in watts via IOCTL_BATTERY_QUERY_STATUS
@@ -108,6 +113,23 @@ internal static class BatteryCapacityReader
     {
         return QueryFirstBattery((handle, tag) =>
         {
+            var queryInput = new byte[BatteryQueryInformationSize];
+            BinaryPrimitives.WriteUInt32LittleEndian(queryInput.AsSpan(0, 4), tag);
+            BinaryPrimitives.WriteInt32LittleEndian(queryInput.AsSpan(4, 4), NativeMethods.BatteryInformationLevel);
+            var infoOutput = new byte[BatteryInformationSize];
+            if (NativeMethods.DeviceIoControl(
+                    handle,
+                    NativeMethods.IoctlBatteryQueryInformation,
+                    queryInput, (uint)queryInput.Length,
+                    infoOutput, (uint)infoOutput.Length,
+                    out var infoBytes, IntPtr.Zero)
+                && infoBytes >= BatteryInformationSize)
+            {
+                var capabilities = BinaryPrimitives.ReadUInt32LittleEndian(infoOutput.AsSpan(0, 4));
+                if (IsRelativeCapacity(capabilities))
+                    return null;
+            }
+
             var waitStatus = new byte[BatteryWaitStatusSize];
             BinaryPrimitives.WriteUInt32LittleEndian(waitStatus.AsSpan(0, 4), tag);
             var statusOutput = new byte[BatteryStatusSize];

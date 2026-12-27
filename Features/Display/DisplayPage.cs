@@ -133,11 +133,18 @@ internal sealed class DisplayPage : ControlPanelPage
             if (_updating)
                 return;
 
-            if (_keepAwakeSwitch.Checked)
+            var desired = _keepAwakeSwitch.Checked;
+            if (desired)
                 Owner.KeepAwake.Start(HardwareSettings.KeepAwakeDuration);
             else
                 Owner.KeepAwake.Stop("panel");
-            SetApplied(_keepAwakeStatus);
+            if (Owner.KeepAwake.IsActive == desired)
+                SetApplied(_keepAwakeStatus);
+            else
+                SetStatus(_keepAwakeStatus, L.T(
+                    "Не удалось изменить режим «Не усыплять».",
+                    "Could not change keep awake state.",
+                    "无法切换保持亮屏状态。"), AppTheme.Danger);
         };
         section.Controls.Add(_keepAwakeSwitch);
 

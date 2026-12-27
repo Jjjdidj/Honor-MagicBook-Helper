@@ -89,8 +89,10 @@ internal sealed class PowerAlertService
                 return;
 
             var watts = await PrivilegedHardware.TryReadChargerWattsSilentlyAsync();
+            // BP-09 / BC-ALERT-01: re-check LowPowerChargerAlertEnabled after awaiting wattage.
             if (isDisposed()
                 || generation != Volatile.Read(ref _chargerCheckGeneration)
+                || !HardwareSettings.LowPowerChargerAlertEnabled
                 || SystemInformation.PowerStatus.PowerLineStatus != PowerLineStatus.Online)
                 return;
 
@@ -136,7 +138,10 @@ internal sealed class PowerAlertService
 
         CheckLowBattery(percent, online, offline);
         if (HardwareSettings.LowPowerChargerAlertEnabled)
-            _ = Task.Run(() => CheckLowPowerCharger(percent, online));
+        {
+            var generation = Volatile.Read(ref _chargerCheckGeneration);
+            _ = Task.Run(() => CheckLowPowerCharger(percent, online, generation));
+        }
         else if (!online)
             ResetChargerState();
     }
@@ -177,13 +182,17 @@ internal sealed class PowerAlertService
         }
     }
 
-    private void CheckLowPowerCharger(int percent, bool online)
+    private void CheckLowPowerCharger(int percent, bool online, int generation)
     {
         if (!online)
         {
             ResetChargerState();
             return;
         }
+
+        if (!HardwareSettings.LowPowerChargerAlertEnabled
+            || generation != Volatile.Read(ref _chargerCheckGeneration))
+            return;
 
         // Ignore readings at or near the active charge limit where the controller intentionally
         // stops charging and minor percentage drift can happen. Read the normalized state so a
@@ -203,11 +212,17 @@ internal sealed class PowerAlertService
         }
 
         var watts = PowerSensors.BatteryWatts(allowBlocking: true);
+        if (!HardwareSettings.LowPowerChargerAlertEnabled
+            || generation != Volatile.Read(ref _chargerCheckGeneration))
+            return;
         var now = Environment.TickCount64;
         var shouldNotify = false;
 
         lock (_gate)
         {
+            if (!HardwareSettings.LowPowerChargerAlertEnabled
+                || generation != Volatile.Read(ref _chargerCheckGeneration))
+                return;
             if (!_wasOnline)
             {
                 _wasOnline = true;
