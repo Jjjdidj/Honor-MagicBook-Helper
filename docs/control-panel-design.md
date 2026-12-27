@@ -3781,3 +3781,14 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
   - 若混合组中有服务是用户手动禁用的（其余服务由助手禁用或正在运行），`anyHelperOwned` 为 `true` 或 `disabledCount != runnableCount`，不触发兜底恢复，保持 §135 的手动禁用保护语义。
 - **验证边界**：纯函数断言与编译通过后，还需在替换运行版本后于本机实测点击「重新启用」恢复核心服务与奇安信防护（当前 `QAXDefender.SDK=2,0;QaxEngManager=2,0` 仍完好）。
 
+## 138. 新增「靠左滑出」面板放置方式
+
+- **背景**：用户希望在「居中滑出」和「浮动窗口」之外增加「靠左滑出」，所有行为与居中滑出完全一致，仅把水平位置从底部居中改为左下角（对齐 Windows 11 靠左开始菜单的留白）。
+- **改动**：
+  - `Infrastructure/Metrics.cs`：新增独立角色常量 `DockSideMargin = 12`（与 `DockBottomMargin = 12` 分开定义）。
+  - `ControlPanel/ControlPanelForm.cs`：`ControlPanelPlacement` 追加 `DockedLeft`（放在末尾不改动既有枚举序数）；新增 `_placement` 字段，`_docked` 覆盖 `Docked` 与 `DockedLeft`，尺寸、边框、滑入/滑出动画、置顶挂起与恢复、禁止拖拽/保存位置等路径完全复用 `_docked`；`DockedLeft` 时预留 `dockSideGap * 2` 水平安全边距避免窄屏溢出右边缘；`DockBounds` 改为 `internal static` 并按 `placement` 选择居中或 `workingArea.Left + sideMargin`。
+  - `Features/Settings/SettingsPage.cs`：窗口卡片「面板」选项组新增 `靠左滑出` / `Left` / `Слева`，说明文案同步覆盖居中与靠左两种滑出方式。
+  - `verify.ps1`：`ControlPanelForm.ShouldSaveBounds` 套件新增居中与靠左 `DockBounds` 断言（含非零 `workingArea.Left` 多屏场景）。
+  - 版本号与 `RELEASE_NOTES.md`：按 §5 新规则，日常开发提交不提前改 `<Version>`，待发版时统一按相对 `v3.0.0` 的提交数计算。
+- **验证边界**：待在替换运行版本后于真机查看设置页三按钮宽度、靠左滑出动画与任务栏/屏幕边缘留白（离屏测试未覆盖多屏与不同缩放比例下的实际视觉效果）。
+

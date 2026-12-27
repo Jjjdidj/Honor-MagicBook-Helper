@@ -40,6 +40,7 @@ internal sealed class SettingsPage : ControlPanelPage
     private static readonly (ControlPanelPlacement Placement, string Ru, string En, string Zh)[] Placements =
     [
         (ControlPanelPlacement.Docked, "По центру", "Centered", "居中滑出"),
+        (ControlPanelPlacement.DockedLeft, "Слева", "Left", "靠左滑出"),
         (ControlPanelPlacement.Floating, "Свободное", "Floating", "浮动窗口")
     ];
 
@@ -363,9 +364,9 @@ internal sealed class SettingsPage : ControlPanelPage
             L.T("Панель", "Panel", "面板"), placementChoices));
 
         section.Controls.Add(CreateDescription(L.T(
-            "По центру панель выезжает снизу и не двигается. Свободное окно можно перетаскивать, оно помнит место и размер.",
-            "Centered slides up from the bottom and stays put. A floating window can be dragged and remembers its place and size.",
-            "居中时从屏幕底部滑出，位置固定。浮动窗口可拖动，并记住位置和大小。")));
+            "По центру и слева панель выезжает снизу и не двигается. Свободное окно можно перетаскивать, оно помнит место и размер.",
+            "Centered and left panels slide up from the bottom and stay put. A floating window can be dragged and remembers its place and size.",
+            "居中或靠左时从屏幕底部滑出，位置固定。浮动窗口可拖动，并记住位置和大小。")));
 
         section.Controls.Add(CreateRule());
 

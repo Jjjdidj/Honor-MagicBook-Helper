@@ -174,6 +174,8 @@ internal static class Metrics
     internal const int PanelMargin = 12;
     /// <summary>Gap kept between the bottom edge of a docked panel and the top of the taskbar, matching the Windows 11 Start menu.</summary>
     internal const int DockBottomMargin = 12;
+    /// <summary>Gap kept between the left edge of a left-docked panel and the screen edge, matching the Windows 11 Start menu.</summary>
+    internal const int DockSideMargin = 12;
     internal const int WorkAreaMargin = 24;
     // Compact window-action cluster floating in the top-right corner of the frameless panel:
     // the available update link, always-on-top pin and close button, without reserving a

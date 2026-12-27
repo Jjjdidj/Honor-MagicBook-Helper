@@ -4,15 +4,16 @@ using Microsoft.Win32;
 namespace HonorMagicBookHelper;
 
 /// <summary>
-/// Where the panel lives between openings. Docked follows the Start menu: centred against
-/// the bottom edge of the working area, sliding up when summoned and back down when
-/// dismissed. Floating keeps the old behaviour - a window the person drags where they want
-/// and whose position is remembered.
+/// Where the panel lives between openings. Docked and DockedLeft follow the Start menu:
+/// anchored above the bottom edge of the working area (centred or aligned to the left edge),
+/// sliding up when summoned and back down when dismissed. Floating keeps the old behaviour -
+/// a window the person drags where they want and whose position is remembered.
 /// </summary>
 internal enum ControlPanelPlacement
 {
     Docked,
-    Floating
+    Floating,
+    DockedLeft
 }
 
 /// <summary>
@@ -104,6 +105,7 @@ internal sealed class ControlPanelForm : Form
     private readonly float _scale;
 
     // Docked panels move as one piece of the screen edge; see SlideIn / SlideOutAndClose.
+    private readonly ControlPanelPlacement _placement;
     private readonly bool _docked;
     // The stored always-on-top choice, kept apart from Form.TopMost: a docked panel is an
     // ordinary window while it crosses the taskbar edge. See SuspendTopMost.
@@ -167,7 +169,8 @@ internal sealed class ControlPanelForm : Form
         // which made the overview overlap itself. One explicit factor for all
         // sizes gives the same result at any screen scale.
         AutoScaleMode = AutoScaleMode.None;
-        _docked = HardwareSettings.ControlPanelPlacement == ControlPanelPlacement.Docked;
+        _placement = HardwareSettings.ControlPanelPlacement;
+        _docked = _placement is ControlPanelPlacement.Docked or ControlPanelPlacement.DockedLeft;
         // The factor comes from the monitor the panel is about to appear on, and from the
         // monitor itself rather than from a window: creating the handle below lets Windows
         // choose where the window sits, and under per-monitor DPI the scale of that monitor
@@ -181,8 +184,9 @@ internal sealed class ControlPanelForm : Form
         // On a small screen with a high scale, the design size of 760×470 may not
         // fit in physical pixels: the window must not open past the edge. A docked panel
         // may use the whole working area - it does not need a gap to be dragged by.
+        var dockSideGap = _placement == ControlPanelPlacement.DockedLeft ? Scale(Metrics.DockSideMargin) : 0;
         var dockGap = _docked ? Scale(Metrics.DockBottomMargin) : 0;
-        var edge = _docked ? 0 : Scale(Metrics.WorkAreaMargin);
+        var edge = _docked ? dockSideGap * 2 : Scale(Metrics.WorkAreaMargin);
         var workingArea = screen.WorkingArea;
         // The centered panel is the Start-menu shape: a narrow column against the bottom edge,
         // read top to bottom. A floating window is a work surface and keeps the wide layout.
@@ -230,7 +234,7 @@ internal sealed class ControlPanelForm : Form
             // is already out of sight, so nothing jumps into place before the movement starts.
             StartPosition = FormStartPosition.Manual;
             Size = new Size(width, height);
-            _dockBounds = DockBounds(workingArea, Size, dockGap);
+            _dockBounds = DockBounds(workingArea, Size, dockGap, dockSideGap, _placement);
             Location = new Point(_dockBounds.Left, workingArea.Bottom);
         }
         else if (saved is { } restored)
@@ -390,11 +394,18 @@ internal sealed class ControlPanelForm : Form
     }
 
     /// <summary>
-    /// Where a docked panel sits: horizontally centred above the bottom of the working area
-    /// with a Start-menu-like gap above the taskbar.
+    /// Where a docked panel sits: horizontally centred or aligned to the left edge above
+    /// the bottom of the working area with a Start-menu-like gap above the taskbar.
     /// </summary>
-    private static Rectangle DockBounds(Rectangle workingArea, Size size, int bottomMargin) => new(
-        workingArea.Left + (workingArea.Width - size.Width) / 2,
+    internal static Rectangle DockBounds(
+        Rectangle workingArea,
+        Size size,
+        int bottomMargin,
+        int sideMargin = 0,
+        ControlPanelPlacement placement = ControlPanelPlacement.Docked) => new(
+        placement == ControlPanelPlacement.DockedLeft
+            ? workingArea.Left + sideMargin
+            : workingArea.Left + (workingArea.Width - size.Width) / 2,
         workingArea.Bottom - size.Height - bottomMargin,
         size.Width,
         size.Height);

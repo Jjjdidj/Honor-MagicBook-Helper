@@ -1772,6 +1772,18 @@ internal static class VerifyMain
         var smallBounds = ControlPanelForm.DefaultFloatingBounds(new Rectangle(0, 0, 800, 600), 1.5f);
         AssertEqual(smallBounds.Width, 800 - (int)Math.Round(Metrics.WorkAreaMargin * 1.5f),
             "Small working area clamps default floating width");
+
+        var centeredDock = ControlPanelForm.DockBounds(
+            new Rectangle(100, 0, 1920, 1032), new Size(620, 690), bottomMargin: 12, sideMargin: 0,
+            ControlPanelPlacement.Docked);
+        AssertEqual(centeredDock, new Rectangle(750, 330, 620, 690),
+            "Centered dock bounds sit horizontally centred above the taskbar");
+
+        var leftDock = ControlPanelForm.DockBounds(
+            new Rectangle(100, 0, 1920, 1032), new Size(620, 690), bottomMargin: 12, sideMargin: 12,
+            ControlPanelPlacement.DockedLeft);
+        AssertEqual(leftDock, new Rectangle(112, 330, 620, 690),
+            "Left dock bounds align to the working area left edge with matching bottom and side gaps");
     }
 
     private static void VerifySenaryMicrophoneBackends()
