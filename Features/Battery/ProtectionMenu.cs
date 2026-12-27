@@ -42,9 +42,9 @@ internal static class BatteryProtectionMenu
             enabled: oneTimeRestore.HasValue || canStartOneTime,
             @checked: oneTimeRestore.HasValue,
             tooltip: L.T(
-                "Временно снимает ограничение до отключения зарядки или перезагрузки.",
-                "Temporarily lifts the limit until unplugged or restarted.",
-                "临时充满至 100%，拔掉电源或下次开机后自动恢复原上限。"));
+                "Временно снимает ограничение до следующего отключения зарядки или перезагрузки.",
+                "Temporarily lifts the limit until the next unplug or reboot.",
+                "临时充满至 100%，下次拔电或重启后自动恢复原上限。"));
     }
 
     private static Task ApplyModeAsync(BatteryProtectionMode mode)
