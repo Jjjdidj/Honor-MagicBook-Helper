@@ -330,7 +330,8 @@ internal static class AmdAdlWhitePoint
                 if (SavedOriginals.Count > 0)
                 {
                     var keepKeys = SelectSavedKeysToKeepForApply(SavedOriginals, enumeration.CapableDisplays, currentDisplayKeys);
-                    _ = RestorePendingWithSessionLocked(session, enumeration, keepKeys);
+                    if (!RestorePendingWithSessionLocked(session, enumeration, keepKeys))
+                        AppLog.Error("One or more pending AMD ADL white-point backups could not be restored before apply");
                 }
 
                 var applied = 0;
@@ -832,8 +833,17 @@ internal static class AmdAdlWhitePoint
         in AdlGamutData target,
         out int status,
         out AdlGamutData readback)
+        => VerifyAppliedReadback(session, display.AdapterIndex, display.DisplayIndex, target, out status, out readback);
+
+    private static bool VerifyAppliedReadback(
+        AdlSession session,
+        int adapterIndex,
+        int displayIndex,
+        in AdlGamutData target,
+        out int status,
+        out AdlGamutData readback)
     {
-        status = session.GamutGet(display.AdapterIndex, display.DisplayIndex, GamutRefSource, out readback);
+        status = session.GamutGet(adapterIndex, displayIndex, GamutRefSource, out readback);
         return status == AdlOk && MatchesWhitePoint(target, readback);
     }
 
@@ -866,7 +876,9 @@ internal static class AmdAdlWhitePoint
                     var data = match.Saved.Original;
                     var status = session.GamutSet(
                         match.Current.AdapterIndex, match.Current.DisplayIndex, GamutRefSource, ref data);
-                    if (status == AdlOk)
+                    if (status == AdlOk
+                        && VerifyAppliedReadback(
+                            session, match.Current.AdapterIndex, match.Current.DisplayIndex, match.Saved.Original, out _, out _))
                     {
                         restoredKeys.Add(savedKey);
                     }
@@ -874,7 +886,7 @@ internal static class AmdAdlWhitePoint
                     {
                         allOk = false;
                         AppLog.Error(
-                            $"AMD ADL GamutSet restore failed for adapter={match.Current.AdapterIndex}, "
+                            $"AMD ADL GamutSet restore failed or mismatched readback for adapter={match.Current.AdapterIndex}, "
                             + $"display={match.Current.DisplayIndex} (status {status})");
                     }
                     break;
@@ -916,10 +928,11 @@ internal static class AmdAdlWhitePoint
 
         var data = SavedOriginals[savedKey].Original;
         var status = session.GamutSet(display.AdapterIndex, display.DisplayIndex, GamutRefSource, ref data);
-        if (status != AdlOk)
+        if (status != AdlOk
+            || !VerifyAppliedReadback(session, display, SavedOriginals[savedKey].Original, out _, out _))
         {
             AppLog.Error(
-                $"AMD ADL GamutSet restore failed for adapter={display.AdapterIndex}, "
+                $"AMD ADL GamutSet restore failed or mismatched readback for adapter={display.AdapterIndex}, "
                 + $"display={display.DisplayIndex} (status {status})");
             return false;
         }
@@ -965,18 +978,26 @@ internal static class AmdAdlWhitePoint
         IReadOnlySet<(int AdapterIndex, int DisplayIndex)> currentDisplayKeys)
     {
         var keep = new HashSet<(int AdapterIndex, int DisplayIndex)>();
+        // HB-F03: track claimed remap keys so two identical-identity displays never share one backup.
+        var claimed = new HashSet<(int AdapterIndex, int DisplayIndex)>(currentDisplayKeys);
         foreach (var target in targets)
         {
             var key = (target.AdapterIndex, target.DisplayIndex);
             if (saved.TryGetValue(key, out var sameIndex))
             {
                 if (IsSameIndexBackupCompatible(sameIndex, target))
+                {
                     keep.Add(key);
+                    claimed.Add(key);
+                }
                 continue;
             }
 
-            if (SelectRemapKeyForDisplay(saved, target, currentDisplayKeys) is { } remapKey)
+            if (SelectRemapKeyForDisplay(saved, target, claimed) is { } remapKey)
+            {
                 keep.Add(remapKey);
+                claimed.Add(remapKey);
+            }
         }
 
         return keep;
@@ -1018,12 +1039,14 @@ internal static class AmdAdlWhitePoint
     {
         if (_persistedLoaded)
             return;
-        _persistedLoaded = true;
 
         try
         {
             if (!File.Exists(BackupPath))
+            {
+                _persistedLoaded = true;
                 return;
+            }
             var bytes = File.ReadAllBytes(BackupPath);
             if (!TryDeserializeBackup(bytes, out var entries))
             {
@@ -1037,6 +1060,8 @@ internal static class AmdAdlWhitePoint
                 if (!SavedOriginals.ContainsKey(key))
                     SavedOriginals[key] = entry;
             }
+            // HB-F05: mark loaded only after successful read and parse so transient IO failures retry.
+            _persistedLoaded = true;
         }
         catch (Exception exception)
         {

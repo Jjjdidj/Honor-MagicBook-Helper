@@ -22,6 +22,12 @@ internal static class FactoryCalibration
     private static readonly Lock Gate = new();
     private static readonly Dictionary<int, double[]?> Cache = [];
 
+    internal static void InvalidateCache()
+    {
+        lock (Gate)
+            Cache.Clear();
+    }
+
     /// <summary>The table for a mode index (0-12), or null when the panel has none.</summary>
     internal static double[]? For(int mode)
     {
@@ -31,7 +37,10 @@ internal static class FactoryCalibration
                 return cached;
 
             var table = Load(mode);
-            Cache[mode] = table;
+            // HB-F08: do not permanently negative-cache null results from transient IO errors
+            // or files not yet restored.
+            if (table is not null)
+                Cache[mode] = table;
             return table;
         }
     }

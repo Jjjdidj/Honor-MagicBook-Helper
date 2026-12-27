@@ -71,10 +71,12 @@ internal static class DisplayColorProfile
         if (_primariesRead)
             return;
 
-        _primariesRead = true;
         try
         {
             _primaries = ReadPrimaries(NativeProfilePath);
+            // HB-F07: mark read only after a clean read (or confirmed absence), so a
+            // transient IO failure retries on the next query instead of hiding color modes.
+            _primariesRead = true;
         }
         catch (Exception exception)
         {
