@@ -842,7 +842,18 @@ internal sealed class DriverManagerForm : Form
         var applicationTask = Task.Run(() => _applicationUpdateService.CheckAsync(cancellationToken), cancellationToken);
         ApplicationUpdateCheck? application = null;
         try { application = await applicationTask; }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Observe the sibling task before leaving so a non-cancellation fault cannot
+            // surface later as an UnobservedTaskException.
+            try { await driverTask; }
+            catch (OperationCanceledException) { }
+            catch (Exception driverException)
+            {
+                AppLog.Error("Driver update check failed after cancellation", driverException);
+            }
+            throw;
+        }
         catch (ApplicationUpdateRateLimitException)
         {
             // The window's own label reports the driver side; the program row keeps its state.
