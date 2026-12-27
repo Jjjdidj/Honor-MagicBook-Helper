@@ -3870,3 +3870,20 @@ SystemAware 的含义是：进程按主显示器（登录时）的缩放排版�
     - `Features/Touchpad/TouchscreenController.cs`、`Hardware/TouchpadVendorLink.cs`：`IsDisabled` 改为三态 `bool?`，未知状态清理时保留 HKLM 记录（`IN-T02`）；`Send` 加 `SendLock` 串行化面板写入与唤醒/重连 `Reapply`（`CCL-05`）。
     - `Features/Battery/PowerAlertService.cs`、`Features/Battery/Capacity.cs`、`Features/KeepAwake/KeepAwakeService.cs`、`Features/Display/DisplayPage.cs`：告警检查在异步/阻塞读取后复核开关与代数（`BP-09`/`BC-ALERT-01`）；拒绝 `0xFFFFFFFF (-1)` 与 `BATTERY_CAPACITY_RELATIVE`（`BC-CAP-01`）；冗余 `Stop` 不再递增 `_stateGeneration`（`KA-01`），`SetThreadExecutionState` 失败带 `SetLastError` 记码并回滚 `_active`（`KA-02`），到期副作用受代数与 `!_active` 复核保护（`KA-04`）。
 - **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 36 个套件（含新增 `Batch5AuditFixes`）通过。真机待确认项：物理插拔/低电量切换高性能回滚、锁屏/熄屏后手动背光覆盖保持、全天排程跨整点、`0x2A6` 机型时序、设备管理器禁用态触摸屏、`BATTERY_CAPACITY_RELATIVE` 电池与 `SetThreadExecutionState` 失败分支。
+
+## 144. 审计修复第 6 批：护眼、色彩管线与显示细节（37 条）
+
+- **背景**：按 `verification/code-audit-2026-12-27/FIX_PLAN.md` 完成第 6 批全部 37 条（6a–6e 含 `CI-F04` 断言修复）。
+- **改动**：
+  - **护眼与类自然光（`DI-E1`–`DI-E9`、`HWD-01`、`HWD-02`、`HWD-10`）**：
+    - `Features/EyeCare/BrightnessRhythm.cs`：写入跳变目标前先读当前亮度，发现手动变更立即切换基线并重置周期（`DI-E1`）；`Stop`/`Dispose` 在锁外等待 `_tickDone` 结束再还原基线，写前复核代数（`DI-E2`）。
+    - `Features/EyeCare/EyeCareService.cs`、`Features/EyeCare/EyeCarePage.cs`：`!_applied` 早退移至递增 `_toneTicket` 之前（`DI-E3`）；`RestoreLutLocked` 失败保留 `_lutActive`（`DI-E4`）；`SyncLutLocked` 清除陈旧 `_lutError`（`DI-E5`）；`RestoreOneDLutNative` 与 `GammaRamp.Restore` 均按真实返回值保留待恢复状态并报错（`DI-E6`/`DI-E8`/`HWD-02`）；`RestoreProfileLocked` 仅在 `TryAssociate` 成功后清备份（`DI-E7`）；`DescribeGammaFailure` 区分 `WriteFailed` 与 HDR/ACM `Unsupported`（`HWD-10`）；定时跨整点经 `ScheduleBoundaryChanged` 通知页面刷新，类自然光不再复用护眼关闭文案（`DI-E9`）。
+  - **GammaRamp、IGCL、ADL 与 ICC 缓存（`HWD-01`、`HWD-04`、`HWD-11`、`HB-F01`–`HB-F08`、`HB-F12`、`CI-F04`）**：
+    - `Hardware/GammaRamp.cs`：写前必须成功捕获原曲线（`HWD-11`）；任一屏写失败或回读失配即回滚本轮已写屏（`HWD-01`/`HWD-04`）；`Restore()` 改为返回 `bool` 并记错误码。
+    - `Hardware/PixelTransformation.cs`、`Features/Settings/HardwareSelfTestService.cs`：自检改走无缓存 `ProbeUncached`/`ProbeOneDLutUncached`，缓存探测加代数并禁止旧 `false` 覆盖 `true`（`HB-F12`）；接受写入但回读失败时立即 `RestoreNative(verifyDefault: false)`（`HB-F01`）；3D `RestoreNative` 回读确认 `Default` 才返回成功（`HB-F02`）。
+    - `Hardware/AmdAdlWhitePoint.cs`、`Hardware/DisplayColorProfile.cs`、`Hardware/FactoryCalibration.cs`：`SelectSavedKeysToKeepForApply` 维护 `claimed` 防止同身份多屏选中同一备份键（`HB-F03`/`CI-F04`）；`Apply` 记录遗留恢复失败日志（`HB-F04`）；`_persistedLoaded` 与 `_primariesRead` 移至成功读取/解析之后（`HB-F05`/`HB-F07`）；ADL 恢复与回滚增加 `VerifyAppliedReadback` 回读校验（`HB-F06`，同步更新 §134 契约）；`FactoryCalibration` 不缓存 `null` 并提供 `InvalidateCache()`（`HB-F08`）。
+  - **显示亮度、刷新率与外接屏（`CS-12`、`CCL-01`、`DI-D1`–`DI-D8`、`CU-04`、`HWD-06`、`HWD-07`）**：
+    - `RefreshRateController.cs` 仅折叠已知 NTSC 截断对，保留 `24`/`25`（`DI-D7`）；`RefreshRateService.cs` 新增持锁 `CycleToNextAsync`，`Fn+R` 改走此入口（`CCL-01`）；`RefreshRateMenu.cs` 拆分开关回调（`allowMultiDisplay: false`，`DI-D2`），且仅点击当前电源行触发切换（`CS-12`）。
+    - `DisplayPage.cs`：非当前电源行仅保存不套用（`CS-12`）；自动切换关闭时不再承诺「下次电源事件切换」（`DI-D3`）；刷新率集合变化时禁用旧按钮并提示重开面板（`DI-D1`）；`ControlPanelForm.OnPowerModeChanged` 立即刷新 `BatteryPage`（`CU-04`）。
+    - `BrightnessController.cs` 检查 `WmiSetBrightness` 返回码（`DI-D8`）；`ExternalMonitorBrightness.cs` 记录枚举失败错误码（`HWD-06`）并在粗范围下接受 ±1 raw 档位容差（`HWD-07`）；`ExternalBrightnessService.cs` 回写实际 `applied` 亮度（`DI-D4`）、批内聚合失败不被后续成功覆盖（`DI-D5`）、内屏写前先打防回显时间戳（`DI-D6`）。
+- **验证边界**：`dotnet build` 0 警告 0 错误，`verify.ps1` 全部 37 个套件（含新增 `Batch6AuditFixes` 及修正的 `CI-F04`）通过。AMD ADL、Intel IGCL、多屏 GDI Gamma 回滚、粗范围 DDC/CI 显示器、双外接屏批量写入及 24/25 Hz 面板均待对应硬件真机复测。
