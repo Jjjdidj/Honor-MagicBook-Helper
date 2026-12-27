@@ -28,7 +28,7 @@ internal sealed class EyeCareService : IDisposable
     private readonly BrightnessRhythm _rhythm = new();
     private readonly Lock _gate = new();
     private bool _disposed;
-    private bool _applied;
+    private volatile bool _applied;
     private bool _gammaApplied;
     private bool _adlApplied;
     private EyeCareTemperature _adlTemperature;
@@ -158,9 +158,16 @@ internal sealed class EyeCareService : IDisposable
         }
     }
 
+    internal event Action? ScheduleBoundaryChanged;
+
     internal Task<EyeCareOutcome?> SetTemperatureAsync(EyeCareTemperature temperature)
     {
         HardwareSettings.EyeCareTemperature = temperature;
+        // DI-E3: do not bump _toneTicket when eye care is not yet applied, otherwise this call
+        // can cancel a queued SetEnabledAsync(true) waiting on _gate.
+        if (!_applied)
+            return Task.FromResult<EyeCareOutcome?>(null);
+
         var ticket = Interlocked.Increment(ref _toneTicket);
         return Task.Run<EyeCareOutcome?>(() =>
         {
@@ -325,8 +332,10 @@ internal sealed class EyeCareService : IDisposable
             // look like a bug the person cannot undo without a reboot.
             if (_gammaApplied)
             {
-                GammaRamp.Restore();
-                _gammaApplied = false;
+                if (GammaRamp.Restore())
+                    _gammaApplied = false;
+                else
+                    AppLog.Error("GammaRamp restore failed on exit");
             }
 
             if (_adlApplied || AmdAdlWhitePoint.HasPendingOriginals)
@@ -335,8 +344,14 @@ internal sealed class EyeCareService : IDisposable
             if (_oneDLutActive)
             {
                 if (PixelTransformation.RestoreOneDLutNative())
+                {
                     ColorPipelineBackup.ClearOneDLutActive();
-                _oneDLutActive = false;
+                    _oneDLutActive = false;
+                }
+                else
+                {
+                    AppLog.Error("1D LUT restore failed on exit");
+                }
             }
 
             _applied = false;
@@ -417,6 +432,7 @@ internal sealed class EyeCareService : IDisposable
             return;
 
         SyncLocked("schedule");
+        ScheduleBoundaryChanged?.Invoke();
     }
 
     /// <summary>
@@ -482,7 +498,11 @@ internal sealed class EyeCareService : IDisposable
         {
             if (_gammaApplied)
             {
-                GammaRamp.Restore();
+                if (!GammaRamp.Restore())
+                {
+                    _gammaError = GammaRestoreFailureMessage();
+                    return new EyeCareOutcome(false, _gammaError);
+                }
                 _gammaApplied = false;
             }
             if (_adlApplied || AmdAdlWhitePoint.HasPendingOriginals)
@@ -499,8 +519,12 @@ internal sealed class EyeCareService : IDisposable
 
         if (_oneDLutActive)
         {
-            if (PixelTransformation.RestoreOneDLutNative())
-                ColorPipelineBackup.ClearOneDLutActive();
+            if (!PixelTransformation.RestoreOneDLutNative())
+            {
+                _gammaError = OneDLutRestoreFailureMessage();
+                return new EyeCareOutcome(false, _gammaError);
+            }
+            ColorPipelineBackup.ClearOneDLutActive();
             _oneDLutActive = false;
             _oneDLutEyeCare = false;
             _oneDLutComfort = false;
@@ -510,7 +534,11 @@ internal sealed class EyeCareService : IDisposable
         {
             if (_gammaApplied)
             {
-                GammaRamp.Restore();
+                if (!GammaRamp.Restore())
+                {
+                    _gammaError = GammaRestoreFailureMessage();
+                    return new EyeCareOutcome(false, _gammaError);
+                }
                 _gammaApplied = false;
             }
             return SyncAmdAdlLocked(reason, force, wantEyeCare, temperature);
@@ -535,13 +563,28 @@ internal sealed class EyeCareService : IDisposable
         if (!_gammaApplied)
             return new EyeCareOutcome(false, _gammaError);
 
-        GammaRamp.Restore();
+        if (!GammaRamp.Restore())
+        {
+            _gammaError = GammaRestoreFailureMessage();
+            AppLog.Error($"Eye care restore failed ({reason})");
+            return new EyeCareOutcome(false, _gammaError);
+        }
         _gammaApplied = false;
         _applied = false;
         _gammaError = null;
         AppLog.Info($"Eye care restored ({reason})");
         return new EyeCareOutcome(false, null);
     }
+
+    private static string GammaRestoreFailureMessage() => L.T(
+        "Не удалось вернуть исходную цветопередачу.",
+        "Could not restore the original display gamma.",
+        "无法恢复原来的屏幕色温。");
+
+    private static string OneDLutRestoreFailureMessage() => L.T(
+        "Не удалось вернуть исходный тон экрана.",
+        "Could not restore the original display tone.",
+        "无法恢复原来的屏幕色调。");
 
     private EyeCareOutcome SyncOneDLutLocked(
         string reason, bool force, bool wantEyeCare, EyeCareTemperature temperature, bool wantComfort)
@@ -556,8 +599,13 @@ internal sealed class EyeCareService : IDisposable
                 return new EyeCareOutcome(false, _gammaError);
             }
 
-            if (PixelTransformation.RestoreOneDLutNative())
-                ColorPipelineBackup.ClearOneDLutActive();
+            if (!PixelTransformation.RestoreOneDLutNative())
+            {
+                _gammaError = OneDLutRestoreFailureMessage();
+                AppLog.Error($"1D tone pipeline restore failed ({reason})");
+                return new EyeCareOutcome(false, _gammaError);
+            }
+            ColorPipelineBackup.ClearOneDLutActive();
             _oneDLutActive = false;
             _oneDLutEyeCare = false;
             _oneDLutComfort = false;
@@ -716,6 +764,22 @@ internal sealed class EyeCareService : IDisposable
         return new EyeCareOutcome(false, _gammaError);
     }
 
+    internal static string DescribeGammaFailure(GammaRampOutcome outcome) => outcome switch
+    {
+        GammaRampOutcome.NoDisplay => L.T(
+            "Экран не найден.",
+            "No display was found.",
+            "未找到可用的显示器。"),
+        GammaRampOutcome.WriteFailed => L.T(
+            "Не удалось применить регулировку цвета экрана.",
+            "Could not apply the display colour adjustment.",
+            "无法应用屏幕护眼调节。"),
+        _ => L.T(
+            "Включён HDR или автоматическое управление цветом, защита зрения не применяется.",
+            "HDR or automatic colour management is on, so eye comfort has no effect.",
+            "已开启 HDR 或自动色彩管理，护眼暂不生效。")
+    };
+
     private EyeCareOutcome ApplyGammaLocked(string reason)
     {
         var result = EyeCareController.Apply(HardwareSettings.EyeCareTemperature);
@@ -730,12 +794,7 @@ internal sealed class EyeCareService : IDisposable
 
         _gammaApplied = false;
         _applied = false;
-        _gammaError = result.Outcome == GammaRampOutcome.NoDisplay
-            ? L.T("Экран не найден.", "No display was found.", "未找到可用的显示器。")
-            : L.T(
-                "Включён HDR или автоматическое управление цветом, защита зрения не применяется.",
-                "HDR or automatic colour management is on, so eye comfort has no effect.",
-                "已开启 HDR 或自动色彩管理，护眼暂不生效。");
+        _gammaError = DescribeGammaFailure(result.Outcome);
         AppLog.Error($"Eye care was not applied ({reason}): {_gammaError}");
         return new EyeCareOutcome(false, _gammaError);
     }
@@ -764,14 +823,22 @@ internal sealed class EyeCareService : IDisposable
             return new EyeCareOutcome(false, null);
 
         if (!WantsLut)
-            return _lutActive ? RestoreLutLocked() : new EyeCareOutcome(false, _lutError);
+        {
+            if (_lutActive)
+                return RestoreLutLocked();
+            _lutError = null;
+            return new EyeCareOutcome(false, null);
+        }
 
         var wantMode = HardwareSettings.EyeCareColorMode;
         if (!force
             && _lutActive
             && _lutSpace == HardwareSettings.EyeCareColorSpace
             && _lutMode == wantMode)
-            return new EyeCareOutcome(true, _lutError);
+        {
+            _lutError = null;
+            return new EyeCareOutcome(true, null);
+        }
 
         return ApplyLutLocked(reason);
     }
@@ -815,10 +882,9 @@ internal sealed class EyeCareService : IDisposable
     {
         var restored = ColorPipelineBackup.Restore() || PixelTransformation.RestoreNative();
         RestoreProfileLocked();
-        _lutActive = false;
-        _lutHourBlock = -1;
         if (!restored)
         {
+            // DI-E4: retain _lutActive so closing, display changes, and exit retry restore.
             _lutError = L.T(
                 "Не удалось вернуть исходный цветовой профиль.",
                 "The original colour profile could not be restored.",
@@ -827,6 +893,8 @@ internal sealed class EyeCareService : IDisposable
             return new EyeCareOutcome(false, _lutError);
         }
 
+        _lutActive = false;
+        _lutHourBlock = -1;
         _lutError = null;
         AppLog.Info("Colour pipeline restored");
         return new EyeCareOutcome(false, null);
@@ -869,11 +937,20 @@ internal sealed class EyeCareService : IDisposable
         if (!_profileCaptured && !ColorPipelineBackup.HasProfileBackup)
             return;
 
-        _profileCaptured = false;
+        // DI-E7: keep backup metadata until TryAssociate actually succeeds.
         if (!string.IsNullOrEmpty(previous))
-            DisplayColorProfile.TryAssociate(previous);
+        {
+            if (!DisplayColorProfile.TryAssociate(previous))
+            {
+                AppLog.Error($"Could not restore previous colour profile {previous}; keeping backup");
+                return;
+            }
+        }
         else
+        {
             AppLog.Info("Previous display colour profile was unassigned; automatic disassociation is not implemented");
+        }
+        _profileCaptured = false;
         _previousProfile = null;
         ColorPipelineBackup.ForgetProfileBackup();
     }

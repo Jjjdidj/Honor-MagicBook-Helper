@@ -38,6 +38,7 @@ internal sealed class BrightnessRhythm : IDisposable
     private bool _disposed;
     private int _generation;
     private int _ticking;
+    private readonly ManualResetEventSlim _tickDone = new(initialState: true);
 
     internal BrightnessRhythm()
     {
@@ -87,14 +88,18 @@ internal sealed class BrightnessRhythm : IDisposable
     internal void Stop()
     {
         var pending = DetachForRestore(dispose: false);
+        // DI-E2: wait outside _gate for any in-flight tick to finish writing before restoring baseline.
+        _tickDone.Wait(500);
         RestoreOutsideLock(pending);
     }
 
     public void Dispose()
     {
         var pending = DetachForRestore(dispose: true);
+        _tickDone.Wait(500);
         _timer.Dispose();
         RestoreOutsideLock(pending);
+        _tickDone.Dispose();
     }
 
     private (bool Restore, int Baseline, int Written) DetachForRestore(bool dispose)
@@ -133,6 +138,7 @@ internal sealed class BrightnessRhythm : IDisposable
     {
         if (Interlocked.Exchange(ref _ticking, 1) != 0)
             return;
+        _tickDone.Reset();
 
         var paused = false;
         try
@@ -233,6 +239,34 @@ internal sealed class BrightnessRhythm : IDisposable
             if (target == written)
                 return;
 
+            // DI-E1: read live brightness right before writing a stepped target so a manual
+            // slider/hotkey change inside the 15s poll gap becomes the new baseline instead of
+            // being overwritten by the old curve.
+            var live = BrightnessController.Read();
+            if (live is not { } liveLevel)
+                return;
+            if (liveLevel != written)
+            {
+                lock (_gate)
+                {
+                    if (!_disposed && _active && generation == _generation)
+                    {
+                        _baseline = liveLevel;
+                        _written = liveLevel;
+                        _cycleStart = Environment.TickCount64;
+                        _lastRead = _cycleStart;
+                        _driving = false;
+                    }
+                }
+                return;
+            }
+
+            lock (_gate)
+            {
+                if (_disposed || !_active || generation != _generation)
+                    return;
+            }
+
             if (BrightnessController.Set(target))
             {
                 lock (_gate)
@@ -253,6 +287,7 @@ internal sealed class BrightnessRhythm : IDisposable
                     ArmNextLocked(Environment.TickCount64, paused);
             }
             Interlocked.Exchange(ref _ticking, 0);
+            _tickDone.Set();
         }
     }
 

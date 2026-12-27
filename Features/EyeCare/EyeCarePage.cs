@@ -134,7 +134,14 @@ internal sealed class EyeCarePage : ControlPanelPage
                 _updating = false;
             }
             if (generation == _eyeCareGeneration)
-                ShowOutcome(_status, applied, false);
+            {
+                if (applied.Error is not null)
+                    SetStatus(_status, applied.Error, AppTheme.Danger);
+                else if (_naturalLight.Checked)
+                    SetApplied(_status);
+                else
+                    SetStatus(_status, L.T("Природный свет выключен.", "Natural light is off.", "类自然光已关闭。"));
+            }
         };
         section.Controls.Add(_naturalLight);
         AddNaturalLightHint(section);
@@ -246,7 +253,49 @@ internal sealed class EyeCarePage : ControlPanelPage
                 BuildBiosColorRestoreSection();
         }
 
+        _eyeCare.ScheduleBoundaryChanged += OnScheduleBoundaryChanged;
         RefreshState();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+            _eyeCare.ScheduleBoundaryChanged -= OnScheduleBoundaryChanged;
+        base.Dispose(disposing);
+    }
+
+    private void OnScheduleBoundaryChanged()
+    {
+        if (IsDisposed || !IsHandleCreated)
+            return;
+        try
+        {
+            BeginInvoke(() =>
+            {
+                if (!IsDisposed)
+                    RefreshScheduleStatusLine();
+            });
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private void RefreshScheduleStatusLine()
+    {
+        if (HardwareSettings.EyeCareEnabled
+            && HardwareSettings.EyeCareScheduleEnabled
+            && !EyeCareSchedule.IsActive(DateTime.Now, HardwareSettings.EyeCareOnHour, HardwareSettings.EyeCareOffHour))
+        {
+            SetStatus(_status, L.T(
+                "Вне расписания, защита зрения временно не действует.",
+                "Outside schedule; eye comfort is paused.",
+                "当前不在定时区间内，护眼暂不生效。"));
+        }
+        else if (_status.Text.Length > 0 && HardwareSettings.EyeCareEnabled)
+        {
+            SetApplied(_status);
+        }
     }
 
     private void BuildBiosColorRestoreSection()
