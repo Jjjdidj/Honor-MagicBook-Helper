@@ -163,7 +163,7 @@ internal sealed class PowerModeEventService : IDisposable
     internal void Start()
     {
         if (!_disposed)
-            _watcher.Sync(shouldRun: true, throwOnError: true);
+            _watcher.Sync(shouldRun: true, throwOnError: false);
     }
 
     public void Dispose()

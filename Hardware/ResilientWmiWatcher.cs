@@ -45,6 +45,9 @@ internal sealed class ResilientWmiWatcher : IDisposable
     internal static int ComputeNextReconnectAttempt(long startedAt, long stoppedAt, int currentAttempt)
         => stoppedAt - startedAt >= HealthyRunMilliseconds ? 0 : Math.Max(0, currentAttempt);
 
+    internal static bool ShouldScheduleInitialReconnect(bool throwOnError, int maxAttempts)
+        => !throwOnError && maxAttempts > 0;
+
     internal void Sync(bool shouldRun, bool throwOnError = false)
     {
         lock (_lock)
@@ -103,7 +106,16 @@ internal sealed class ResilientWmiWatcher : IDisposable
             if (throwOnError)
                 throw;
 
-            AppLog.Error($"Could not subscribe to {_displayName}", exception);
+            if (ShouldScheduleInitialReconnect(throwOnError, ReconnectDelaysMilliseconds.Length))
+            {
+                AppLog.Error($"Could not subscribe to {_displayName}; scheduling reconnect", exception);
+                _nextReconnectAttempt = 1;
+                ScheduleReconnect(0, _generation);
+            }
+            else
+            {
+                AppLog.Error($"Could not subscribe to {_displayName}", exception);
+            }
         }
     }
 
