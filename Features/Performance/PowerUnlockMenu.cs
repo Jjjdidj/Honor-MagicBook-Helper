@@ -30,35 +30,56 @@ internal static class PowerUnlockMenu
     }
 
     /// <summary>The tray item and the function-key action share one switch.</summary>
-    internal static Task ApplyModeAsync(Action modeChanged)
+    internal static async Task ApplyModeAsync(Action modeChanged)
     {
         // The menu may have stayed open while PC Manager was enabling HUNTER.
         if (HardwareSettings.HunterModeActive)
-            return Task.CompletedTask;
+            return;
 
         var target = !HardwareSettings.PerformanceModeActive;
         if (target && !PerformanceModePolicy.CanEnable(out var reason))
         {
             MessageBox.Show(reason, "Honor MagicBook Helper", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return Task.CompletedTask;
+            return;
         }
 
+        var performanceGen = HardwareSettings.PerformancePreferenceGeneration;
         if (target)
             WindowsPowerModeService.RememberCurrentBeforePerformance();
 
-        return HardwareCommand.ApplyAsync(
+        var applied = false;
+        await HardwareCommand.ApplyAsync(
             () => PrivilegedHardware.TryRunPowerUnlockTaskAsync(target),
             "--set-power-unlock",
             target.ToString(),
             L.T("Не удалось изменить режим производительности.",
                 "Could not change performance mode.",
                 "无法切换性能模式。"),
-            () =>
-            {
-                HardwareSettings.PerformanceModeActive = target;
-                HardwareSettings.PreferredPerformanceMode = target;
-                WindowsPowerModeService.SyncForPerformanceMode(target, "menu");
-                modeChanged();
-            });
+            () => applied = true);
+
+        if (!applied)
+        {
+            // PA-02: never leave a stale pre-performance snapshot behind after a failed or cancelled enable.
+            if (target && !HardwareSettings.PerformanceModeActive)
+                HardwareSettings.WindowsPowerModeBeforePerformance = null;
+            return;
+        }
+
+        // PA-01: re-verify power, battery threshold, HUNTER and preference generation after awaiting elevation.
+        if (target && (SystemInformation.PowerStatus.PowerLineStatus != PowerLineStatus.Online
+                || !PerformanceModePolicy.CanEnable(out _)
+                || HardwareSettings.HunterModeActive
+                || HardwareSettings.PerformancePreferenceGeneration != performanceGen))
+        {
+            await PrivilegedHardware.TryRunPowerUnlockTaskAsync(false, Elevation.Never);
+            HardwareSettings.WindowsPowerModeBeforePerformance = null;
+            modeChanged();
+            return;
+        }
+
+        HardwareSettings.PerformanceModeActive = target;
+        HardwareSettings.PreferredPerformanceMode = target;
+        _ = WindowsPowerModeService.SyncForPerformanceMode(target, "menu");
+        modeChanged();
     }
 }

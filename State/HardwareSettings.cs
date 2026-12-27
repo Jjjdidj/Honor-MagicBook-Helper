@@ -88,6 +88,7 @@ internal static class HardwareSettings
     private const string LowBatteryAlertEnabledValue = "LowBatteryAlertEnabled";
     private const string LowBatteryAlertPercentValue = "LowBatteryAlertPercent";
     private const string LowPowerChargerAlertEnabledValue = "LowPowerChargerAlertEnabled";
+    private const string CurrentStateRevisionValue = "CurrentStateRevision";
 
     // Access comes from the UI thread, background tasks and the WMI event handler,
     // so access to the shared key is serialized.
@@ -96,9 +97,36 @@ internal static class HardwareSettings
     private static bool _deleted;
     private static int _fnLockPreferenceGeneration;
     private static int _performancePreferenceGeneration;
+    private static int _batteryPreferenceGeneration;
+    private static int _backlightPreferenceGeneration;
+    private static int _autoPowerModeGeneration;
 
     internal static int FnLockPreferenceGeneration => Volatile.Read(ref _fnLockPreferenceGeneration);
     internal static int PerformancePreferenceGeneration => Volatile.Read(ref _performancePreferenceGeneration);
+    internal static int BatteryPreferenceGeneration => Volatile.Read(ref _batteryPreferenceGeneration);
+    internal static int BacklightPreferenceGeneration => Volatile.Read(ref _backlightPreferenceGeneration);
+    internal static int AutoPowerModeGeneration => Volatile.Read(ref _autoPowerModeGeneration);
+
+    internal static void BumpBatteryPreferenceGeneration()
+        => Interlocked.Increment(ref _batteryPreferenceGeneration);
+
+    /// <summary>
+    /// Cross-process monotonic counter bumped on firmware hotkey events so an in-flight
+    /// sensor read cannot overwrite a newer event-driven state with stale EC samples.
+    /// </summary>
+    internal static int CurrentStateRevision => ReadInt(CurrentStateRevisionValue) ?? 0;
+
+    internal static void BumpCurrentStateRevision()
+    {
+        lock (Gate)
+        {
+            Retry(key =>
+            {
+                var next = (key.GetValue(CurrentStateRevisionValue) as int? ?? 0) + 1;
+                key.SetValue(CurrentStateRevisionValue, next, RegistryValueKind.DWord);
+            });
+        }
+    }
 
     // Called only under Gate.
     private static RegistryKey Key() => _key ??= Registry.CurrentUser.CreateSubKey(RegistryPath, true);
@@ -509,7 +537,20 @@ internal static class HardwareSettings
     internal static BatteryProtectionMode? PreferredBatteryProtection
     {
         get => ReadEnum<BatteryProtectionMode>(PreferredBatteryProtectionValue);
-        set => WriteEnum(PreferredBatteryProtectionValue, value);
+        set
+        {
+            lock (Gate)
+            {
+                Retry(key =>
+                {
+                    if (value is null)
+                        key.DeleteValue(PreferredBatteryProtectionValue, throwOnMissingValue: false);
+                    else
+                        key.SetValue(PreferredBatteryProtectionValue, value.Value.ToString(), RegistryValueKind.String);
+                });
+                _batteryPreferenceGeneration++;
+            }
+        }
     }
 
     /// <summary>
@@ -548,7 +589,20 @@ internal static class HardwareSettings
     internal static KeyboardBacklightLevel? PreferredKeyboardBacklight
     {
         get => ReadEnum<KeyboardBacklightLevel>(PreferredKeyboardBacklightValue);
-        set => WriteEnum(PreferredKeyboardBacklightValue, value);
+        set
+        {
+            lock (Gate)
+            {
+                Retry(key =>
+                {
+                    if (value is null)
+                        key.DeleteValue(PreferredKeyboardBacklightValue, throwOnMissingValue: false);
+                    else
+                        key.SetValue(PreferredKeyboardBacklightValue, value.Value.ToString(), RegistryValueKind.String);
+                });
+                _backlightPreferenceGeneration++;
+            }
+        }
     }
 
     /// <summary>
@@ -915,7 +969,11 @@ internal static class HardwareSettings
     internal static bool WindowsPowerModeAutoSwitch
     {
         get => ReadInt(WindowsPowerModeAutoSwitchValue) is { } value && value != 0;
-        set => WriteInt(WindowsPowerModeAutoSwitchValue, value ? 1 : 0);
+        set
+        {
+            WriteInt(WindowsPowerModeAutoSwitchValue, value ? 1 : 0);
+            Interlocked.Increment(ref _autoPowerModeGeneration);
+        }
     }
 
     internal static WindowsPowerMode WindowsPowerModeOnBattery
@@ -928,15 +986,23 @@ internal static class HardwareSettings
             WindowsPowerMode.BestPerformance => WindowsPowerMode.Balanced,
             _ => WindowsPowerMode.BestPowerEfficiency
         };
-        set => WriteEnum<WindowsPowerMode>(
-            WindowsPowerModeOnBatteryValue,
-            value == WindowsPowerMode.BestPerformance ? WindowsPowerMode.Balanced : value);
+        set
+        {
+            WriteEnum<WindowsPowerMode>(
+                WindowsPowerModeOnBatteryValue,
+                value == WindowsPowerMode.BestPerformance ? WindowsPowerMode.Balanced : value);
+            Interlocked.Increment(ref _autoPowerModeGeneration);
+        }
     }
 
     internal static WindowsPowerMode WindowsPowerModeOnAc
     {
         get => ReadEnum<WindowsPowerMode>(WindowsPowerModeOnAcValue) ?? WindowsPowerMode.Balanced;
-        set => WriteEnum<WindowsPowerMode>(WindowsPowerModeOnAcValue, value);
+        set
+        {
+            WriteEnum<WindowsPowerMode>(WindowsPowerModeOnAcValue, value);
+            Interlocked.Increment(ref _autoPowerModeGeneration);
+        }
     }
 
     internal static WindowsPowerMode? WindowsPowerModeBeforePerformance

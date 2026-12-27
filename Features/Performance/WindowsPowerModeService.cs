@@ -70,13 +70,28 @@ internal static class WindowsPowerModeService
         return pendingAcPerformance && canEnablePerformance;
     }
 
+    internal static bool ShouldCommitAutoSwitch(
+        int startAutoGeneration,
+        int currentAutoGeneration,
+        bool autoSwitchEnabled,
+        WindowsPowerMode? startTarget,
+        WindowsPowerMode? currentTarget)
+        => autoSwitchEnabled
+            && startAutoGeneration == currentAutoGeneration
+            && startTarget.HasValue
+            && startTarget == currentTarget;
+
     internal static void RememberCurrentBeforePerformance()
     {
         if (!WindowsPowerModeController.IsOverlaySupported || !WindowsPowerModeController.IsBalancedSchemeActive())
+        {
+            HardwareSettings.WindowsPowerModeBeforePerformance = null;
             return;
+        }
 
-        if (WindowsPowerModeController.GetCurrentMode() is { } current && current != WindowsPowerMode.BestPerformance)
-            HardwareSettings.WindowsPowerModeBeforePerformance = current;
+        var current = WindowsPowerModeController.GetCurrentMode();
+        HardwareSettings.WindowsPowerModeBeforePerformance =
+            current is { } mode && mode != WindowsPowerMode.BestPerformance ? mode : null;
     }
 
     internal static bool TrySetOverlayIfBalanced(WindowsPowerMode mode, string trigger)
@@ -96,20 +111,17 @@ internal static class WindowsPowerModeService
 
     /// <summary>
     /// Syncs the Windows overlay after BIOS performance mode has entered or left high
-    /// performance. On disable, leaves non-BestPerformance choices untouched so wake or manual
-    /// power-saving modes are never overwritten.
+    /// performance. Returns false only when the overlay write itself failed, leaving the
+    /// restore snapshot intact so a later retry can recover it.
     /// </summary>
-    internal static void SyncForPerformanceMode(bool performanceActive, string trigger)
+    internal static bool SyncForPerformanceMode(bool performanceActive, string trigger)
     {
         if (performanceActive)
-        {
-            TrySetOverlayIfBalanced(WindowsPowerMode.BestPerformance, trigger);
-            return;
-        }
+            return TrySetOverlayIfBalanced(WindowsPowerMode.BestPerformance, trigger);
 
-        var current = WindowsPowerModeController.IsOverlaySupported && WindowsPowerModeController.IsBalancedSchemeActive()
-            ? WindowsPowerModeController.GetCurrentMode()
-            : null;
+        var overlayActive = WindowsPowerModeController.IsOverlaySupported
+            && WindowsPowerModeController.IsBalancedSchemeActive();
+        var current = overlayActive ? WindowsPowerModeController.GetCurrentMode() : null;
         if (current == WindowsPowerMode.BestPerformance)
         {
             var restore = ResolveRestoreMode(
@@ -118,9 +130,14 @@ internal static class WindowsPowerModeService
                 HardwareSettings.WindowsPowerModeOnBattery,
                 HardwareSettings.WindowsPowerModeOnAc,
                 HardwareSettings.WindowsPowerModeBeforePerformance);
-            TrySetOverlayIfBalanced(restore, trigger);
+            if (!TrySetOverlayIfBalanced(restore, trigger))
+            {
+                AppLog.Error($"Could not restore Windows power mode to {restore} ({trigger}); keeping restore snapshot");
+                return false;
+            }
         }
 
         HardwareSettings.WindowsPowerModeBeforePerformance = null;
+        return true;
     }
 }

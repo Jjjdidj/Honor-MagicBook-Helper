@@ -67,6 +67,7 @@ internal sealed class BatteryPage : ControlPanelPage
     private bool _updating;
     private bool _busy;
     private bool _probing;
+    private bool _probePending;
     private int _probeGeneration;
 
     internal BatteryPage(ControlPanelForm owner) : base(owner)
@@ -677,7 +678,8 @@ internal sealed class BatteryPage : ControlPanelPage
         _updating = false;
 
         var oneTimeRestore = HardwareSettings.OneTimeFullChargeRestoreMode;
-        if (oneTimeRestore is { } restoreMode)
+        if (oneTimeRestore is { } restoreMode
+            && state.BatteryMode is null or BatteryProtectionMode.Disabled)
         {
             _oneTimeButton.Text = L.T("Отменить и вернуть лимит", "Cancel and restore limit", "取消临时充满");
             _oneTimeButton.Visible = true;
@@ -785,7 +787,7 @@ internal sealed class BatteryPage : ControlPanelPage
             "panel");
     }
 
-    private async Task ApplyWindowsPowerModeAsync(WindowsPowerMode target, string trigger)
+    private async Task ApplyWindowsPowerModeAsync(WindowsPowerMode target, string trigger, bool manual = true)
     {
         if (_performanceBusy || _powerModeStatus is null)
             return;
@@ -806,6 +808,9 @@ internal sealed class BatteryPage : ControlPanelPage
             {
                 if (!PerformanceModePolicy.CanEnable(out var reason))
                 {
+                    // BP-02: arm the AC retry flag when auto-switch is blocked below 20% on AC.
+                    if (!manual && SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online)
+                        Owner.MarkPendingAcPerformanceOnCharge();
                     SetStatus(_powerModeStatus, reason, AppTheme.Danger);
                     RefreshWindowsPowerMode();
                     return;
@@ -816,7 +821,8 @@ internal sealed class BatteryPage : ControlPanelPage
                     targetWindowsMode: WindowsPowerMode.BestPerformance,
                     _powerModeStatus,
                     _performanceStatus,
-                    trigger);
+                    trigger,
+                    manual);
                 return;
             }
         }
@@ -827,7 +833,8 @@ internal sealed class BatteryPage : ControlPanelPage
                 targetWindowsMode: target,
                 _powerModeStatus,
                 _performanceStatus,
-                trigger);
+                trigger,
+                manual);
             return;
         }
 
@@ -891,7 +898,8 @@ internal sealed class BatteryPage : ControlPanelPage
             return;
         }
 
-        await ApplyWindowsPowerModeAsync(target, trigger);
+        // BP-01: auto-switching must never mutate the user's manual PreferredPerformanceMode.
+        await ApplyWindowsPowerModeAsync(target, trigger, manual: false);
     }
 
     private async Task ApplyPerformanceBindingAsync(
@@ -899,11 +907,14 @@ internal sealed class BatteryPage : ControlPanelPage
         WindowsPowerMode? targetWindowsMode,
         Label statusLabel,
         Label? secondaryStatusLabel,
-        string trigger)
+        string trigger,
+        bool manual = true)
     {
         if (_performanceBusy)
             return;
 
+        var startPerformanceGen = HardwareSettings.PerformancePreferenceGeneration;
+        var startAutoGen = HardwareSettings.AutoPowerModeGeneration;
         if (enablePerformance)
             WindowsPowerModeService.RememberCurrentBeforePerformance();
 
@@ -919,20 +930,67 @@ internal sealed class BatteryPage : ControlPanelPage
 
         if (outcome == HardwareApplyOutcome.Applied)
         {
+            // BP-03 / BP-04: re-check power policy, HUNTER, and preference/auto-switch
+            // generation after awaiting elevation; roll back EC if the conditions changed.
+            var currentTarget = !manual
+                ? WindowsPowerModeService.ResolveTargetForPowerLine(
+                    HardwareSettings.WindowsPowerModeAutoSwitch,
+                    SystemInformation.PowerStatus.PowerLineStatus,
+                    HardwareSettings.WindowsPowerModeOnBattery,
+                    HardwareSettings.WindowsPowerModeOnAc)
+                : targetWindowsMode;
+            var autoStillValid = manual || WindowsPowerModeService.ShouldCommitAutoSwitch(
+                startAutoGen,
+                HardwareSettings.AutoPowerModeGeneration,
+                HardwareSettings.WindowsPowerModeAutoSwitch,
+                targetWindowsMode,
+                currentTarget);
+            var manualStillValid = !manual
+                || HardwareSettings.PerformancePreferenceGeneration == startPerformanceGen;
+            var powerStillValid = !enablePerformance
+                || (SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online
+                    && PerformanceModePolicy.CanEnable(out _)
+                    && !HardwareSettings.HunterModeActive);
+
+            if (enablePerformance && (!powerStillValid || !autoStillValid || !manualStillValid))
+            {
+                await PrivilegedHardware.TryRunPowerUnlockTaskAsync(false, Elevation.Never);
+                HardwareSettings.WindowsPowerModeBeforePerformance = null;
+                Owner.NotifyPerformanceModeChanged();
+                if (IsDisposed)
+                    return;
+                SetStatus(statusLabel, L.T(
+                    "Условия изменились, режим не применён.",
+                    "Conditions changed; mode was not applied.",
+                    "条件已变化，未应用高性能模式。"), AppTheme.Danger);
+                RefreshState();
+                return;
+            }
+
             HardwareSettings.PerformanceModeActive = enablePerformance;
-            HardwareSettings.PreferredPerformanceMode = enablePerformance;
+            if (manual)
+                HardwareSettings.PreferredPerformanceMode = enablePerformance;
 
             var winApplied = true;
             if (targetWindowsMode is { } explicitMode)
             {
-                if (!enablePerformance)
-                    HardwareSettings.WindowsPowerModeBeforePerformance = null;
-                winApplied = !WindowsPowerModeController.IsBalancedSchemeActive()
-                    || WindowsPowerModeService.TrySetOverlayIfBalanced(explicitMode, trigger);
+                if (!manual && !autoStillValid)
+                {
+                    winApplied = false;
+                }
+                else
+                {
+                    // BP-06: write the target overlay before clearing the restore snapshot so a
+                    // failed write leaves recovery metadata intact.
+                    winApplied = !WindowsPowerModeController.IsBalancedSchemeActive()
+                        || WindowsPowerModeService.TrySetOverlayIfBalanced(explicitMode, trigger);
+                    if (!enablePerformance && winApplied)
+                        HardwareSettings.WindowsPowerModeBeforePerformance = null;
+                }
             }
             else
             {
-                WindowsPowerModeService.SyncForPerformanceMode(enablePerformance, trigger);
+                winApplied = WindowsPowerModeService.SyncForPerformanceMode(enablePerformance, trigger);
             }
 
             Owner.NotifyPerformanceModeChanged();
@@ -997,8 +1055,15 @@ internal sealed class BatteryPage : ControlPanelPage
             _probing = false;
         }
 
-        if (IsDisposed || generation != _probeGeneration || _reportBusy)
+        if (IsDisposed)
             return;
+
+        if (generation != _probeGeneration || _reportBusy)
+        {
+            // BP-08: remember that a probe result was superseded so report completion restarts it.
+            _probePending = true;
+            return;
+        }
 
         ApplyCapacity(capacity);
         _enableDiagnosticsButton.Visible = diagnosticDisabled;
@@ -1051,6 +1116,7 @@ internal sealed class BatteryPage : ControlPanelPage
 
         if (BatteryReport.UnavailableReason() is { } reason)
         {
+            UpdateDiagnosticsButton();
             SetStatus(_reportStatus, reason, AppTheme.Danger);
             return;
         }
@@ -1129,6 +1195,11 @@ internal sealed class BatteryPage : ControlPanelPage
                 _reportButton.Enabled = true;
                 _enableDiagnosticsButton.Enabled = true;
                 UpdateDiagnosticsButton();
+                if (_probePending)
+                {
+                    _probePending = false;
+                    _ = RefreshBatteryAndDiagnosticsAsync();
+                }
             }
         }
 
@@ -1180,6 +1251,12 @@ internal sealed class BatteryPage : ControlPanelPage
             {
                 _reportButton.Enabled = true;
                 _enableDiagnosticsButton.Enabled = true;
+                UpdateDiagnosticsButton();
+                if (_probePending)
+                {
+                    _probePending = false;
+                    _ = RefreshBatteryAndDiagnosticsAsync();
+                }
             }
         }
     }

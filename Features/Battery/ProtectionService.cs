@@ -20,12 +20,14 @@ internal sealed class BatteryProtectionService : IDisposable
         HardwareSettings.OneTimeFullChargeBootStamp = CurrentBootStamp();
         HardwareSettings.PreferredBatteryProtection = restoreMode;
         HardwareSettings.BatteryProtection = BatteryProtectionMode.Disabled;
+        HardwareSettings.BumpBatteryPreferenceGeneration();
     }
 
     internal static void ClearOneTimeFullCharge()
     {
         HardwareSettings.OneTimeFullChargeRestoreMode = null;
         HardwareSettings.OneTimeFullChargeBootStamp = null;
+        HardwareSettings.BumpBatteryPreferenceGeneration();
     }
 
     /// <summary>
@@ -64,11 +66,30 @@ internal sealed class BatteryProtectionService : IDisposable
             if (_disposed || HardwareSettings.OneTimeFullChargeRestoreMode is not { } pending)
                 return false;
 
+            var batteryGeneration = HardwareSettings.BatteryPreferenceGeneration;
             AppLog.Info($"Ending one-time full charge ({trigger}: unplugged={unplugged}, rebooted={rebooted}), restoring {pending}");
             if (!await PrivilegedHardware.TryRunBatteryTaskSilentlyAsync(pending))
             {
-                AppLog.Error($"Could not restore charge limit {pending} after one-time full charge; will retry on the next power event");
+                AppLog.Error($"Could not restore charge limit {pending} after one-time full charge; will retry on the next unplug or reboot");
                 onFailed?.Invoke(pending);
+                return false;
+            }
+
+            // BC-PROT-01: if the user changed the battery limit or cleared one-time charge
+            // while this silent restore was in flight, do not overwrite their newer choice.
+            if (!ShouldCommitOneTimeRestore(
+                    batteryGeneration,
+                    HardwareSettings.BatteryPreferenceGeneration,
+                    pending,
+                    HardwareSettings.OneTimeFullChargeRestoreMode))
+            {
+                AppLog.Info("Discarding stale one-time full charge restore because user preference changed in flight");
+                if (!_disposed
+                    && HardwareSettings.PreferredBatteryProtection is { } latest
+                    && latest != pending)
+                {
+                    _ = await PrivilegedHardware.TryRunBatteryTaskSilentlyAsync(latest);
+                }
                 return false;
             }
 
@@ -142,6 +163,14 @@ internal sealed class BatteryProtectionService : IDisposable
         var currentBootUtcTicks = DateTime.UtcNow.Ticks - currentTick * TimeSpan.TicksPerMillisecond;
         return Math.Abs(currentBootUtcTicks - savedBootUtcTicks) > TimeSpan.FromMinutes(2).Ticks;
     }
+
+    internal static bool ShouldCommitOneTimeRestore(
+        int startBatteryGeneration,
+        int currentBatteryGeneration,
+        BatteryProtectionMode pendingMode,
+        BatteryProtectionMode? currentOneTimeMode)
+        => startBatteryGeneration == currentBatteryGeneration
+            && currentOneTimeMode == pendingMode;
 
     internal BatteryProtectionMode? DesiredResumeMode()
     {
