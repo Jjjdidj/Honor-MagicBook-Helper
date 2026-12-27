@@ -1674,7 +1674,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
         if (_disposed)
             return;
 
-        _ = Task.Run(() =>
+        _ = Task.Run(async () =>
         {
             try
             {
@@ -1689,13 +1689,14 @@ internal sealed class HelperApplicationContext : ApplicationContext
                 if (next == 0)
                     next = rates[0];
 
-                if (!RefreshRateController.TrySet(mode, next))
+                var outcome = await _refreshRate.ApplyManualAsync(next, "function-key");
+                if (outcome != RefreshRateApplyOutcome.Applied)
                 {
-                    AppLog.Error($"Refresh rate switch to {next} Hz by a function key failed at {mode.Width}x{mode.Height}");
+                    if (outcome == RefreshRateApplyOutcome.Failed)
+                        AppLog.Error($"Refresh rate switch to {next} Hz by a function key failed at {mode.Width}x{mode.Height}");
                     return;
                 }
 
-                AppLog.Info($"Refresh rate {mode.Hertz} -> {next} Hz at {mode.Width}x{mode.Height} (function key)");
                 ShowNotification(
                     L.T(
                         $"Частота обновления: {next} Гц",
@@ -2332,8 +2333,9 @@ internal sealed class HelperApplicationContext : ApplicationContext
             }
 
             // Unplugging and plugging in the charger is the only reason to change
-            // the rate: at other times the person's choice is not touched.
-            _ = _refreshRate.ApplyAsync("power");
+            // the rate: battery-percentage StatusChange events must not override a manual rate.
+            if (currentPowerLine != previousPowerLine)
+                _ = _refreshRate.ApplyAsync("power");
             _ = _batteryProtection.CheckOneTimeFullChargeRestoreAsync(
                 "power", NotifyOneTimeFullChargeRestored, NotifyOneTimeFullChargeRestoreFailed);
             _keepAwake.OnPowerStatusChanged();
