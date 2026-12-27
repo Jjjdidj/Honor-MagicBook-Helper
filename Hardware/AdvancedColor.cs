@@ -24,11 +24,25 @@ internal static class AdvancedColor
     private const int ModeInfoSize = 64;
 
     internal static bool IsEnabled()
+        => TryIsEnabled(out var enabled, out _) && enabled;
+
+    internal static bool TryIsEnabled(out bool enabled, out string? error)
     {
+        enabled = false;
+        error = null;
         try
         {
-            if (DisplayTopology.FindInternalPath() is { } internalPath)
+            if (!DisplayTopology.TryQueryActivePaths(out var activePaths, out var topologyError))
             {
+                error = topologyError ?? "Display topology query failed";
+                return false;
+            }
+
+            foreach (var internalPath in activePaths)
+            {
+                if (!internalPath.IsInternal)
+                    continue;
+
                 var info = new AdvancedColorInfo
                 {
                     Header = new DeviceInfoHeader
@@ -39,28 +53,48 @@ internal static class AdvancedColor
                         Id = internalPath.TargetId
                     }
                 };
-                return DisplayConfigGetDeviceInfo(ref info) == 0
-                    && (info.Value & AdvancedColorEnabledFlag) != 0;
+                var result = DisplayConfigGetDeviceInfo(ref info);
+                if (result != 0)
+                {
+                    error = $"DisplayConfigGetDeviceInfo failed (code {result})";
+                    return false;
+                }
+
+                enabled = (info.Value & AdvancedColorEnabledFlag) != 0;
+                return true;
             }
 
-            return QueryAnyEnabled();
+            return TryQueryAnyEnabled(out enabled, out error);
         }
         catch (Exception exception)
         {
             AppLog.Error("Advanced colour query failed", exception);
+            error = exception.Message;
             return false;
         }
     }
 
-    private static bool QueryAnyEnabled()
+    private static bool TryQueryAnyEnabled(out bool enabled, out string? error)
     {
+        enabled = false;
+        error = null;
         for (var attempt = 0; attempt < 3; attempt++)
         {
-            if (GetDisplayConfigBufferSizes(QueryOnlyActivePaths, out var pathCount, out var modeCount) != 0)
+            var sizeResult = GetDisplayConfigBufferSizes(QueryOnlyActivePaths, out var pathCount, out var modeCount);
+            if (sizeResult != 0)
+            {
+                error = $"GetDisplayConfigBufferSizes failed (code {sizeResult})";
                 return false;
+            }
 
-            if (pathCount is 0 or > MaxPaths)
+            if (pathCount == 0)
+                return true;
+
+            if (pathCount > MaxPaths)
+            {
+                error = $"GetDisplayConfigBufferSizes returned invalid path count {pathCount}";
                 return false;
+            }
 
             var size = Marshal.SizeOf<PathInfo>();
             var paths = Marshal.AllocHGlobal(checked((int)pathCount * size));
@@ -72,15 +106,27 @@ internal static class AdvancedColor
                 var result = QueryDisplayConfig(QueryOnlyActivePaths, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero);
                 if (result == ErrorInsufficientBuffer)
                     continue;
-                if (result != 0 || pathCount > MaxPaths)
+                if (result != 0)
+                {
+                    error = $"QueryDisplayConfig failed (code {result})";
                     return false;
+                }
+                if (pathCount > MaxPaths)
+                {
+                    error = $"QueryDisplayConfig returned invalid path count {pathCount}";
+                    return false;
+                }
 
+                var queried = 0;
+                var succeeded = 0;
+                var lastFailure = 0;
                 for (var index = 0; index < pathCount; index++)
                 {
                     var path = Marshal.PtrToStructure<PathInfo>(IntPtr.Add(paths, index * size));
                     if (path.TargetInfo.TargetAvailable == 0)
                         continue;
 
+                    queried++;
                     var info = new AdvancedColorInfo
                     {
                         Header = new DeviceInfoHeader
@@ -92,12 +138,29 @@ internal static class AdvancedColor
                         }
                     };
 
-                    if (DisplayConfigGetDeviceInfo(ref info) == 0
-                        && (info.Value & AdvancedColorEnabledFlag) != 0)
-                        return true;
+                    var infoResult = DisplayConfigGetDeviceInfo(ref info);
+                    if (infoResult == 0)
+                    {
+                        succeeded++;
+                        if ((info.Value & AdvancedColorEnabledFlag) != 0)
+                        {
+                            enabled = true;
+                            return true;
+                        }
+                    }
+                    else
+                    {
+                        lastFailure = infoResult;
+                    }
                 }
 
-                return false;
+                if (queried > 0 && succeeded == 0)
+                {
+                    error = $"DisplayConfigGetDeviceInfo failed (code {lastFailure})";
+                    return false;
+                }
+
+                return true;
             }
             finally
             {
@@ -107,6 +170,7 @@ internal static class AdvancedColor
             }
         }
 
+        error = "QueryDisplayConfig retry limit exceeded (ERROR_INSUFFICIENT_BUFFER)";
         return false;
     }
 

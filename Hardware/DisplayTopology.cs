@@ -28,31 +28,57 @@ internal static class DisplayTopology
 
     internal static IReadOnlyList<ActivePath> QueryActivePaths()
     {
+        if (TryQueryActivePaths(out var paths, out var error))
+            return paths;
+
+        if (error is not null)
+            AppLog.Error($"Display topology query failed: {error}");
+        return [];
+    }
+
+    internal static bool TryQueryActivePaths(out IReadOnlyList<ActivePath> paths, out string? error)
+    {
+        paths = [];
+        error = null;
         for (var attempt = 0; attempt < 3; attempt++)
         {
-            if (GetDisplayConfigBufferSizes(QueryOnlyActivePaths, out var pathCount, out var modeCount) != 0)
-                return [];
-            if (pathCount is 0 or > MaxPaths)
-                return [];
+            var sizeResult = GetDisplayConfigBufferSizes(QueryOnlyActivePaths, out var pathCount, out var modeCount);
+            if (sizeResult != 0)
+            {
+                error = $"GetDisplayConfigBufferSizes failed (code {sizeResult})";
+                return false;
+            }
+
+            if (pathCount == 0)
+                return true;
+
+            if (pathCount > MaxPaths)
+            {
+                error = $"GetDisplayConfigBufferSizes returned invalid path count {pathCount}";
+                return false;
+            }
 
             var pathSize = Marshal.SizeOf<PathInfo>();
-            var paths = Marshal.AllocHGlobal((int)pathCount * pathSize);
-            var modes = Marshal.AllocHGlobal(Math.Max(1, (int)modeCount) * ModeInfoSize);
+            var pathsPtr = Marshal.AllocHGlobal((int)pathCount * pathSize);
+            var modesPtr = Marshal.AllocHGlobal(Math.Max(1, (int)modeCount) * ModeInfoSize);
             try
             {
                 // Always allocate modes when modeCount > 0; QueryDisplayConfig rejects a null buffer.
                 var result = QueryDisplayConfig(
-                    QueryOnlyActivePaths, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero);
+                    QueryOnlyActivePaths, ref pathCount, pathsPtr, ref modeCount, modesPtr, IntPtr.Zero);
                 if (result == ErrorInsufficientBuffer)
                     continue;
                 if (result != 0)
-                    return [];
+                {
+                    error = $"QueryDisplayConfig failed (code {result})";
+                    return false;
+                }
 
                 var raw = new List<PathInfo>((int)pathCount);
                 var sourceCounts = new Dictionary<(uint Low, int High, uint Id), int>();
                 for (var index = 0; index < pathCount; index++)
                 {
-                    var path = Marshal.PtrToStructure<PathInfo>(IntPtr.Add(paths, index * pathSize));
+                    var path = Marshal.PtrToStructure<PathInfo>(IntPtr.Add(pathsPtr, index * pathSize));
                     if (path.TargetInfo.TargetAvailable == 0)
                         continue;
 
@@ -81,16 +107,18 @@ internal static class DisplayTopology
                         path.TargetInfo.Id));
                 }
 
-                return list;
+                paths = list;
+                return true;
             }
             finally
             {
-                Marshal.FreeHGlobal(paths);
-                Marshal.FreeHGlobal(modes);
+                Marshal.FreeHGlobal(pathsPtr);
+                Marshal.FreeHGlobal(modesPtr);
             }
         }
 
-        return [];
+        error = "QueryDisplayConfig retry limit exceeded (ERROR_INSUFFICIENT_BUFFER)";
+        return false;
     }
 
     internal static ActivePath? FindInternalPath()

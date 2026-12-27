@@ -16,7 +16,10 @@ internal enum WallpaperSwitch
     Missing,
 
     /// <summary>Windows refused the change.</summary>
-    Failed
+    Failed,
+
+    /// <summary>Wallpaper sync was turned off before the switch ran.</summary>
+    Disabled
 }
 
 /// <summary>
@@ -90,7 +93,7 @@ internal static class WallpaperSync
                 return;
             }
 
-            SwitchToCurrentMode();
+            SwitchToCurrentMode(requireEnabled: true);
         }
         catch (Exception exception)
         {
@@ -112,18 +115,26 @@ internal static class WallpaperSync
         if (!HardwareSettings.WallpaperSyncEnabled)
             return;
 
-        _ = Task.Run(SwitchToCurrentMode);
+        _ = Task.Run(() => SwitchToCurrentMode(requireEnabled: true));
     }
+
+    internal static bool ShouldApplyWallpaper(bool requireEnabled, bool syncEnabled)
+        => !requireEnabled || syncEnabled;
 
     /// <summary>
     /// Puts the picture chosen for the mode in effect now on screen. Blocks for about a
     /// fifth of a second, so it is called from a background thread.
     /// </summary>
-    internal static WallpaperSwitch SwitchToCurrentMode()
+    internal static WallpaperSwitch SwitchToCurrentMode() => SwitchToCurrentMode(requireEnabled: false);
+
+    internal static WallpaperSwitch SwitchToCurrentMode(bool requireEnabled)
     {
         Applying.Wait();
         try
         {
+            if (!ShouldApplyWallpaper(requireEnabled, HardwareSettings.WallpaperSyncEnabled))
+                return WallpaperSwitch.Disabled;
+
             var dark = SystemTheme.IsDark;
             var path = dark ? HardwareSettings.WallpaperDarkPath : HardwareSettings.WallpaperLightPath;
             if (string.IsNullOrEmpty(path))

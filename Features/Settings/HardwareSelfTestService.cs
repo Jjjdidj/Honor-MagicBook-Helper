@@ -24,8 +24,26 @@ internal static class HardwareSelfTestService
     private const string ReportFileName = "hardware-self-test.txt";
     private const string WmiSecurityKeyPath = @"SYSTEM\CurrentControlSet\Control\WMI\Security";
     private const string HonorDataBlockGuid = "abbc0f5b-8ea1-11d1-a000-c90629100000";
+    private static readonly TimeSpan RpcProbeTimeout = TimeSpan.FromSeconds(5);
+    private static readonly Lock RunGate = new();
+    private static readonly Lock WriteGate = new();
+    private static Task<SelfTestReport>? _activeRun;
+    private static int _activeGeneration;
 
     internal static string ReportPath => Path.Combine(Path.GetDirectoryName(AppLog.FilePath)!, ReportFileName);
+
+    /// <summary>
+    /// Currently running self-test task, if any, so a rebuilt settings page can attach to
+    /// the in-flight run instead of launching a concurrent duplicate.
+    /// </summary>
+    internal static Task<SelfTestReport>? ActiveRun
+    {
+        get
+        {
+            lock (RunGate)
+                return _activeRun;
+        }
+    }
 
     /// <summary>
     /// Optional provider wired by the tray context to include observed unknown/diagnostic
@@ -34,9 +52,35 @@ internal static class HardwareSelfTestService
     /// </summary>
     internal static Func<IReadOnlyList<uint>>? UnknownEventCodesProvider { get; set; }
 
-    internal static Task<SelfTestReport> RunAsync() => Task.Run(Execute);
+    internal static Task<SelfTestReport> RunAsync()
+    {
+        lock (RunGate)
+        {
+            if (_activeRun is { IsCompleted: false } existing)
+                return existing;
 
-    private static SelfTestReport Execute()
+            var generation = ++_activeGeneration;
+            var task = Task.Run(() =>
+            {
+                try
+                {
+                    return Execute(generation);
+                }
+                finally
+                {
+                    lock (RunGate)
+                    {
+                        if (generation == _activeGeneration)
+                            _activeRun = null;
+                    }
+                }
+            });
+            _activeRun = task;
+            return task;
+        }
+    }
+
+    private static SelfTestReport Execute(int generation)
     {
         var supported = 0;
         var unsupported = 0;
@@ -177,8 +221,13 @@ internal static class HardwareSelfTestService
 
         // --- Audio ---
         AddSection("Audio");
-        var speakerProbe = SafeCallStruct(SpeakerEffectController.ProbeForSelfTest, out var speakerProbeError);
-        if (speakerProbe is { } speaker && speaker.Backend != SpeakerBackendKind.None)
+        var speakerProbe = SafeCallStructWithTimeout(
+            SpeakerEffectController.ProbeForSelfTest, RpcProbeTimeout, out var speakerTimedOut, out var speakerProbeError);
+        if (speakerTimedOut)
+        {
+            AddAttention("Speaker effect presets", "probe timed out");
+        }
+        else if (speakerProbe is { } speaker && speaker.Backend != SpeakerBackendKind.None)
         {
             var dtsDetail = speaker.Backend == SpeakerBackendKind.DtsXUltra
                 ? speaker.Detail
@@ -194,14 +243,20 @@ internal static class HardwareSelfTestService
             AddUnsupported("Speaker effect presets", detail);
         }
 
-        var microphoneProbe = SafeCallStruct(MicrophoneSceneController.ProbeForSelfTest, out var microphoneProbeError);
-        if (microphoneProbe is { } microphone && microphone.Backend != MicrophoneBackendKind.None)
+        var microphoneProbe = SafeCallStructWithTimeout(
+            MicrophoneSceneController.ProbeForSelfTest, RpcProbeTimeout, out var microphoneTimedOut, out var microphoneProbeError);
+        if (microphoneTimedOut)
+        {
+            AddAttention("Microphone pickup scenes", "probe timed out");
+        }
+        else if (microphoneProbe is { } microphone && microphone.Backend != MicrophoneBackendKind.None)
         {
             var backend = MicrophoneSceneController.BackendDisplayName(microphone.Backend);
-            var scene = SafeCall(MicrophoneSceneController.Read, out _);
+            var scene = SafeCallWithTimeout(MicrophoneSceneController.Read, RpcProbeTimeout, out var readTimedOut, out _);
+            var currentText = readTimedOut ? "timed out" : scene?.ToString() ?? "unknown";
             AddOk(
                 "Microphone pickup scenes",
-                $"available ({backend}), current={scene?.ToString() ?? "unknown"}, {microphone.Detail}");
+                $"available ({backend}), current={currentText}, {microphone.Detail}");
         }
         else
         {
@@ -220,8 +275,7 @@ internal static class HardwareSelfTestService
         var reportText = string.Join(Environment.NewLine, header) + Environment.NewLine;
 
         var outputPath = ReportPath;
-        Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
-        File.WriteAllText(outputPath, reportText, Encoding.UTF8);
+        WriteReportAtomically(outputPath, reportText, generation);
 
         return new SelfTestReport(supported, unsupported, attention, outputPath, reportText);
     }
@@ -438,29 +492,53 @@ internal static class HardwareSelfTestService
         Action<string, string> addUnsupported,
         Action<string, string> addAttention)
     {
-        var paths = SafeCall(DisplayTopology.QueryActivePaths, out _ ) ?? [];
-        var internalCount = paths.Count(path => path.IsInternal);
-        var externalPaths = paths.Where(path => !path.IsInternal).ToList();
-        addOk("Active display topology",
-            $"internal={internalCount}, external={externalPaths.Count}, singleDisplay={RefreshRateController.IsSingleDisplay()}");
-
-        var mode = RefreshRateController.Query();
-        if (mode is { } current)
+        var topologyOk = false;
+        string? topologyError = null;
+        IReadOnlyList<DisplayTopology.ActivePath> paths = [];
+        try
         {
-            var rates = RefreshRateController.AvailableRates(current);
-            var rateList = rates.Count > 0 ? string.Join(", ", rates.Select(r => $"{r} Hz")) : "none";
-            addOk("Built-in refresh rates",
-                $"{current.Width}x{current.Height} @ {current.Hertz} Hz (supported: {rateList})");
+            topologyOk = DisplayTopology.TryQueryActivePaths(out paths, out topologyError);
+        }
+        catch (Exception exception)
+        {
+            topologyError = exception.Message;
+        }
+
+        if (topologyOk)
+        {
+            var internalCount = paths.Count(path => path.IsInternal);
+            var externalPaths = paths.Where(path => !path.IsInternal).ToList();
+            addOk("Active display topology",
+                $"internal={internalCount}, external={externalPaths.Count}, singleDisplay={RefreshRateController.IsSingleDisplay()}");
+
+            var mode = RefreshRateController.Query();
+            if (mode is { } current)
+            {
+                var rates = RefreshRateController.AvailableRates(current);
+                var rateList = rates.Count > 0 ? string.Join(", ", rates.Select(r => $"{r} Hz")) : "none";
+                addOk("Built-in refresh rates",
+                    $"{current.Width}x{current.Height} @ {current.Hertz} Hz (supported: {rateList})");
+            }
+            else
+            {
+                addUnsupported("Built-in refresh rates", "internal active path unavailable or cloned");
+            }
         }
         else
         {
-            addUnsupported("Built-in refresh rates", "internal active path unavailable or cloned");
+            var reason = topologyError ?? "unknown error";
+            addAttention("Active display topology", $"query failed ({reason})");
+            addAttention("Built-in refresh rates", $"display topology query failed ({reason})");
         }
 
         var externalMonitors = SafeCall(ExternalMonitorBrightness.ProbeAll, out var ddcErr) ?? [];
         if (ddcErr is not null)
         {
             addAttention("External DDC/CI brightness", ddcErr);
+        }
+        else if (externalMonitors.Count == 0 && !topologyOk)
+        {
+            addAttention("External DDC/CI brightness", $"display topology query failed ({topologyError ?? "unknown error"})");
         }
         else if (externalMonitors.Count == 0)
         {
@@ -479,8 +557,21 @@ internal static class HardwareSelfTestService
             }
         }
 
-        var hdr = SafeCall(AdvancedColor.IsEnabled, out _);
-        if (hdr)
+        bool hdrOk = false;
+        bool hdr = false;
+        string? hdrError = null;
+        try
+        {
+            hdrOk = AdvancedColor.TryIsEnabled(out hdr, out hdrError);
+        }
+        catch (Exception exception)
+        {
+            hdrError = exception.Message;
+        }
+
+        if (!hdrOk)
+            addAttention("Advanced colour / HDR", $"query failed ({hdrError ?? "unknown error"})");
+        else if (hdr)
             addAttention("Advanced colour / HDR", "enabled (blocks gamma ramp / 3D LUT eye-comfort)");
         else
             addOk("Advanced colour / HDR", "off");
@@ -489,7 +580,8 @@ internal static class HardwareSelfTestService
         var hasPrimaries = DisplayColorProfile.IsAvailable();
         if (hasIcc && hasPrimaries)
         {
-            addOk("Panel colour profile (ICC)", $"HonorNative.icc readable; associated={DisplayColorProfile.GetAssociated() ?? "none"}");
+            var associated = FormatAssociatedIccForReport(DisplayColorProfile.GetAssociated());
+            addOk("Panel colour profile (ICC)", $"HonorNative.icc readable; associated={associated}");
         }
         else
         {
@@ -965,6 +1057,76 @@ internal static class HardwareSelfTestService
         {
             error = exception.Message;
             return default;
+        }
+    }
+
+    /// <summary>
+    /// Applies the OEM ICC whitelist to the currently associated profile name on the success
+    /// branch as well so personal calibration filenames never leak into shared reports.
+    /// </summary>
+    internal static string FormatAssociatedIccForReport(string? associated)
+    {
+        if (string.IsNullOrWhiteSpace(associated))
+            return "none";
+
+        var filtered = FilterHonorIccNames([associated]);
+        return filtered.Count > 0 ? filtered[0] : "custom (name redacted)";
+    }
+
+    internal static void WriteReportAtomically(string outputPath, string reportText, int generation)
+    {
+        lock (WriteGate)
+        {
+            if (generation != Volatile.Read(ref _activeGeneration))
+                return;
+
+            var directory = Path.GetDirectoryName(outputPath)!;
+            Directory.CreateDirectory(directory);
+            var tempPath = $"{outputPath}.{generation}.tmp";
+            File.WriteAllText(tempPath, reportText, Encoding.UTF8);
+            File.Move(tempPath, outputPath, overwrite: true);
+        }
+    }
+
+    internal static T? SafeCallWithTimeout<T>(Func<T> func, TimeSpan timeout, out bool timedOut, out string? error)
+    {
+        timedOut = false;
+        error = null;
+        try
+        {
+            return Task.Run(func).WaitAsync(timeout).GetAwaiter().GetResult();
+        }
+        catch (TimeoutException)
+        {
+            timedOut = true;
+            error = "probe timed out";
+            return default;
+        }
+        catch (Exception exception)
+        {
+            error = exception.Message;
+            return default;
+        }
+    }
+
+    internal static T? SafeCallStructWithTimeout<T>(Func<T> func, TimeSpan timeout, out bool timedOut, out string? error) where T : struct
+    {
+        timedOut = false;
+        error = null;
+        try
+        {
+            return Task.Run(func).WaitAsync(timeout).GetAwaiter().GetResult();
+        }
+        catch (TimeoutException)
+        {
+            timedOut = true;
+            error = "probe timed out";
+            return null;
+        }
+        catch (Exception exception)
+        {
+            error = exception.Message;
+            return null;
         }
     }
 

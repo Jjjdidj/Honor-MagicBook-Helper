@@ -57,6 +57,7 @@ internal sealed class SettingsPage : ControlPanelPage
     private Control _wallpaperRows = null!;
     private Label _wallpaperSlideshowNote = null!;
     private Label _wallpaperStatus = null!;
+    private int _wallpaperGeneration;
     private CheckBox _startup = null!;
     private CheckBox _notifications = null!;
     // The card that holds the binding row: the overview's hint scrolls to where it starts.
@@ -111,6 +112,8 @@ internal sealed class SettingsPage : ControlPanelPage
         ApplicationUpdateWatcher.Changed += OnApplicationUpdateStateChanged;
         ApplicationUpdateService.ActiveStateChanged += OnApplicationUpdateStateChanged;
         RefreshState();
+        if (HardwareSelfTestService.ActiveRun is { IsCompleted: false })
+            _ = RunSelfTestAsync();
     }
 
     protected override void Dispose(bool disposing)
@@ -510,7 +513,7 @@ internal sealed class SettingsPage : ControlPanelPage
 
         try
         {
-            var report = await HardwareSelfTestService.RunAsync();
+            var report = await HardwareSelfTestService.RunAsync().WaitAsync(TimeSpan.FromSeconds(30));
             if (IsDisposed)
                 return;
 
@@ -521,6 +524,17 @@ internal sealed class SettingsPage : ControlPanelPage
                     "已完成 · 支持 {0} 项 · 不支持 {1} 项 · 需关注 {2} 项"),
                 report.SupportedCount, report.UnsupportedCount, report.AttentionCount),
                 AppTheme.Accent);
+        }
+        catch (TimeoutException)
+        {
+            AppLog.Error("Hardware self-test timed out");
+            if (IsDisposed)
+                return;
+
+            SetStatus(_selfTestStatus, L.T(
+                "Проверка заняла слишком много времени. Попробуйте снова.",
+                "The self-test timed out. Please try again.",
+                "自检超时，请稍后重试。"), AppTheme.Danger);
         }
         catch (Exception exception)
         {
@@ -871,18 +885,20 @@ internal sealed class SettingsPage : ControlPanelPage
     /// </summary>
     private async Task ApplyWallpaperSyncAsync(bool enabled)
     {
+        var generation = ++_wallpaperGeneration;
         HardwareSettings.WallpaperSyncEnabled = enabled;
         _wallpaperRows.Visible = enabled;
         if (!enabled)
         {
+            _wallpaperSlideshowNote.Visible = false;
             SetStatus(_wallpaperStatus, null);
             return;
         }
 
-        var result = await Task.Run(WallpaperSync.SwitchToCurrentMode);
+        var result = await Task.Run(() => WallpaperSync.SwitchToCurrentMode(requireEnabled: true));
         // The page is rebuilt when the language or the theme changes, and the switch can be
-        // flipped just before that: the status line would then belong to a disposed page.
-        if (IsDisposed)
+        // flipped again while the write is in flight: discard stale results.
+        if (IsDisposed || generation != _wallpaperGeneration || !HardwareSettings.WallpaperSyncEnabled || result == WallpaperSwitch.Disabled)
             return;
         _wallpaperSlideshowNote.Visible = DesktopWallpaper.IsSlideshow;
         ReportWallpaperSwitch(result);
@@ -947,10 +963,11 @@ internal sealed class SettingsPage : ControlPanelPage
             return;
         }
 
-        var result = await Task.Run(WallpaperSync.SwitchToCurrentMode);
-        // Same reason as in ApplyWallpaperSyncAsync: the write is the last thing this page
-        // does, and it must not land on a page that a rebuild has disposed.
-        if (IsDisposed)
+        var generation = ++_wallpaperGeneration;
+        var result = await Task.Run(() => WallpaperSync.SwitchToCurrentMode(requireEnabled: true));
+        // Same reason as in ApplyWallpaperSyncAsync: discard results if the page was rebuilt,
+        // another picture was picked, or the switch was turned off while in flight.
+        if (IsDisposed || generation != _wallpaperGeneration || !HardwareSettings.WallpaperSyncEnabled || result == WallpaperSwitch.Disabled)
             return;
         _wallpaperSlideshowNote.Visible = DesktopWallpaper.IsSlideshow;
         ReportWallpaperSwitch(result);
@@ -960,6 +977,10 @@ internal sealed class SettingsPage : ControlPanelPage
     {
         switch (result)
         {
+            case WallpaperSwitch.Disabled:
+                _wallpaperSlideshowNote.Visible = false;
+                SetStatus(_wallpaperStatus, null);
+                break;
             case WallpaperSwitch.Switched:
             case WallpaperSwitch.AlreadyThere:
                 _wallpaperSlideshowNote.Visible = HardwareSettings.WallpaperSyncEnabled && DesktopWallpaper.IsSlideshow;
