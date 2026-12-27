@@ -84,6 +84,7 @@ internal static class VerifyMain
         Run("Batch2AuditFixes", VerifyBatch2AuditFixes);
         Run("Batch3AuditFixes", VerifyBatch3AuditFixes);
         Run("Batch4AuditFixes", VerifyBatch4AuditFixes);
+        Run("Batch5AuditFixes", VerifyBatch5AuditFixes);
 
         Console.WriteLine($"ALL {_passed} VERIFICATION SUITES PASSED.");
         return 0;
@@ -3099,6 +3100,76 @@ internal static class VerifyMain
         {
             try { System.IO.Directory.Delete(atomDir, recursive: true); } catch { }
         }
+    }
+
+    private static void VerifyBatch5AuditFixes()
+    {
+        // BP-03: auto power mode commit guard rejects stale generation, disabled switch, or changed target.
+        Assert(WindowsPowerModeService.ShouldCommitAutoSwitch(1, 1, true, WindowsPowerMode.BestPerformance, WindowsPowerMode.BestPerformance),
+            "BP-03: unchanged auto-switch state commits");
+        Assert(!WindowsPowerModeService.ShouldCommitAutoSwitch(1, 2, true, WindowsPowerMode.BestPerformance, WindowsPowerMode.BestPerformance),
+            "BP-03: rule edit during await aborts commit");
+        Assert(!WindowsPowerModeService.ShouldCommitAutoSwitch(1, 1, false, WindowsPowerMode.BestPerformance, WindowsPowerMode.BestPerformance),
+            "BP-03: disabling auto-switch during await aborts commit");
+        Assert(!WindowsPowerModeService.ShouldCommitAutoSwitch(1, 1, true, WindowsPowerMode.BestPerformance, WindowsPowerMode.Balanced),
+            "BP-03: target change during await aborts commit");
+
+        // BC-PROT-01: one-time full charge restore guard rejects changed generation or cleared/replaced mode.
+        Assert(BatteryProtectionService.ShouldCommitOneTimeRestore(5, 5, BatteryProtectionMode.Office, BatteryProtectionMode.Office),
+            "BC-PROT-01: matching one-time restore commits");
+        Assert(!BatteryProtectionService.ShouldCommitOneTimeRestore(5, 6, BatteryProtectionMode.Office, BatteryProtectionMode.Office),
+            "BC-PROT-01: preference change during await aborts restore");
+        Assert(!BatteryProtectionService.ShouldCommitOneTimeRestore(5, 5, BatteryProtectionMode.Office, null),
+            "BC-PROT-01: cleared one-time flag aborts restore");
+        Assert(!BatteryProtectionService.ShouldCommitOneTimeRestore(5, 5, BatteryProtectionMode.Office, BatteryProtectionMode.Home),
+            "BC-PROT-01: replaced restore target aborts restore");
+
+        // RS-F1: mode refresh readback effects are gated by FunctionHotkeysEnabled.
+        Assert(HelperApplicationContext.ShouldApplyModeRefreshEffects(true), "RS-F1: hotkeys on applies mode effects");
+        Assert(!HelperApplicationContext.ShouldApplyModeRefreshEffects(false), "RS-F1: hotkeys off skips mode effects");
+
+        // RS-F3: snapshot reconciliation preserves newer event-driven performance/backlight state.
+        var staleSnap = new HardwareSensorSnapshot(
+            DateTime.UtcNow, 2000, 1800, 50, 34,
+            KeyboardBacklightMode: 0x02, ChargeStart: 70, ChargeEnd: 90,
+            Fan1TargetRpm: 2100, Fan2TargetRpm: 1900, PerformanceMode: 0x00, FnLockMode: 1, LidOpenPowerOn: 1);
+        var reconciled = HardwareSensorController.ReconcileSnapshotWithRegistry(
+            staleSnap, hunterActive: false, performanceActive: true, backlight: KeyboardBacklightLevel.High);
+        AssertEqual(reconciled.PerformanceMode, (int?)0x01, "RS-F3: preserves newer PerformanceMode");
+        AssertEqual(reconciled.KeyboardBacklightMode, (int?)0x04, "RS-F3: preserves newer backlight High");
+        AssertEqual(reconciled.CpuTemperature, (int?)50, "RS-F3: keeps unrelated temperature reading");
+
+        // IN-K03: all-day schedule (on == off) uses DateTime.MaxValue instead of next day's same hour.
+        var sampleNow = new DateTime(2026, 12, 27, 10, 0, 0);
+        AssertEqual(BacklightScheduleService.ComputeManualOverrideUntil(true, 18, 18, sampleNow),
+            (DateTime?)DateTime.MaxValue, "IN-K03: all-day schedule keeps manual override indefinitely");
+        AssertEqual(BacklightScheduleService.ComputeManualOverrideUntil(true, 18, 6, sampleNow),
+            (DateTime?)new DateTime(2026, 12, 27, 18, 0, 0), "IN-K03: normal schedule expires at next boundary");
+        AssertEqual(BacklightScheduleService.ComputeManualOverrideUntil(false, 18, 6, sampleNow),
+            (DateTime?)null, "IN-K03: disabled schedule returns null");
+
+        // IN-M02: Toggle keeps success when live endpoint still matches target after delayed notification.
+        Assert(MicMuteService.ShouldKeepToggleAfterSupersede(true, true), "IN-M02: stale notification keeps true toggle");
+        Assert(!MicMuteService.ShouldKeepToggleAfterSupersede(false, true), "IN-M02: real external flip cancels toggle");
+        Assert(!MicMuteService.ShouldKeepToggleAfterSupersede(null, true), "IN-M02: unreadable endpoint cancels toggle");
+
+        // IN-T02: CM_Get_DevNode_Status error maps to unknown (null) rather than enabled (false).
+        AssertEqual(TouchscreenController.MapDevNodeDisabledState(1, 0, 0), (bool?)null, "IN-T02: non-zero CONFIGRET is null");
+        AssertEqual(TouchscreenController.MapDevNodeDisabledState(0, NativeMethods.DnHasProblem, NativeMethods.CmProbDisabled),
+            (bool?)true, "IN-T02: CM_PROB_DISABLED is disabled");
+        AssertEqual(TouchscreenController.MapDevNodeDisabledState(0, 0, 0), (bool?)false, "IN-T02: healthy node is enabled");
+
+        // BC-CAP-01: 0xFFFFFFFF (-1) rate and BATTERY_CAPACITY_RELATIVE flag rejected.
+        var negOneBuf = new byte[16];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(negOneBuf.AsSpan(12, 4), -1);
+        AssertEqual(BatteryCapacityReader.ParseBatteryStatusRate(negOneBuf), (double?)null, "BC-CAP-01: 0xFFFFFFFF rejected");
+        Assert(BatteryCapacityReader.IsRelativeCapacity(0x40000000u), "BC-CAP-01: relative flag detected");
+        Assert(!BatteryCapacityReader.IsRelativeCapacity(0x80000000u), "BC-CAP-01: system battery flag is not relative");
+
+        // KA-04: expiry effects run only when generation still matches and keep-awake remains inactive.
+        Assert(KeepAwakeService.ShouldEmitExpiryEffects(3, 3, false), "KA-04: current inactive expiry emits effects");
+        Assert(!KeepAwakeService.ShouldEmitExpiryEffects(3, 4, false), "KA-04: superseded generation skips effects");
+        Assert(!KeepAwakeService.ShouldEmitExpiryEffects(3, 4, true), "KA-04: restarted session skips effects");
     }
 }
 '@
