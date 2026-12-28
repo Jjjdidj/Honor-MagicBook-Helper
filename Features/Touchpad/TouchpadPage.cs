@@ -399,21 +399,26 @@ internal sealed class TouchpadPage : ControlPanelPage
         var applied = false;
         try
         {
-            await Task.Run(() => TouchpadPressureController.SetLevel(level));
-            HardwareSettings.TouchpadPressure = level;
-            applied = true;
+            var (outcome, error) = await TouchpadApplyService.ApplyPressureAsync(level);
             if (IsDisposed)
                 return;
-            SetApplied(_feelStatus);
-        }
-        catch (Exception exception)
-        {
-            if (IsDisposed)
-                return;
-            SetStatus(_feelStatus,
-                L.T("Не удалось изменить: ", "Could not change: ", "无法更改：") + exception.Message,
-                AppTheme.Danger);
-            RestorePressureButtons(previous);
+            if (outcome == HardwareApplyOutcome.Applied)
+            {
+                applied = true;
+                SetApplied(_feelStatus);
+            }
+            else if (outcome == HardwareApplyOutcome.Busy)
+            {
+                RestorePressureButtons(previous);
+                SetStatus(_feelStatus, DescribeOutcome(HardwareApplyOutcome.Busy, error), null);
+            }
+            else
+            {
+                SetStatus(_feelStatus,
+                    L.T("Не удалось изменить: ", "Could not change: ", "无法更改：") + error,
+                    AppTheme.Danger);
+                RestorePressureButtons(previous);
+            }
         }
         finally
         {
@@ -437,21 +442,26 @@ internal sealed class TouchpadPage : ControlPanelPage
         var applied = false;
         try
         {
-            await Task.Run(() => TouchpadHapticsController.SetLevel(level));
-            HardwareSettings.TouchpadHaptics = level;
-            applied = true;
+            var (outcome, error) = await TouchpadApplyService.ApplyHapticsAsync(level);
             if (IsDisposed)
                 return;
-            SetApplied(_feelStatus);
-        }
-        catch (Exception exception)
-        {
-            if (IsDisposed)
-                return;
-            SetStatus(_feelStatus,
-                L.T("Не удалось изменить: ", "Could not change: ", "无法更改：") + exception.Message,
-                AppTheme.Danger);
-            RestoreHapticsButtons(previous);
+            if (outcome == HardwareApplyOutcome.Applied)
+            {
+                applied = true;
+                SetApplied(_feelStatus);
+            }
+            else if (outcome == HardwareApplyOutcome.Busy)
+            {
+                RestoreHapticsButtons(previous);
+                SetStatus(_feelStatus, DescribeOutcome(HardwareApplyOutcome.Busy, error), null);
+            }
+            else
+            {
+                SetStatus(_feelStatus,
+                    L.T("Не удалось изменить: ", "Could not change: ", "无法更改：") + error,
+                    AppTheme.Danger);
+                RestoreHapticsButtons(previous);
+            }
         }
         finally
         {
@@ -491,23 +501,30 @@ internal sealed class TouchpadPage : ControlPanelPage
         var applied = false;
         try
         {
-            await Task.Run(() => TouchpadGesturesController.Apply(gesture, enabled));
-            applied = true;
+            var (outcome, error) = await TouchpadApplyService.ApplyGestureAsync(gesture, enabled);
             if (IsDisposed)
                 return;
-            if (_gestureStatus is not null)
-                SetApplied(_gestureStatus);
-        }
-        catch (Exception exception)
-        {
-            if (IsDisposed)
-                return;
-            if (_gestureStatus is not null)
-                SetStatus(_gestureStatus,
-                    L.T("Не удалось изменить: ", "Could not change: ", "无法更改：") + exception.Message,
-                    AppTheme.Danger);
-            // Return the switch to the saved value: the firmware did not accept it.
-            RestoreGestureSwitch(gesture);
+            if (outcome == HardwareApplyOutcome.Applied)
+            {
+                applied = true;
+                if (_gestureStatus is not null)
+                    SetApplied(_gestureStatus);
+            }
+            else if (outcome == HardwareApplyOutcome.Busy)
+            {
+                RestoreGestureSwitch(gesture);
+                if (_gestureStatus is not null)
+                    SetStatus(_gestureStatus, DescribeOutcome(HardwareApplyOutcome.Busy, error), null);
+            }
+            else
+            {
+                if (_gestureStatus is not null)
+                    SetStatus(_gestureStatus,
+                        L.T("Не удалось изменить: ", "Could not change: ", "无法更改：") + error,
+                        AppTheme.Danger);
+                // Return the switch to the saved value: the firmware did not accept it.
+                RestoreGestureSwitch(gesture);
+            }
         }
         finally
         {
@@ -553,10 +570,7 @@ internal sealed class TouchpadPage : ControlPanelPage
         _touchscreenGeneration++;
         if (_touchscreenStatus is not null)
             SetBusy(_touchscreenStatus, L.T("Применяется…", "Applying…", "正在应用…"));
-        var (outcome, error) = await HardwareCommand.ApplyInlineAsync(
-            () => PrivilegedHardware.TryRunTouchscreenTaskAsync(off),
-            "--set-touchscreen-off",
-            off.ToString());
+        var (outcome, error) = await TouchpadApplyService.ApplyTouchscreenOffAsync(off);
         _busy = false;
 
         if (IsDisposed)
@@ -571,8 +585,13 @@ internal sealed class TouchpadPage : ControlPanelPage
         }
 
         if (_touchscreenStatus is not null)
-            SetStatus(_touchscreenStatus, DescribeOutcome(outcome, error),
-                outcome == HardwareApplyOutcome.Declined ? null : AppTheme.Danger);
+        {
+            if (outcome == HardwareApplyOutcome.Busy)
+                SetStatus(_touchscreenStatus, DescribeOutcome(HardwareApplyOutcome.Busy, error), null);
+            else
+                SetStatus(_touchscreenStatus, DescribeOutcome(outcome, error),
+                    outcome == HardwareApplyOutcome.Declined ? null : AppTheme.Danger);
+        }
         RefreshState();
     }
 }

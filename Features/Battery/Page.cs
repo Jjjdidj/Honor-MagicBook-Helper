@@ -284,14 +284,8 @@ internal sealed class BatteryPage : ControlPanelPage
         _lidOpenSwitch.Enabled = false;
         SetBusy(_lidOpenStatus, L.T("Применяется…", "Applying…", "正在应用…"));
 
-        var (outcome, error) = await HardwareCommand.ApplyInlineAsync(
-            () => PrivilegedHardware.TryRunLidOpenPowerOnTaskAsync(enabled),
-            "--set-lid-open-power-on",
-            enabled.ToString());
+        var (outcome, error) = await BatteryApplyService.ApplyLidOpenPowerOnAsync(enabled);
         _lidOpenBusy = false;
-
-        if (outcome == HardwareApplyOutcome.Applied)
-            HardwareSettings.LidOpenPowerOn = enabled;
 
         if (IsDisposed)
             return;
@@ -913,117 +907,48 @@ internal sealed class BatteryPage : ControlPanelPage
         if (_performanceBusy)
             return;
 
-        var startPerformanceGen = HardwareSettings.PerformancePreferenceGeneration;
-        var startAutoGen = HardwareSettings.AutoPowerModeGeneration;
-        if (enablePerformance)
-            WindowsPowerModeService.RememberCurrentBeforePerformance();
-
         _performanceBusy = true;
         RefreshPerformance(DeviceState.Read());
         RefreshWindowsPowerMode();
         SetBusy(statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
-        var (outcome, error) = await HardwareCommand.ApplyInlineAsync(
-            () => PrivilegedHardware.TryRunPowerUnlockTaskAsync(enablePerformance),
-            "--set-power-unlock",
-            enablePerformance.ToString());
-        _performanceBusy = false;
-
-        if (outcome == HardwareApplyOutcome.Applied)
+        try
         {
-            // BP-03 / BP-04: re-check power policy, HUNTER, and preference/auto-switch
-            // generation after awaiting elevation; roll back EC if the conditions changed.
-            var currentTarget = !manual
-                ? WindowsPowerModeService.ResolveTargetForPowerLine(
-                    HardwareSettings.WindowsPowerModeAutoSwitch,
-                    SystemInformation.PowerStatus.PowerLineStatus,
-                    HardwareSettings.WindowsPowerModeOnBattery,
-                    HardwareSettings.WindowsPowerModeOnAc)
-                : targetWindowsMode;
-            var autoStillValid = manual || WindowsPowerModeService.ShouldCommitAutoSwitch(
-                startAutoGen,
-                HardwareSettings.AutoPowerModeGeneration,
-                HardwareSettings.WindowsPowerModeAutoSwitch,
-                targetWindowsMode,
-                currentTarget);
-            var manualStillValid = !manual
-                || HardwareSettings.PerformancePreferenceGeneration == startPerformanceGen;
-            var powerStillValid = !enablePerformance
-                || (SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online
-                    && PerformanceModePolicy.CanEnable(out _)
-                    && !HardwareSettings.HunterModeActive);
-
-            if (enablePerformance && (!powerStillValid || !autoStillValid || !manualStillValid))
-            {
-                await PrivilegedHardware.TryRunPowerUnlockTaskAsync(false, Elevation.Never);
-                HardwareSettings.WindowsPowerModeBeforePerformance = null;
-                Owner.NotifyPerformanceModeChanged();
-                if (IsDisposed)
-                    return;
-                SetStatus(statusLabel, L.T(
-                    "Условия изменились, режим не применён.",
-                    "Conditions changed; mode was not applied.",
-                    "条件已变化，未应用高性能模式。"), AppTheme.Danger);
-                RefreshState();
-                return;
-            }
-
-            HardwareSettings.PerformanceModeActive = enablePerformance;
-            if (manual)
-                HardwareSettings.PreferredPerformanceMode = enablePerformance;
-
-            var winApplied = true;
-            if (targetWindowsMode is { } explicitMode)
-            {
-                if (!manual && !autoStillValid)
-                {
-                    winApplied = false;
-                }
-                else
-                {
-                    // BP-06: write the target overlay before clearing the restore snapshot so a
-                    // failed write leaves recovery metadata intact.
-                    winApplied = !WindowsPowerModeController.IsBalancedSchemeActive()
-                        || WindowsPowerModeService.TrySetOverlayIfBalanced(explicitMode, trigger);
-                    if (!enablePerformance && winApplied)
-                        HardwareSettings.WindowsPowerModeBeforePerformance = null;
-                }
-            }
-            else
-            {
-                winApplied = WindowsPowerModeService.SyncForPerformanceMode(enablePerformance, trigger);
-            }
-
-            Owner.NotifyPerformanceModeChanged();
-
+            var result = await PerformanceApplyService.ApplyPerformanceAsync(
+                enablePerformance, targetWindowsMode, trigger, manual, Owner.NotifyPerformanceModeChanged);
+            // Reset before UI refresh so switches re-enable just like the original inline apply.
+            _performanceBusy = false;
             if (IsDisposed)
                 return;
 
-            if (winApplied)
-            {
-                SetApplied(statusLabel);
-            }
-            else
-            {
-                SetStatus(statusLabel, L.T(
-                    "Не удалось применить режим питания.",
-                    "Could not apply the power mode.",
-                    "无法应用电源模式。"), AppTheme.Danger);
-            }
-            if (secondaryStatusLabel is not null)
-                SetStatus(secondaryStatusLabel, string.Empty);
+            ShowPerformanceResult(statusLabel, secondaryStatusLabel, result);
             RefreshState();
-            return;
         }
+        finally
+        {
+            _performanceBusy = false;
+        }
+    }
 
-        if (enablePerformance && !HardwareSettings.PerformanceModeActive)
-            HardwareSettings.WindowsPowerModeBeforePerformance = null;
-
-        if (IsDisposed)
-            return;
-
-        SetStatus(statusLabel, DescribeOutcome(outcome, error),
-            outcome == HardwareApplyOutcome.Declined ? null : AppTheme.Danger);
-        RefreshState();
+    private void ShowPerformanceResult(Label label, Label? secondaryLabel, PerformanceApplyResult result)
+    {
+        switch (result.Kind)
+        {
+            case PerformanceApplyKind.Applied:
+                SetApplied(label);
+                if (secondaryLabel is not null) SetStatus(secondaryLabel, string.Empty);
+                break;
+            case PerformanceApplyKind.PowerModeSyncFailed:
+                SetStatus(label, L.T("Не удалось применить режим питания.", "Could not apply the power mode.", "无法应用电源模式。"), AppTheme.Danger);
+                if (secondaryLabel is not null) SetStatus(secondaryLabel, string.Empty);
+                break;
+            case PerformanceApplyKind.ConditionsChanged:
+                SetStatus(label, L.T("Условия изменились, режим не применён.", "Conditions changed; mode was not applied.", "条件已变化，未应用高性能模式。"), AppTheme.Danger);
+                break;
+            default: // PerformanceApplyKind.Rejected
+                SetStatus(label, DescribeOutcome(result.Outcome, result.Error),
+                    result.Outcome == HardwareApplyOutcome.Declined ? null : AppTheme.Danger);
+                break;
+        }
     }
 
     /// <summary>
@@ -1301,20 +1226,8 @@ internal sealed class BatteryPage : ControlPanelPage
         SetBusy(_status, L.T("Применяется…", "Applying…", "正在应用…"));
         SetButtonsEnabled(false);
         _oneTimeButton.Enabled = false;
-        var (outcome, error) = await HardwareCommand.ApplyInlineAsync(
-            () => PrivilegedHardware.TryRunBatteryTaskAsync(mode),
-            "--set-battery-mode",
-            mode.ToString());
+        var (outcome, error) = await BatteryApplyService.ApplyBatteryModeAsync(mode);
         _busy = false;
-
-        if (outcome == HardwareApplyOutcome.Applied)
-        {
-            BatteryProtectionService.ClearOneTimeFullCharge();
-            HardwareSettings.BatteryProtection = mode;
-            // The person's choice is needed after wake-up: polling the sensors will overwrite
-            // BatteryProtection with what is left in the EC.
-            HardwareSettings.PreferredBatteryProtection = mode;
-        }
 
         if (IsDisposed)
             return;

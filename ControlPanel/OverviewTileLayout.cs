@@ -1,0 +1,387 @@
+namespace HonorMagicBookHelper;
+
+internal enum OverviewTileKind
+{
+    Battery = 0, Backlight = 1, RefreshRate = 2, Performance = 3,
+    KeepAwake = 4, EyeCare = 5, WinKeyLock = 6, BacklightSchedule = 7,
+    FnLock = 8, LidOpenPowerOn = 9, CallNoiseReduction = 10, ExternalBrightness = 11,
+    ColorMode = 12, Touchscreen = 13, EyeCareColorMode = 14, NaturalLight = 15,
+    RefreshRateAutoSwitch = 16, FunctionHotkeys = 17, LowChargerAlert = 18,
+    LowBatteryAlert = 19, Notifications = 20,
+    TouchpadGestureBrightness = 21, TouchpadGestureVolume = 22,
+    TouchpadGestureControlCenter = 23, TouchpadGestureWindowCorners = 24,
+    TouchpadPressure = 25, TouchpadHaptics = 26,
+    AutoStart = 27, WindowTopMost = 28, SpeakerProfile = 29, MicScene = 30
+}
+
+internal enum OverviewTileGroup
+{
+    BatteryAndPower = 0,
+    DisplayAndEyeCare = 1,
+    KeyboardAndKeys = 2,
+    TouchAndGestures = 3,
+    AudioAndSystem = 4
+}
+
+/// <summary>
+/// Pure catalog, persistence and cycling rules for the overview shortcut tiles.
+/// Free of WinForms instances, registry, WMI and localized strings.
+/// </summary>
+internal static class OverviewTileLayout
+{
+    internal const int MaxTiles = 8;
+
+    private static readonly Dictionary<string, OverviewTileKind> IdLookup = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["battery"] = OverviewTileKind.Battery,
+        ["backlight"] = OverviewTileKind.Backlight,
+        ["refresh_rate"] = OverviewTileKind.RefreshRate,
+        ["performance"] = OverviewTileKind.Performance,
+        ["keep_awake"] = OverviewTileKind.KeepAwake,
+        ["eye_care"] = OverviewTileKind.EyeCare,
+        ["win_key_lock"] = OverviewTileKind.WinKeyLock,
+        ["backlight_schedule"] = OverviewTileKind.BacklightSchedule,
+        ["fn_lock"] = OverviewTileKind.FnLock,
+        ["lid_open_power_on"] = OverviewTileKind.LidOpenPowerOn,
+        ["call_noise_reduction"] = OverviewTileKind.CallNoiseReduction,
+        ["external_brightness"] = OverviewTileKind.ExternalBrightness,
+        ["color_mode"] = OverviewTileKind.ColorMode,
+        ["touchscreen"] = OverviewTileKind.Touchscreen,
+        ["eye_care_mode"] = OverviewTileKind.EyeCareColorMode,
+        ["natural_light"] = OverviewTileKind.NaturalLight,
+        ["refresh_rate_auto"] = OverviewTileKind.RefreshRateAutoSwitch,
+        ["function_hotkeys"] = OverviewTileKind.FunctionHotkeys,
+        ["low_charger_alert"] = OverviewTileKind.LowChargerAlert,
+        ["low_battery_alert"] = OverviewTileKind.LowBatteryAlert,
+        ["notifications"] = OverviewTileKind.Notifications,
+        ["gesture_brightness"] = OverviewTileKind.TouchpadGestureBrightness,
+        ["gesture_volume"] = OverviewTileKind.TouchpadGestureVolume,
+        ["gesture_control_center"] = OverviewTileKind.TouchpadGestureControlCenter,
+        ["gesture_corners"] = OverviewTileKind.TouchpadGestureWindowCorners,
+        ["touchpad_pressure"] = OverviewTileKind.TouchpadPressure,
+        ["touchpad_haptics"] = OverviewTileKind.TouchpadHaptics,
+        ["auto_start"] = OverviewTileKind.AutoStart,
+        ["window_topmost"] = OverviewTileKind.WindowTopMost,
+        ["speaker_profile"] = OverviewTileKind.SpeakerProfile,
+        ["mic_scene"] = OverviewTileKind.MicScene
+    };
+
+    private static readonly (OverviewTileGroup Group, OverviewTileKind[] Kinds)[] GroupDefinitions =
+    [
+        (OverviewTileGroup.BatteryAndPower,
+            [OverviewTileKind.Battery, OverviewTileKind.LidOpenPowerOn, OverviewTileKind.LowChargerAlert,
+             OverviewTileKind.LowBatteryAlert, OverviewTileKind.Performance, OverviewTileKind.KeepAwake]),
+        (OverviewTileGroup.DisplayAndEyeCare,
+            [OverviewTileKind.RefreshRate, OverviewTileKind.RefreshRateAutoSwitch, OverviewTileKind.ColorMode,
+             OverviewTileKind.EyeCare, OverviewTileKind.EyeCareColorMode, OverviewTileKind.NaturalLight,
+             OverviewTileKind.ExternalBrightness]),
+        (OverviewTileGroup.KeyboardAndKeys,
+            [OverviewTileKind.Backlight, OverviewTileKind.BacklightSchedule, OverviewTileKind.FnLock,
+             OverviewTileKind.FunctionHotkeys, OverviewTileKind.WinKeyLock]),
+        (OverviewTileGroup.TouchAndGestures,
+            [OverviewTileKind.Touchscreen, OverviewTileKind.TouchpadPressure, OverviewTileKind.TouchpadHaptics,
+             OverviewTileKind.TouchpadGestureBrightness, OverviewTileKind.TouchpadGestureVolume,
+             OverviewTileKind.TouchpadGestureControlCenter, OverviewTileKind.TouchpadGestureWindowCorners]),
+        (OverviewTileGroup.AudioAndSystem,
+            [OverviewTileKind.SpeakerProfile, OverviewTileKind.MicScene, OverviewTileKind.CallNoiseReduction,
+             OverviewTileKind.Notifications, OverviewTileKind.AutoStart, OverviewTileKind.WindowTopMost])
+    ];
+
+    // Underlying values (2, 3, 19) are not contiguous; never step by (int) + 1.
+    private static readonly MicrophoneScene[] MicrophoneSceneOrder =
+        [MicrophoneScene.Single, MicrophoneScene.Group, MicrophoneScene.Ambient];
+
+    internal static IReadOnlyDictionary<string, OverviewTileKind> Ids { get; } = IdLookup;
+
+    internal static IReadOnlyList<OverviewTileKind> DefaultIds { get; } =
+        Array.AsReadOnly(new[]
+        {
+            OverviewTileKind.Battery, OverviewTileKind.Backlight,
+            OverviewTileKind.RefreshRate, OverviewTileKind.Performance
+        });
+
+    internal static string ToId(OverviewTileKind kind) => kind switch
+    {
+        OverviewTileKind.Battery => "battery",
+        OverviewTileKind.Backlight => "backlight",
+        OverviewTileKind.RefreshRate => "refresh_rate",
+        OverviewTileKind.Performance => "performance",
+        OverviewTileKind.KeepAwake => "keep_awake",
+        OverviewTileKind.EyeCare => "eye_care",
+        OverviewTileKind.WinKeyLock => "win_key_lock",
+        OverviewTileKind.BacklightSchedule => "backlight_schedule",
+        OverviewTileKind.FnLock => "fn_lock",
+        OverviewTileKind.LidOpenPowerOn => "lid_open_power_on",
+        OverviewTileKind.CallNoiseReduction => "call_noise_reduction",
+        OverviewTileKind.ExternalBrightness => "external_brightness",
+        OverviewTileKind.ColorMode => "color_mode",
+        OverviewTileKind.Touchscreen => "touchscreen",
+        OverviewTileKind.EyeCareColorMode => "eye_care_mode",
+        OverviewTileKind.NaturalLight => "natural_light",
+        OverviewTileKind.RefreshRateAutoSwitch => "refresh_rate_auto",
+        OverviewTileKind.FunctionHotkeys => "function_hotkeys",
+        OverviewTileKind.LowChargerAlert => "low_charger_alert",
+        OverviewTileKind.LowBatteryAlert => "low_battery_alert",
+        OverviewTileKind.Notifications => "notifications",
+        OverviewTileKind.TouchpadGestureBrightness => "gesture_brightness",
+        OverviewTileKind.TouchpadGestureVolume => "gesture_volume",
+        OverviewTileKind.TouchpadGestureControlCenter => "gesture_control_center",
+        OverviewTileKind.TouchpadGestureWindowCorners => "gesture_corners",
+        OverviewTileKind.TouchpadPressure => "touchpad_pressure",
+        OverviewTileKind.TouchpadHaptics => "touchpad_haptics",
+        OverviewTileKind.AutoStart => "auto_start",
+        OverviewTileKind.WindowTopMost => "window_topmost",
+        OverviewTileKind.SpeakerProfile => "speaker_profile",
+        OverviewTileKind.MicScene => "mic_scene",
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
+    };
+
+    internal static PanelPageKind GetJumpPage(OverviewTileKind kind) => kind switch
+    {
+        OverviewTileKind.Battery => PanelPageKind.Power,
+        OverviewTileKind.Backlight => PanelPageKind.Keyboard,
+        OverviewTileKind.RefreshRate => PanelPageKind.Display,
+        OverviewTileKind.Performance => PanelPageKind.Power,
+        OverviewTileKind.KeepAwake => PanelPageKind.Display,
+        OverviewTileKind.EyeCare => PanelPageKind.EyeCare,
+        OverviewTileKind.WinKeyLock => PanelPageKind.Keyboard,
+        OverviewTileKind.BacklightSchedule => PanelPageKind.Keyboard,
+        OverviewTileKind.FnLock => PanelPageKind.Keyboard,
+        OverviewTileKind.LidOpenPowerOn => PanelPageKind.Power,
+        OverviewTileKind.CallNoiseReduction => PanelPageKind.Audio,
+        OverviewTileKind.ExternalBrightness => PanelPageKind.Display,
+        OverviewTileKind.ColorMode => PanelPageKind.Display,
+        OverviewTileKind.Touchscreen => PanelPageKind.Touchpad,
+        OverviewTileKind.EyeCareColorMode => PanelPageKind.EyeCare,
+        OverviewTileKind.NaturalLight => PanelPageKind.EyeCare,
+        OverviewTileKind.RefreshRateAutoSwitch => PanelPageKind.Display,
+        OverviewTileKind.FunctionHotkeys => PanelPageKind.HonorServices,
+        OverviewTileKind.LowChargerAlert => PanelPageKind.Power,
+        OverviewTileKind.LowBatteryAlert => PanelPageKind.Power,
+        OverviewTileKind.Notifications => PanelPageKind.Settings,
+        OverviewTileKind.TouchpadGestureBrightness => PanelPageKind.Touchpad,
+        OverviewTileKind.TouchpadGestureVolume => PanelPageKind.Touchpad,
+        OverviewTileKind.TouchpadGestureControlCenter => PanelPageKind.Touchpad,
+        OverviewTileKind.TouchpadGestureWindowCorners => PanelPageKind.Touchpad,
+        OverviewTileKind.TouchpadPressure => PanelPageKind.Touchpad,
+        OverviewTileKind.TouchpadHaptics => PanelPageKind.Touchpad,
+        OverviewTileKind.AutoStart => PanelPageKind.Settings,
+        OverviewTileKind.WindowTopMost => PanelPageKind.Settings,
+        OverviewTileKind.SpeakerProfile => PanelPageKind.Audio,
+        OverviewTileKind.MicScene => PanelPageKind.Audio,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
+    };
+
+    internal static IReadOnlyList<OverviewTileKind> Parse(string? raw)
+    {
+        var result = new List<OverviewTileKind>();
+        if (string.IsNullOrEmpty(raw))
+            return result;
+
+        var seen = new HashSet<OverviewTileKind>();
+        foreach (var segment in raw.Split(','))
+        {
+            var id = segment.Trim();
+            if (id.Length == 0)
+                continue;
+            if (IdLookup.TryGetValue(id, out var kind) && seen.Add(kind))
+                result.Add(kind);
+        }
+        return result;
+    }
+
+    internal static IReadOnlyList<OverviewTileKind> ResolveConfigured(string? raw)
+        => raw is null ? new List<OverviewTileKind>(DefaultIds) : Parse(raw);
+
+    internal static string Serialize(IReadOnlyList<OverviewTileKind> configured)
+    {
+        var ids = new List<string>(configured.Count);
+        foreach (var kind in configured)
+            ids.Add(ToId(kind));
+        return string.Join(",", ids);
+    }
+
+    internal static IReadOnlyList<OverviewTileKind> Add(IReadOnlyList<OverviewTileKind> configured, OverviewTileKind kind)
+    {
+        if (configured.Contains(kind) || configured.Count >= MaxTiles)
+            return new List<OverviewTileKind>(configured);
+        var result = new List<OverviewTileKind>(configured) { kind };
+        return result;
+    }
+
+    internal static IReadOnlyList<OverviewTileKind> ReplaceAt(
+        IReadOnlyList<OverviewTileKind> configured, int rawIndex, OverviewTileKind kind)
+    {
+        if (rawIndex < 0 || rawIndex >= configured.Count || configured.Contains(kind))
+            return new List<OverviewTileKind>(configured);
+        var result = new List<OverviewTileKind>(configured);
+        result[rawIndex] = kind;
+        return result;
+    }
+
+    internal static IReadOnlyList<OverviewTileKind> RemoveAt(IReadOnlyList<OverviewTileKind> configured, int rawIndex)
+    {
+        if (rawIndex < 0 || rawIndex >= configured.Count)
+            return new List<OverviewTileKind>(configured);
+        var result = new List<OverviewTileKind>(configured);
+        result.RemoveAt(rawIndex);
+        return result;
+    }
+
+    internal static IReadOnlyList<OverviewTileKind> MoveVisible(
+        IReadOnlyList<OverviewTileKind> configured, int rawIndex, int delta, Func<OverviewTileKind, bool> isVisible)
+    {
+        var result = new List<OverviewTileKind>(configured);
+        if (rawIndex < 0 || rawIndex >= result.Count || delta == 0 || isVisible is null)
+            return result;
+        var visibleIndices = new List<int>();
+        for (int i = 0; i < result.Count; i++)
+            if (isVisible(result[i]))
+                visibleIndices.Add(i);
+        int pos = visibleIndices.IndexOf(rawIndex);
+        if (pos < 0)
+            return result; // Hidden item itself never moves.
+
+        int targetPos = delta < 0 ? pos - 1 : pos + 1;
+        if (targetPos < 0 || targetPos >= visibleIndices.Count)
+            return result;
+
+        // Swapping the two visible slots keeps every hidden item's array index and kind unchanged.
+        int a = visibleIndices[pos];
+        int b = visibleIndices[targetPos];
+        (result[a], result[b]) = (result[b], result[a]);
+        return result;
+    }
+
+    internal static IReadOnlyList<OverviewTileKind> ResetToDefault()
+        => new List<OverviewTileKind>(DefaultIds);
+
+    internal static IReadOnlyList<(OverviewTileKind Kind, int RawIndex)> VisibleEntries(
+        IReadOnlyList<OverviewTileKind> configured, Func<OverviewTileKind, bool> isSupported)
+    {
+        var result = new List<(OverviewTileKind Kind, int RawIndex)>();
+        for (int i = 0; i < configured.Count; i++)
+            if (isSupported(configured[i]))
+                result.Add((configured[i], i));
+        return result;
+    }
+
+    internal static IReadOnlyList<(OverviewTileGroup Group, IReadOnlyList<OverviewTileKind> Kinds)> CandidatesGrouped(
+        IReadOnlyList<OverviewTileKind> configured, Func<OverviewTileKind, bool> isSupported)
+    {
+        var result = new List<(OverviewTileGroup Group, IReadOnlyList<OverviewTileKind> Kinds)>();
+        foreach (var (group, kinds) in GroupDefinitions)
+        {
+            var candidates = new List<OverviewTileKind>();
+            foreach (var kind in kinds)
+                if (!configured.Contains(kind) && isSupported(kind))
+                    candidates.Add(kind);
+            if (candidates.Count > 0)
+                result.Add((group, candidates));
+        }
+        return result;
+    }
+
+    internal static BatteryProtectionMode NextBatteryMode(BatteryProtectionMode? current) => current switch
+    {
+        BatteryProtectionMode.Office => BatteryProtectionMode.Home,
+        BatteryProtectionMode.Home => BatteryProtectionMode.Travel,
+        BatteryProtectionMode.Travel => BatteryProtectionMode.Office,
+        _ => BatteryProtectionMode.Office
+    };
+
+    internal static KeyboardBacklightLevel NextBacklightLevel(KeyboardBacklightLevel? current) => current switch
+    {
+        KeyboardBacklightLevel.Off => KeyboardBacklightLevel.Low,
+        KeyboardBacklightLevel.Low => KeyboardBacklightLevel.High,
+        KeyboardBacklightLevel.High => KeyboardBacklightLevel.Off,
+        _ => KeyboardBacklightLevel.Off
+    };
+
+    internal static WinKeyLockMode NextWinKeyLockMode(WinKeyLockMode current) => current switch
+    {
+        WinKeyLockMode.Normal => WinKeyLockMode.BlockStandalone,
+        WinKeyLockMode.BlockStandalone => WinKeyLockMode.Normal,
+        _ => WinKeyLockMode.Normal
+    };
+
+    internal static FnLockMode NextFnLockMode(FnLockMode? current) => current switch
+    {
+        FnLockMode.Multimedia => FnLockMode.FunctionKeys,
+        FnLockMode.FunctionKeys => FnLockMode.Multimedia,
+        _ => FnLockMode.Multimedia
+    };
+
+    internal static EyeCareColorMode NextEyeCareColorMode(EyeCareColorMode current) => current switch
+    {
+        EyeCareColorMode.Off => EyeCareColorMode.Ebook,
+        EyeCareColorMode.Ebook => EyeCareColorMode.Comfort,
+        EyeCareColorMode.Comfort => EyeCareColorMode.Off,
+        _ => EyeCareColorMode.Off
+    };
+
+    internal static EyeCareColorSpace NextColorSpace(EyeCareColorSpace current, IReadOnlyList<EyeCareColorSpace> available)
+    {
+        if (available is null || available.Count == 0)
+            return current;
+        var index = -1;
+        for (int i = 0; i < available.Count; i++)
+        {
+            if (available[i] == current)
+            {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0 || index == available.Count - 1)
+            return available[0];
+        return available[index + 1];
+    }
+
+    internal static TouchpadPressureSensitivity NextTouchpadPressure(TouchpadPressureSensitivity? current) => current switch
+    {
+        TouchpadPressureSensitivity.Low => TouchpadPressureSensitivity.High,
+        TouchpadPressureSensitivity.High => TouchpadPressureSensitivity.Low,
+        _ => TouchpadPressureSensitivity.Low
+    };
+
+    internal static TouchpadHapticsLevel NextTouchpadHaptics(TouchpadHapticsLevel? current) => current switch
+    {
+        TouchpadHapticsLevel.Low => TouchpadHapticsLevel.Medium,
+        TouchpadHapticsLevel.Medium => TouchpadHapticsLevel.High,
+        TouchpadHapticsLevel.High => TouchpadHapticsLevel.Low,
+        _ => TouchpadHapticsLevel.Low
+    };
+
+    internal static MicrophoneScene NextMicrophoneScene(MicrophoneScene? current)
+    {
+        var index = -1;
+        for (int i = 0; i < MicrophoneSceneOrder.Length; i++)
+        {
+            if (MicrophoneSceneOrder[i] == current)
+            {
+                index = i;
+                break;
+            }
+        }
+        return index < 0 ? MicrophoneScene.Single : MicrophoneSceneOrder[(index + 1) % MicrophoneSceneOrder.Length];
+    }
+
+    internal static AudioProfile? NextSpeakerProfile(AudioProfile? current, IReadOnlyList<AudioProfile>? profiles)
+    {
+        if (profiles is null || profiles.Count == 0)
+            return null;
+        var index = -1;
+        for (int i = 0; i < profiles.Count; i++)
+        {
+            if (profiles[i] == current)
+            {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0)
+            return profiles[0];
+        return profiles[(index + 1) % profiles.Count];
+    }
+}

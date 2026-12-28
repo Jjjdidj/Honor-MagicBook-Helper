@@ -43,6 +43,7 @@ internal sealed class KeyboardPage : ControlPanelPage
     // The registry already holds the new values; only the notification to the
     // schedule service would be lost, and with it the timer.
     private bool _scheduleApplyPending;
+    private bool? _pendingScheduleToggleTarget;
 
     internal KeyboardPage(ControlPanelForm owner) : base(owner)
     {
@@ -213,9 +214,9 @@ internal sealed class KeyboardPage : ControlPanelPage
         {
             if (_updating)
                 return;
-            HardwareSettings.BacklightScheduleEnabled = _scheduleEnabled.Checked;
+            // BacklightScheduleEnabled is written (and rolled back on failure) inside _applyLock by SetEnabledInlineAsync.
             SetScheduleEditingEnabled(_scheduleEnabled.Checked);
-            _ = ApplyScheduleAsync();
+            _ = ApplyScheduleAsync(_scheduleEnabled.Checked);
         };
         card.Controls.Add(_scheduleEnabled);
         card.Controls.Add(CreateSwitchRule());
@@ -535,17 +536,7 @@ internal sealed class KeyboardPage : ControlPanelPage
         var previous = DeviceState.Read().Backlight;
         _busy = true;
         SetBusy(_levelStatus, L.T("Применяется…", "Applying…", "正在应用…"));
-        var (outcome, error) = await HardwareCommand.ApplyInlineAsync(
-            () => PrivilegedHardware.TryRunBacklightTaskAsync(level),
-            "--set-keyboard-backlight",
-            level.ToString());
-
-        if (outcome == HardwareApplyOutcome.Applied)
-        {
-            // Otherwise the schedule would overwrite the person's choice at the next boundary.
-            _schedule.CommitManualBacklight(level);
-        }
-
+        var (outcome, error) = await KeyboardApplyService.ApplyBacklightLevelAsync(level, _schedule);
         FinishBusy();
         if (IsDisposed)
             return;
@@ -628,18 +619,8 @@ internal sealed class KeyboardPage : ControlPanelPage
         var previous = DeviceState.Read().FnLock;
         _busy = true;
         SetBusy(_fnLockStatus!, L.T("Применяется…", "Applying…", "正在应用…"));
-        var (outcome, error) = await HardwareCommand.ApplyInlineAsync(
-            () => PrivilegedHardware.TryRunFnLockTaskAsync(mode),
-            "--set-fn-lock",
-            mode.ToString());
-
-        if (outcome == HardwareApplyOutcome.Applied)
-        {
-            HardwareSettings.FnLock = mode;
-            HardwareSettings.PreferredFnLock = mode;
-            Owner.Notify(FnLockController.NotificationText(mode), PanelIcon.FnLock);
-        }
-
+        var (outcome, error) = await KeyboardApplyService.ApplyFnLockAsync(
+            mode, m => Owner.Notify(FnLockController.NotificationText(m), PanelIcon.FnLock));
         FinishBusy();
         if (IsDisposed)
             return;
@@ -696,12 +677,12 @@ internal sealed class KeyboardPage : ControlPanelPage
         RefreshState();
     }
 
-    private async Task ApplyScheduleAsync()
+    private async Task ApplyScheduleAsync(bool? toggleTarget = null)
     {
         if (_busy)
         {
-            // The values are already in the registry; remember to tell the schedule
-            // service once the command that holds the busy flag is done.
+            if (toggleTarget is { } pendingTarget)
+                _pendingScheduleToggleTarget = pendingTarget;
             _scheduleApplyPending = true;
             return;
         }
@@ -710,9 +691,31 @@ internal sealed class KeyboardPage : ControlPanelPage
         SetBusy(_scheduleStatus, L.T("Применяется…", "Applying…", "正在应用…"));
         try
         {
-            var (outcome, error) = await _schedule.ApplySettingsInlineAsync();
+            HardwareApplyOutcome outcome;
+            string? error;
+            if (toggleTarget is { } target)
+            {
+                (outcome, error) = await _schedule.SetEnabledInlineAsync(target);
+            }
+            else
+            {
+                (outcome, error) = await _schedule.ApplySettingsInlineAsync();
+            }
+
             if (IsDisposed)
                 return;
+
+            // Sync switch UI from the authoritative setting (restores previous value if rolled back).
+            _updating = true;
+            try
+            {
+                _scheduleEnabled.Checked = HardwareSettings.BacklightScheduleEnabled;
+                SetScheduleEditingEnabled(HardwareSettings.BacklightScheduleEnabled);
+            }
+            finally
+            {
+                _updating = false;
+            }
 
             if (outcome == HardwareApplyOutcome.Applied)
             {
@@ -756,7 +759,9 @@ internal sealed class KeyboardPage : ControlPanelPage
         if (_scheduleApplyPending)
         {
             _scheduleApplyPending = false;
-            _ = ApplyScheduleAsync();
+            var pendingToggle = _pendingScheduleToggleTarget;
+            _pendingScheduleToggleTarget = null;
+            _ = ApplyScheduleAsync(pendingToggle);
             return;
         }
 

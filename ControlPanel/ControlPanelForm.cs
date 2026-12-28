@@ -72,6 +72,7 @@ internal sealed class ControlPanelForm : Form
     private readonly WinKeyLockService _winKeyLock;
     private readonly Func<DriverManagerForm> _showDriverManager;
     private readonly Func<bool, Task<RefreshRateApplyOutcome>> _applyRefreshRate;
+    private readonly Func<Task<(RefreshRateApplyOutcome Outcome, uint Rate, IReadOnlyList<uint> Rates)>> _cycleRefreshRate;
     private readonly Action _performanceModeChanged;
     private readonly Action _requestSensorRefresh;
     private readonly Action<string, PanelIcon?> _notify;
@@ -146,6 +147,7 @@ internal sealed class ControlPanelForm : Form
         WinKeyLockService winKeyLock,
         Func<DriverManagerForm> showDriverManager,
         Func<bool, Task<RefreshRateApplyOutcome>> applyRefreshRate,
+        Func<Task<(RefreshRateApplyOutcome Outcome, uint Rate, IReadOnlyList<uint> Rates)>> cycleRefreshRate,
         Action performanceModeChanged,
         Action requestSensorRefresh,
         Action<string, PanelIcon?> notify,
@@ -160,6 +162,7 @@ internal sealed class ControlPanelForm : Form
         _winKeyLock = winKeyLock;
         _showDriverManager = showDriverManager;
         _applyRefreshRate = applyRefreshRate;
+        _cycleRefreshRate = cycleRefreshRate;
         _performanceModeChanged = performanceModeChanged;
         _requestSensorRefresh = requestSensorRefresh;
         _notify = notify;
@@ -973,6 +976,9 @@ internal sealed class ControlPanelForm : Form
 
     internal Task<RefreshRateApplyOutcome> ApplyRefreshRateSetting(bool allowMultiDisplay = false)
         => _applyRefreshRate(allowMultiDisplay);
+
+    internal Task<(RefreshRateApplyOutcome Outcome, uint Rate, IReadOnlyList<uint> Rates)> CycleRefreshRateAsync()
+        => _cycleRefreshRate();
 
     internal void NotifyPerformanceModeChanged()
     {

@@ -813,6 +813,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
                 _winKeyLock,
                 ShowDriverManager,
                 allowMultiDisplay => _refreshRate.ApplyAsync("panel", force: true, allowMultiDisplay),
+                () => _refreshRate.CycleToNextAsync("panel"),
                 () =>
                 {
                     Interlocked.Exchange(ref _pendingAcPerformanceOnCharge, 0);

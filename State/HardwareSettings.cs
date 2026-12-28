@@ -66,6 +66,7 @@ internal static class HardwareSettings
     private const string HonorCoreServicesChangedValue = "HonorCoreServicesChanged";
     private const string HonorSecurityServicesChangedValue = "HonorSecurityServicesChanged";
     private const string SensorSnapshotValue = "SensorSnapshot";
+    private const string OverviewTilesValue = "OverviewTiles";
     private const string ControlPanelBoundsValue = "ControlPanelBounds";
     private const string ControlPanelTopMostValue = "ControlPanelTopMost";
     private const string ControlPanelPlacementValue = "ControlPanelPlacement";
@@ -248,6 +249,12 @@ internal static class HardwareSettings
     {
         get => ReadString(SensorSnapshotValue);
         set => WriteString(SensorSnapshotValue, value);
+    }
+
+    internal static string? OverviewTilesRaw
+    {
+        get => ReadString(OverviewTilesValue);
+        set => WriteString(OverviewTilesValue, value);
     }
 
     internal static void RewriteSensorSnapshot(Func<string?, string?> update)

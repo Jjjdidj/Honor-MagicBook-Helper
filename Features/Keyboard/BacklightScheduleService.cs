@@ -172,53 +172,90 @@ internal sealed class BacklightScheduleService : IDisposable
         {
             if (_disposed)
                 return (HardwareApplyOutcome.Failed, null);
+            return await ApplySettingsInlineCoreAsync();
+        }
+        finally
+        {
+            _applyLock.Release();
+        }
+    }
 
-            DateTime? previousOverrideUntil;
-            int previousOverrideGeneration;
+    /// <summary>Runs the schedule apply body. The caller must already hold <see cref="_applyLock"/>.</summary>
+    private async Task<(HardwareApplyOutcome Outcome, string? Error)> ApplySettingsInlineCoreAsync()
+    {
+        if (_disposed)
+            return (HardwareApplyOutcome.Failed, null);
+
+        DateTime? previousOverrideUntil;
+        int previousOverrideGeneration;
+        lock (_timerLock)
+        {
+            previousOverrideUntil = _manualOverrideUntil;
+            previousOverrideGeneration = _manualOverrideGeneration;
+            _manualOverrideUntil = null;
+        }
+
+        _pendingSettingsChange = false;
+        if (!HardwareSettings.BacklightScheduleEnabled)
+        {
+            StopTimer();
+            return (HardwareApplyOutcome.Applied, null);
+        }
+
+        var now = DateTime.Now;
+        var level = ShouldBeOn(now)
+            ? HardwareSettings.BacklightScheduleLevel
+            : KeyboardBacklightLevel.Off;
+
+        var (outcome, error) = await HardwareCommand.ApplyInlineAsync(
+            () => PrivilegedHardware.TryRunBacklightTaskAsync(level),
+            "--set-keyboard-backlight",
+            level.ToString());
+        if (outcome == HardwareApplyOutcome.Applied)
+        {
+            TryCommitBacklightIfNoOverride(level);
+        }
+        else
+        {
+            // Preserve any active manual override when the new schedule did not apply.
             lock (_timerLock)
             {
-                previousOverrideUntil = _manualOverrideUntil;
-                previousOverrideGeneration = _manualOverrideGeneration;
-                _manualOverrideUntil = null;
+                if (_manualOverrideGeneration == previousOverrideGeneration && previousOverrideUntil is { } until && until > DateTime.Now)
+                    _manualOverrideUntil = until;
             }
+        }
 
+        ScheduleNextCheck(DateTime.Now);
+        if (_pendingSettingsChange && !_disposed)
+        {
+            // A tray-side change arrived while this inline write held _applyLock: follow up
+            // under the same lock release path without escalating a background timer later.
             _pendingSettingsChange = false;
-            if (!HardwareSettings.BacklightScheduleEnabled)
-            {
-                StopTimer();
-                return (HardwareApplyOutcome.Applied, null);
-            }
-
-            var now = DateTime.Now;
-            var level = ShouldBeOn(now)
-                ? HardwareSettings.BacklightScheduleLevel
-                : KeyboardBacklightLevel.Off;
-
-            var (outcome, error) = await HardwareCommand.ApplyInlineAsync(
-                () => PrivilegedHardware.TryRunBacklightTaskAsync(level),
-                "--set-keyboard-backlight",
-                level.ToString());
-            if (outcome == HardwareApplyOutcome.Applied)
-            {
-                TryCommitBacklightIfNoOverride(level);
-            }
-            else
-            {
-                // Preserve any active manual override when the new schedule did not apply.
-                lock (_timerLock)
-                {
-                    if (_manualOverrideGeneration == previousOverrideGeneration && previousOverrideUntil is { } until && until > DateTime.Now)
-                        _manualOverrideUntil = until;
-                }
-            }
-
             ScheduleNextCheck(DateTime.Now);
-            if (_pendingSettingsChange && !_disposed)
+        }
+        return (outcome, error);
+    }
+
+    internal async Task<(HardwareApplyOutcome Outcome, string? Error)> SetEnabledInlineAsync(bool enabled)
+    {
+        if (_disposed)
+            return (HardwareApplyOutcome.Failed, null);
+
+        await _applyLock.WaitAsync();
+        try
+        {
+            if (_disposed)
+                return (HardwareApplyOutcome.Failed, null);
+
+            // Read and write inside _applyLock: concurrent writers cannot be clobbered by rollback.
+            var previous = HardwareSettings.BacklightScheduleEnabled;
+            HardwareSettings.BacklightScheduleEnabled = enabled;
+            var (outcome, error) = await ApplySettingsInlineCoreAsync();
+            if (outcome != HardwareApplyOutcome.Applied)
             {
-                // A tray-side change arrived while this inline write held _applyLock: follow up
-                // under the same lock release path without escalating a background timer later.
-                _pendingSettingsChange = false;
-                ScheduleNextCheck(DateTime.Now);
+                HardwareSettings.BacklightScheduleEnabled = previous;
+                // Core already restored _manualOverrideUntil under _timerLock; re-arm timer for previous.
+                RestoreScheduleTimer();
             }
             return (outcome, error);
         }

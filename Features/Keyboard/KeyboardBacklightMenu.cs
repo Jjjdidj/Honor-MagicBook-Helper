@@ -102,15 +102,10 @@ internal static class KeyboardBacklightMenu
             L.T("Включено", "Enabled", "启用"),
             async () =>
             {
-                var previous = HardwareSettings.BacklightScheduleEnabled;
-                HardwareSettings.BacklightScheduleEnabled = !previous;
-                var (outcome, error) = await scheduleService.ApplySettingsInlineAsync();
+                var target = !HardwareSettings.BacklightScheduleEnabled;
+                var (outcome, error) = await scheduleService.SetEnabledInlineAsync(target);
                 if (outcome != HardwareApplyOutcome.Applied)
-                {
-                    HardwareSettings.BacklightScheduleEnabled = previous;
-                    scheduleService.RestoreScheduleTimer();
                     notify(BacklightScheduleService.FormatMenuOutcome(outcome, error), null);
-                }
             },
             @checked: HardwareSettings.BacklightScheduleEnabled);
 
