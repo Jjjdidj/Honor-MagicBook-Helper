@@ -272,7 +272,6 @@ The output binary is `dist\HonorMagicBookHelper.exe`. Run `.\verify.ps1` to exec
 
 - **Model compatibility & issues**: [Issues](https://github.com/rd-zzzz/Honor-MagicBook-Helper/issues) and Pull Requests are welcome. When reporting compatibility on another MagicBook model, please run the **hardware compatibility self-test** in Settings and attach the sanitized report.
 - Code conventions, architecture rules, and commit workflow: [`AGENTS.md`](AGENTS.md) (in Chinese).
-- Control panel implementation log across releases: [`docs/control-panel-design.md`](docs/control-panel-design.md) (in Chinese).
 - Version history: [`RELEASE_NOTES.md`](RELEASE_NOTES.md).
 
 ## License and acknowledgements

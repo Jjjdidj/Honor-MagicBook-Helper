@@ -272,7 +272,6 @@ Windows 电池报告依赖**诊断策略服务**（Diagnostic Policy Service）�
 
 - **反馈机型兼容性 / 提 Issue**：欢迎提交 [Issue](https://github.com/rd-zzzz/Honor-MagicBook-Helper/issues) 或 Pull Request。反馈新机型支持情况时，建议在面板「设置」页运行一次**硬件兼容性自检**并附上脱敏报告。
 - 代码约定、架构规则与提交流程见 [`AGENTS.md`](AGENTS.md)。
-- 控制面板各版本实现变更记录见 [`docs/control-panel-design.md`](docs/control-panel-design.md)。
 - 版本历史见 [`RELEASE_NOTES.md`](RELEASE_NOTES.md)。
 
 ## 开源协议与致谢

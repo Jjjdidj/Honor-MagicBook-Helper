@@ -25,3 +25,6 @@ compatibility-plan.md
 
 # Local third-party installer workspace for clean-room reverse engineering; never committed.
 reverse_work/
+
+# Local control-panel implementation notes / design memory; kept on disk, never committed.
+docs/

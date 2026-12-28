@@ -272,7 +272,6 @@ Get-FileHash .\HonorMagicBookHelper.exe -Algorithm SHA256
 
 - **Совместимость моделей и предложения**: приветствуются [Issues](https://github.com/rd-zzzz/Honor-MagicBook-Helper/issues) и Pull Request. При сообщении о работе на другой модели MagicBook запустите **проверку совместимости оборудования** в «Настройках» и приложите обезличенный отчёт.
 - Соглашения по коду, правила архитектуры и порядок коммитов: [`AGENTS.md`](AGENTS.md) (на китайском).
-- Журнал изменений реализации панели управления по версиям: [`docs/control-panel-design.md`](docs/control-panel-design.md) (на китайском).
 - История версий: [`RELEASE_NOTES.md`](RELEASE_NOTES.md) (на английском).
 
 ## Лицензия и благодарности
