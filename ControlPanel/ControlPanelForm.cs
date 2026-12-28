@@ -1154,7 +1154,7 @@ internal sealed class ControlPanelForm : Form
         _sidebar.FlowDirection = FlowDirection.TopDown;
         _sidebar.WrapContents = false;
         _sidebar.AutoScroll = false;
-        _sidebar.Padding = new Padding(Scale(Metrics.NavRailPadding), Scale(Metrics.NavRailPadding), Scale(Metrics.NavRailPadding), Scale(Metrics.Space8));
+        _sidebar.Padding = new Padding(Scale(Metrics.NavRailPadding), Scale(Metrics.NavRailPaddingTop), Scale(Metrics.NavRailPadding), Scale(Metrics.Space8));
         _sidebar.BackColor = AppTheme.Sidebar;
         // Nine entries at the design height fit the 620x690 panel; the floating window is
         // shorter (470), so the rail gives back some of each entry instead of scrolling and

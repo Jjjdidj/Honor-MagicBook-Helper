@@ -49,8 +49,10 @@ internal static class Metrics
 
     // ---- Page -----------------------------------------------------------------
     internal const int PagePaddingX = 16;
-    internal const int PagePaddingY = 10;
-    internal const int HeaderGap = 12;
+    /// <summary>Page top inset above the page header; separate from the bottom inset.</summary>
+    internal const int PagePaddingTop = 22;
+    internal const int PagePaddingBottom = 10;
+    internal const int HeaderGap = 16;
     internal const int SectionGap = 8;
     /// <summary>
     /// Space kept free on the right of a page for the scroll bar. A page reserves it in its
@@ -150,6 +152,8 @@ internal static class Metrics
     internal const int NavItemMinHeight = 32;
     internal const int NavItemGap = 2;
     internal const int NavRailPadding = 6;
+    /// <summary>Top inset of the first rail icon; separate so icon x positions stay on the 60 pt rail grid.</summary>
+    internal const int NavRailPaddingTop = 16;
     internal const int NavSeparatorWidth = 36;
     internal const int NavSeparatorGap = 11;
     internal const int NavAccentBarWidth = 3;
@@ -180,8 +184,9 @@ internal static class Metrics
     // Compact window-action cluster floating in the top-right corner of the frameless panel:
     // the available update link, always-on-top pin and close button, without reserving a
     // full-width empty strip above the sidebar and page header.
-    internal const int TopBarHeight = 28;
-    internal const int TopBarPadding = 4;
+    // Height minus top padding stays 24 so the pin and close buttons keep their 24 pt height.
+    internal const int TopBarHeight = 32;
+    internal const int TopBarPadding = 8;
     /// <summary>Blank run that keeps the window-action items apart; a Margin would be ignored on a docked control.</summary>
     internal const int TopBarItemGap = 4;
     /// <summary>Width of the always-on-top pin. Deliberately separate from <see cref="CloseButtonWidth"/>, which is the same size today.</summary>

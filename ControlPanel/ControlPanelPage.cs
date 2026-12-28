@@ -25,9 +25,9 @@ internal abstract class ControlPanelPage : Panel
         // back, so the cards do not change width when a page starts or stops scrolling.
         Padding = new Padding(
             Owner.Scale(Metrics.PagePaddingX),
-            Owner.Scale(Metrics.PagePaddingY),
+            Owner.Scale(Metrics.PagePaddingTop),
             Owner.Scale(Metrics.PagePaddingX) + Owner.Scale(Metrics.ScrollBarGutter),
-            Owner.Scale(Metrics.PagePaddingY));
+            Owner.Scale(Metrics.PagePaddingBottom));
 
         _stack = new VerticalStack
         {
