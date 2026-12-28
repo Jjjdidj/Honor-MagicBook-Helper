@@ -1,3 +1,22 @@
+## Honor MagicBook Helper 3.2.0
+
+Added:
+
+- Added user-mode **call noise reduction** (downlink speaker and headphone noise reduction matching PC Manager's `CallEndNoiseReduction`) via Realtek `RtkAudioUniversalService` COM (`0x10000225`/`226`/`227`) and Senary Elevoc local RPC (`ElevocRpcEndpoint`, `downlink`/`app_downlink`, gated on `APOAlgoType == 1`; pending live verification on Senary hardware). Probes independently of speaker and microphone pickup backends, exposes an Audio page card, tray menu toggle, background warmup, and sanitized self-test summary, and hides itself on unsupported systems.
+- Aligned call noise reduction with PC Manager disassembly findings: legacy Senary `GetFunctionsByEndpoint` RPC fallback (empty/`unknown`/`3.5mm` only, keeping USB/Bluetooth blocked), common legacy disabled/unset downlink mode strings, multi-endpoint write policies, conditional `CallNoiseStatus` mirroring when `HKCU\SOFTWARE\HONOR\PCManager\SmartAudio` already exists, and Core Audio hot-plug preference replay (`CallNoiseSyncService`, listening to active render endpoints plus default multimedia and communications switches without writing on fresh installs).
+
+Fixed:
+
+- Fixed call noise reduction hot-plug sync silently dropping replays when the backend was still unresolved after a failed startup probe or when an interactive write was in flight: saved preferences now trigger `TryStartBackgroundProbe`, wait cleanly on `Started` or `InFlight` probes via `BackendResolved` / `BackgroundProbeFailed` (scheduling one post-cooldown retry using the actual remaining cooldown window when a cooldown is active or a pre-existing probe fails), replay busy conflicts on `CallNoiseWriteCompleted` with bounded fallback retries, retry transient preference-read errors up to twice, and roll back partial `Start()` state safely without double-releasing COM pointers.
+- Contained exceptions in `CallNoiseSyncService`'s `System.Threading.Timer` callback and preference reads so a transient registry error cannot terminate the process.
+- Classified Senary `CheckDeviceSupport` RPC/JSON parse failures and global `GetFunctions` RPC or malformed JSON failures as `Failed` instead of `Unsupported` (avoiding clearing the cached switch state or showing a misleading "unsupported" message), while keeping legacy USB/Bluetooth blocks as `Unsupported` and avoiding caching transient global RPC failures across endpoints.
+- Shared the active call noise reduction read between `Read()` and `ReadSharedAsync()` so a fast tray menu click with an unknown cached state awaits the prefetch instead of silently no-oping, and shows a message if the current state cannot be read.
+- Reverted the Audio page call noise reduction switch on definitive `Failed`/`Declined` outcomes (and non-`Applied` late completions) without touching unconfirmed `Busy`/timeout states, preventing a stuck switch position when a subsequent live read returns unavailable.
+
+Changed:
+
+- Expanded the `CallNoiseReductionBackends` suite in `verify.ps1` with Senary failure classification (including malformed global `GetFunctions`), `SingleFlightBoolReader`, multi-step `CallNoiseReductionPreferred` persistence/sync matrix, `RoleCommunications` filtering, and `CallNoiseSyncService` lifecycle/rollback/retry/exception-containment tests.
+
 ## Honor MagicBook Helper 3.1.55
 
 Fixed:
