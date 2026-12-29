@@ -259,7 +259,7 @@ For scripted use, run the following commands from an elevated terminal. The `--s
 | `--set-keyboard-backlight <Off\|Low\|High>` | Sets the backlight level |
 | `--set-keyboard-backlight-timeout <seconds>` | Accepts whole seconds from 0 to 65535. `0` keeps the backlight on. Values above 300 are capped at 300 seconds |
 | `--set-fn-lock <Multimedia\|FunctionKeys>` | Switches F1–F12 hotkey mode |
-| `--set-power-unlock <true\|false>` | Turns performance mode on or off |
+| `--set-power-unlock <true\|false>` | Turns performance mode on or off and saves the manual preference |
 | `--set-lid-open-power-on <true\|false>` | Turns power on when lid opens on or off |
 | `--set-camera-off <true\|false>` | `true` turns the camera off, `false` turns it on |
 | `--set-touchscreen-off <true\|false>` | `true` disables the touchscreen, `false` enables it |

@@ -259,7 +259,7 @@ Get-FileHash .\HonorMagicBookHelper.exe -Algorithm SHA256
 | `--set-keyboard-backlight <Off\|Low\|High>` | Задаёт уровень подсветки |
 | `--set-keyboard-backlight-timeout <секунды>` | Принимает целое число секунд от 0 до 65535. При `0` подсветка не гаснет. Значения свыше 300 ограничиваются 300 секундами |
 | `--set-fn-lock <Multimedia\|FunctionKeys>` | Переключает режим клавиш F1–F12 |
-| `--set-power-unlock <true\|false>` | Включает или выключает производительный режим |
+| `--set-power-unlock <true\|false>` | Включает или выключает производительный режим и сохраняет ручной выбор |
 | `--set-lid-open-power-on <true\|false>` | Включает или выключает включение при открытии крышки |
 | `--set-camera-off <true\|false>` | `true` выключает камеру, `false` включает |
 | `--set-touchscreen-off <true\|false>` | `true` отключает сенсорный экран, `false` включает |

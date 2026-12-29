@@ -172,7 +172,7 @@ internal sealed class BacklightScheduleService : IDisposable
         {
             if (_disposed)
                 return (HardwareApplyOutcome.Failed, null);
-            return await ApplySettingsInlineCoreAsync();
+            return await ApplyScheduleChangeWithTimerAsync(null);
         }
         finally
         {
@@ -195,45 +195,43 @@ internal sealed class BacklightScheduleService : IDisposable
             _manualOverrideUntil = null;
         }
 
-        _pendingSettingsChange = false;
-        if (!HardwareSettings.BacklightScheduleEnabled)
+        var applied = false;
+        try
         {
-            StopTimer();
-            return (HardwareApplyOutcome.Applied, null);
-        }
+            _pendingSettingsChange = false;
+            if (!HardwareSettings.BacklightScheduleEnabled)
+            {
+                applied = true;
+                return (HardwareApplyOutcome.Applied, null);
+            }
 
-        var now = DateTime.Now;
-        var level = ShouldBeOn(now)
-            ? HardwareSettings.BacklightScheduleLevel
-            : KeyboardBacklightLevel.Off;
+            var level = ShouldBeOn(DateTime.Now)
+                ? HardwareSettings.BacklightScheduleLevel
+                : KeyboardBacklightLevel.Off;
 
-        var (outcome, error) = await HardwareCommand.ApplyInlineAsync(
-            () => PrivilegedHardware.TryRunBacklightTaskAsync(level),
-            "--set-keyboard-backlight",
-            level.ToString());
-        if (outcome == HardwareApplyOutcome.Applied)
-        {
-            TryCommitBacklightIfNoOverride(level);
+            var result = await HardwareCommand.ApplyInlineAsync(
+                () => PrivilegedHardware.TryRunBacklightTaskAsync(level),
+                "--set-keyboard-backlight",
+                level.ToString());
+            applied = result.Outcome == HardwareApplyOutcome.Applied;
+            if (applied)
+            {
+                HardwareCommand.RunAppliedCallbackSafely(
+                    () => TryCommitBacklightIfNoOverride(level),
+                    exception => AppLog.Error("Could not cache the applied scheduled backlight level", exception));
+            }
+            return result;
         }
-        else
+        finally
         {
             // Preserve any active manual override when the new schedule did not apply.
             lock (_timerLock)
             {
-                if (_manualOverrideGeneration == previousOverrideGeneration && previousOverrideUntil is { } until && until > DateTime.Now)
+                if (!applied && _manualOverrideGeneration == previousOverrideGeneration
+                    && previousOverrideUntil is { } until && until > DateTime.Now)
                     _manualOverrideUntil = until;
             }
         }
-
-        ScheduleNextCheck(DateTime.Now);
-        if (_pendingSettingsChange && !_disposed)
-        {
-            // A tray-side change arrived while this inline write held _applyLock: follow up
-            // under the same lock release path without escalating a background timer later.
-            _pendingSettingsChange = false;
-            ScheduleNextCheck(DateTime.Now);
-        }
-        return (outcome, error);
     }
 
     internal async Task<(HardwareApplyOutcome Outcome, string? Error)> SetEnabledInlineAsync(bool enabled)
@@ -251,23 +249,73 @@ internal sealed class BacklightScheduleService : IDisposable
             if (_disposed)
                 return (HardwareApplyOutcome.Failed, null);
 
-            // Read and write inside _applyLock: concurrent writers cannot be clobbered by rollback.
-            var previous = HardwareSettings.BacklightScheduleEnabled;
-            HardwareSettings.BacklightScheduleEnabled = enabled;
-            var (outcome, error) = await ApplySettingsInlineCoreAsync();
-            if (outcome != HardwareApplyOutcome.Applied)
-            {
-                HardwareSettings.BacklightScheduleEnabled = previous;
-                // Core already restored _manualOverrideUntil under _timerLock; re-arm timer for previous.
-                RestoreScheduleTimer();
-            }
-            return (outcome, error);
+            return await ApplyScheduleChangeWithTimerAsync(enabled);
         }
         finally
         {
             _applyLock.Release();
         }
     }
+
+    private Task<(HardwareApplyOutcome Outcome, string? Error)> ApplyScheduleChangeWithTimerAsync(bool? enabled)
+        => ApplyScheduleChangeWithTimerAsync(
+            enabled,
+            () => HardwareSettings.BacklightScheduleEnabled,
+            value => HardwareSettings.BacklightScheduleEnabled = value,
+            ApplySettingsInlineCoreAsync,
+            RestoreScheduleTimer);
+
+    // The caller holds _applyLock through persistence, rollback, and timer reconciliation.
+    internal static async Task<(HardwareApplyOutcome Outcome, string? Error)> ApplyScheduleChangeWithTimerAsync(
+        bool? enabled,
+        Func<bool> readEnabled,
+        Action<bool> writeEnabled,
+        Func<Task<(HardwareApplyOutcome Outcome, string? Error)>> apply,
+        Action restoreTimer)
+    {
+        var previous = enabled.HasValue && readEnabled();
+        var applied = false;
+        try
+        {
+            if (enabled is { } requested)
+                writeEnabled(requested);
+
+            var result = await apply();
+            applied = result.Outcome == HardwareApplyOutcome.Applied;
+            return result;
+        }
+        finally
+        {
+            if (enabled.HasValue && !applied)
+            {
+                try
+                {
+                    writeEnabled(previous);
+                }
+                catch (Exception exception)
+                {
+                    AppLog.Error("Could not restore the previous backlight schedule setting", exception);
+                }
+            }
+
+            try
+            {
+                // Reconcile against the effective setting even if rollback or an auxiliary write failed.
+                restoreTimer();
+            }
+            catch (Exception exception)
+            {
+                AppLog.Error("Could not reconcile the backlight schedule timer", exception);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A failed inline write rolls the persisted switch back; any parameter/toggle change queued
+    /// while it was in flight must be dropped instead of running as a misleading "applied" pass.
+    /// </summary>
+    internal static bool ShouldDiscardPendingApply(HardwareApplyOutcome outcome)
+        => outcome != HardwareApplyOutcome.Applied;
 
     internal static DateTime? ComputeManualOverrideUntil(
         bool scheduleEnabled,

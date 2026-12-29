@@ -632,8 +632,11 @@ internal static class PrivilegedHardware
     internal static Task<bool> TryRunBatteryThresholdsAsync(int start, int end)
         => Task.Run(() => TryRunTask(Elevation.Interactive, BatteryThresholdsArgument, $"{start},{end}"));
 
+    internal const string PowerUnlockTaskArgument = "--apply-power-unlock";
+    internal const string PowerUnlockElevationArgument = "--apply-power-unlock-elevated";
+
     internal static Task<bool> TryRunPowerUnlockTaskAsync(bool enabled, Elevation elevation = Elevation.Interactive)
-        => Task.Run(() => TryRunTask(elevation, "--apply-power-unlock", enabled.ToString()));
+        => Task.Run(() => TryRunTask(elevation, PowerUnlockTaskArgument, enabled.ToString()));
 
     internal static Task<bool> TryRunTouchscreenTaskAsync(bool off)
         => Task.Run(() => TryRunTask(Elevation.Interactive, "--apply-touchscreen-off", off.ToString()));
@@ -1033,7 +1036,7 @@ internal static class PrivilegedHardware
             case BatteryThresholdsArgument when BatteryProtectionController.TryParseThresholds(value, out var start, out var end):
                 new BatteryProtectionController().SetThresholds(start, end);
                 return true;
-            case "--apply-power-unlock" when bool.TryParse(value, out var enabled):
+            case PowerUnlockTaskArgument when bool.TryParse(value, out var enabled):
                 new PowerUnlockController().SetEnabled(enabled);
                 return true;
             case "--apply-camera-off" when bool.TryParse(value, out var cameraOff):
@@ -1703,6 +1706,11 @@ internal static class PrivilegedHardware
 
     private static int _activeElevatedFallbackCount;
 
+    internal static string ResolveElevationArgument(string argument)
+        => argument == PowerUnlockTaskArgument
+            ? PowerUnlockElevationArgument
+            : argument.Replace("--apply-", "--set-", StringComparison.Ordinal);
+
     private static bool RunElevatedAndInstall(string argument, string value)
     {
         var startInfo = new ProcessStartInfo(GetExecutablePath())
@@ -1710,7 +1718,7 @@ internal static class PrivilegedHardware
             UseShellExecute = true,
             Verb = "runas"
         };
-        startInfo.ArgumentList.Add(argument.Replace("--apply-", "--set-", StringComparison.Ordinal));
+        startInfo.ArgumentList.Add(ResolveElevationArgument(argument));
         startInfo.ArgumentList.Add(value);
 
         Interlocked.Increment(ref _activeElevatedFallbackCount);

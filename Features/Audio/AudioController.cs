@@ -265,6 +265,23 @@ internal static class AudioController
 
     internal static bool? CachedCallNoiseReduction => CallNoiseReductionController.CachedEnabled;
 
+    internal static Task<bool?> ReadCallNoiseReductionAsync()
+        => ReadCallNoiseReductionAsync(CallNoiseReductionController.ReadSharedAsync, CallNoiseOperationTimeout);
+
+    internal static async Task<bool?> ReadCallNoiseReductionAsync(Func<Task<bool?>> readShared, TimeSpan timeout)
+    {
+        try
+        {
+            // The native read stays shared after a UI timeout. A retry must join it until it exits.
+            return await readShared().WaitAsync(timeout);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("Could not read call noise reduction state", exception);
+            return null;
+        }
+    }
+
     /// <summary>
     /// Writes the profile in user mode for local RPC backends (DTS:X Ultra) and through the
     /// privileged task for HKLM-backed backends (Nahimic, HONOR Histen, Awinic) so clicks stay
@@ -437,18 +454,23 @@ internal static class AudioController
             return MapMicrophoneWriteException(exception);
         }
 
-        return status switch
+        if (status == MicrophoneWriteStatus.NeedsElevation)
         {
-            MicrophoneWriteStatus.Applied => (HardwareApplyOutcome.Applied, null),
-            MicrophoneWriteStatus.NeedsElevation => await HardwareCommand.ApplyInlineAsync(
+            var (outcome, error) = await HardwareCommand.ApplyInlineAsync(
                 () => PrivilegedHardware.TryRunMicrophoneSceneTaskAsync(scene),
                 "--set-microphone-scene",
-                scene.ToString()),
-            _ => (HardwareApplyOutcome.Failed, L.T(
+                scene.ToString());
+            if (outcome == HardwareApplyOutcome.Applied)
+                MicrophoneSceneController.CommitAppliedWrite(scene);
+            return (outcome, error);
+        }
+
+        return status == MicrophoneWriteStatus.Applied
+            ? (HardwareApplyOutcome.Applied, null)
+            : (HardwareApplyOutcome.Failed, L.T(
                 "Драйвер не принял режим микрофона.",
                 "The driver did not accept the microphone mode.",
-                "驱动没有接受麦克风拾音模式。"))
-        };
+                "驱动没有接受麦克风拾音模式。"));
     }
 
     internal static async Task ApplyMicrophoneFromMenuAsync(MicrophoneScene scene)
@@ -493,8 +515,9 @@ internal static class AudioController
                 L.T("Не удалось переключить режим микрофона.",
                     "Could not switch the microphone pickup mode.",
                     "无法切换麦克风拾音模式。"),
-                // Refresh tray-side cache from the driver after the elevated child process exits.
-                () => _ = Task.Run(MicrophoneSceneController.Read));
+                // The privileged child wrote the driver: commit the mode in this process instead
+                // of re-reading immediately, which could race a stale in-flight read.
+                () => MicrophoneSceneController.CommitAppliedWrite(scene));
         }
         else if (status != MicrophoneWriteStatus.Applied)
         {
@@ -512,12 +535,56 @@ internal static class AudioController
         if (!TryBeginCallNoiseWrite())
         {
             AppLog.Info($"Call noise reduction write skipped because a previous write is still in progress: {enabled}");
-            return (HardwareApplyOutcome.Busy, L.T(
-                "Предыдущее изменение шумоподавления ещё выполняется.",
-                "The previous call noise reduction change is still running.",
-                "上一项通话降噪切换仍在进行中。"));
+            return (HardwareApplyOutcome.Busy, CallNoiseBusyMessage());
         }
 
+        return await ApplyCallNoiseReductionOwnedAsync(enabled);
+    }
+
+    internal static Task<(bool? Target, HardwareApplyOutcome Outcome, string? Error)> ToggleCallNoiseReductionAsync(
+        Func<bool> canApply)
+        => ToggleCallNoiseReductionCoreAsync(ReadCallNoiseReductionAsync, canApply, ApplyCallNoiseReductionOwnedAsync);
+
+    internal static async Task<(bool? Target, HardwareApplyOutcome Outcome, string? Error)> ToggleCallNoiseReductionCoreAsync(
+        Func<Task<bool?>> readCurrent,
+        Func<bool> canApply,
+        Func<bool, Task<(HardwareApplyOutcome Outcome, string? Error)>> applyOwned)
+    {
+        if (!TryBeginCallNoiseWrite())
+            return (null, HardwareApplyOutcome.Busy, CallNoiseBusyMessage());
+
+        bool? target = null;
+        try
+        {
+            // Hold the write slot while choosing the target, including against device-change replay.
+            var current = await readCurrent();
+            if (current is { } enabled && canApply())
+                target = !enabled;
+        }
+        finally
+        {
+            if (target is null)
+                EndCallNoiseWrite();
+        }
+
+        if (target is not { } requested)
+            return (null, HardwareApplyOutcome.Failed, L.T(
+                "Не удалось прочитать текущее состояние шумоподавления звонков.",
+                "Could not read the current call noise reduction state.",
+                "无法读取当前通话降噪状态。"));
+
+        // The apply worker owns the slot from here until the underlying write exits.
+        var (outcome, error) = await applyOwned(requested);
+        return (requested, outcome, error);
+    }
+
+    private static string CallNoiseBusyMessage() => L.T(
+        "Предыдущее изменение шумоподавления ещё выполняется.",
+        "The previous call noise reduction change is still running.",
+        "上一项通话降噪切换仍在进行中。");
+
+    private static async Task<(HardwareApplyOutcome Outcome, string? Error)> ApplyCallNoiseReductionOwnedAsync(bool enabled)
+    {
         CallNoiseReductionWriteStatus status;
         try
         {
@@ -548,90 +615,13 @@ internal static class AudioController
         };
     }
 
-    internal static async Task ToggleCallNoiseReductionFromMenuAsync(bool? knownCurrent)
+    internal static async Task ToggleCallNoiseReductionFromMenuAsync()
     {
-        AppLog.Info($"Call noise reduction toggle requested from menu (knownCurrent={knownCurrent?.ToString() ?? "unknown"})");
-        if (!TryBeginCallNoiseWrite())
-        {
-            AppLog.Info("Call noise reduction toggle from menu skipped because a previous write is still in progress");
-            MessageBox.Show(L.T(
-                "Предыдущее изменение шумоподавления ещё выполняется.",
-                "The previous call noise reduction change is still running.",
-                "上一项通话降噪切换仍在进行中。"),
-                "Honor MagicBook Helper", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-
-        Task<(bool? Target, CallNoiseReductionWriteStatus Status)> work;
-        try
-        {
-            work = Task.Run(async () =>
-            {
-                bool? target = knownCurrent is { } current ? !current : null;
-                var status = CallNoiseReductionWriteStatus.Failed;
-                try
-                {
-                    if (target is null)
-                    {
-                        if (await CallNoiseReductionController.ReadSharedAsync() is not { } liveCurrent)
-                            return ((bool?)null, CallNoiseReductionWriteStatus.Failed);
-
-                        target = !liveCurrent;
-                        Volatile.Write(ref _callNoiseInFlightTargetRaw, target.Value ? 1 : 0);
-                    }
-                    else
-                    {
-                        Volatile.Write(ref _callNoiseInFlightTargetRaw, target.Value ? 1 : 0);
-                    }
-
-                    status = CallNoiseReductionController.WriteDirect(target.Value);
-                    if (status == CallNoiseReductionWriteStatus.Applied)
-                        HardwareSettings.CallNoiseReductionPreferred = target.Value;
-                    return (target, status);
-                }
-                finally
-                {
-                    EndCallNoiseWrite();
-                    if (target is { } resolved)
-                        RaiseCallNoiseWriteCompleted(resolved, status);
-                }
-            });
-        }
-        catch (Exception exception)
-        {
-            EndCallNoiseWrite();
-            AppLog.Error("Could not start call noise reduction menu toggle", exception);
-            return;
-        }
-
-        try
-        {
-            var (target, status) = await work.WaitAsync(CallNoiseOperationTimeout);
-            if (target is null)
-            {
-                AppLog.Info("Call noise reduction toggle from menu skipped because current state could not be read");
-                MessageBox.Show(L.T(
-                    "Не удалось прочитать текущее состояние шумоподавления звонков.",
-                    "Could not read the current call noise reduction state.",
-                    "无法读取当前通话降噪状态。"),
-                    "Honor MagicBook Helper", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            }
-            else if (status != CallNoiseReductionWriteStatus.Applied)
-            {
-                AppLog.Error($"Could not toggle call noise reduction from menu to {target.Value} (status={status})");
-            }
-        }
-        catch (TimeoutException exception)
-        {
-            AppLog.Error("Call noise reduction toggle from menu timed out (unconfirmed)");
-            var (_, message) = MapCallNoiseWriteException(exception);
-            MessageBox.Show(message ?? string.Empty, "Honor MagicBook Helper",
+        AppLog.Info("Call noise reduction toggle requested from menu");
+        var (_, outcome, error) = await ToggleCallNoiseReductionAsync(static () => true);
+        if (outcome != HardwareApplyOutcome.Applied)
+            MessageBox.Show(error ?? string.Empty, "Honor MagicBook Helper",
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
-        }
-        catch (Exception exception)
-        {
-            AppLog.Error("Could not toggle call noise reduction from menu", exception);
-        }
     }
 
     /// <summary>

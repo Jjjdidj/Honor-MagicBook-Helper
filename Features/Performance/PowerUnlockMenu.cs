@@ -2,7 +2,7 @@ namespace HonorMagicBookHelper;
 
 internal static class PowerUnlockMenu
 {
-    internal static void Build(NativePopupMenu menu, Action modeChanged)
+    internal static void Build(NativePopupMenu menu, Action modeChanged, Action requestReadback)
     {
         if (HardwareSettings.HunterModeActive)
         {
@@ -21,7 +21,7 @@ internal static class PowerUnlockMenu
 
         menu.AddItem(
             L.T("Производительный режим", "Performance mode", "高性能模式"),
-            async () => await ApplyModeAsync(modeChanged),
+            async () => await ApplyModeAsync(modeChanged, requestReadback),
             @checked: HardwareSettings.PerformanceModeActive,
             tooltip: L.T(
                 "Также переключается клавишами Fn+P.",
@@ -30,7 +30,7 @@ internal static class PowerUnlockMenu
     }
 
     /// <summary>The tray item and the function-key action share one switch.</summary>
-    internal static async Task ApplyModeAsync(Action modeChanged)
+    internal static async Task ApplyModeAsync(Action modeChanged, Action requestReadback)
     {
         // The menu may have stayed open while PC Manager was enabling HUNTER.
         if (HardwareSettings.HunterModeActive)
@@ -50,7 +50,7 @@ internal static class PowerUnlockMenu
         var applied = false;
         await HardwareCommand.ApplyAsync(
             () => PrivilegedHardware.TryRunPowerUnlockTaskAsync(target),
-            "--set-power-unlock",
+            PrivilegedHardware.PowerUnlockElevationArgument,
             target.ToString(),
             L.T("Не удалось изменить режим производительности.",
                 "Could not change performance mode.",
@@ -71,9 +71,10 @@ internal static class PowerUnlockMenu
                 || HardwareSettings.HunterModeActive
                 || HardwareSettings.PerformancePreferenceGeneration != performanceGen))
         {
-            await PrivilegedHardware.TryRunPowerUnlockTaskAsync(false, Elevation.Never);
-            HardwareSettings.WindowsPowerModeBeforePerformance = null;
-            modeChanged();
+            var rollback = await PerformanceApplyService.RollbackInvalidEnableAsync("menu", requestReadback);
+            HardwareCommand.RunAppliedCallbackSafely(modeChanged);
+            if (rollback.Error is { } error)
+                MessageBox.Show(error, "Honor MagicBook Helper", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 

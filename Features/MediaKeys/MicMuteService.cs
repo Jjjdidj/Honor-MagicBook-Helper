@@ -38,6 +38,7 @@ internal sealed class MicMuteService : IDisposable
     // their notifications stay ordered.
     // Lock rule: never acquire _gate while holding _ledLock, or _ledLock while holding _gate.
     private readonly Lock _ledLock = new();
+    private readonly MuteStateReads _muteStateReads = new();
     private CoreAudio.IMMDeviceEnumerator? _enumerator;
     private CoreAudio.IAudioEndpointVolume? _volume;
     private MuteCallback? _callback;
@@ -55,10 +56,14 @@ internal sealed class MicMuteService : IDisposable
     private int _lastNotifiedMute = -1;
     private long _stateEpoch;
 
-    internal event Action<bool?>? MuteChanged;
+    // Trigger only: the payload from a COM notification can be stale by the time it is
+    // dispatched, so consumers re-read the live endpoint instead of trusting a value.
+    internal event Action? MuteChanged;
 
     /// <summary>Reads the default capture endpoint mute state without touching the LED.</summary>
-    internal bool? GetMuted()
+    internal Task<bool?> ReadMutedAsync() => _muteStateReads.ReadAsync(GetMuted);
+
+    private bool? GetMuted()
     {
         lock (_gate)
         {
@@ -73,7 +78,57 @@ internal sealed class MicMuteService : IDisposable
         }
     }
 
-    private void RaiseMuteChanged(bool? muted)
+    internal sealed class MuteStateReads
+    {
+        private readonly Lock _gate = new();
+        private bool _running;
+        private TaskCompletionSource<bool?>? _pending;
+
+        internal Task<bool?> ReadAsync(Func<bool?> read)
+        {
+            lock (_gate)
+            {
+                // A request may follow a change that the running read missed. Coalesce all such
+                // requests into one follow-up, even across control-panel rebuilds.
+                if (_running)
+                    return (_pending ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+
+                var first = new TaskCompletionSource<bool?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _running = true;
+                _ = Task.Run(() => Drain(read, first));
+                return first.Task;
+            }
+        }
+
+        private void Drain(Func<bool?> read, TaskCompletionSource<bool?> current)
+        {
+            while (true)
+            {
+                try
+                {
+                    current.SetResult(read());
+                }
+                catch (Exception exception)
+                {
+                    current.SetException(exception);
+                }
+
+                lock (_gate)
+                {
+                    if (_pending is not { } next)
+                    {
+                        _running = false;
+                        return;
+                    }
+
+                    current = next;
+                    _pending = null;
+                }
+            }
+        }
+    }
+
+    private void RaiseMuteChanged()
     {
         var handler = MuteChanged;
         if (handler is null || _disposed)
@@ -82,7 +137,7 @@ internal sealed class MicMuteService : IDisposable
         _ = Task.Run(() =>
         {
             if (!_disposed)
-                handler(muted);
+                handler();
         });
     }
 
@@ -99,7 +154,7 @@ internal sealed class MicMuteService : IDisposable
             var volume = Resolve();
             if (volume is null)
             {
-                RaiseMuteChanged(null);
+                RaiseMuteChanged();
                 return;
             }
             if (!TryReadMuteStable(volume, out muted, out epoch))
@@ -108,7 +163,7 @@ internal sealed class MicMuteService : IDisposable
             Interlocked.CompareExchange(ref _lastNotifiedMute, muted ? 1 : 0, -1);
         }
 
-        RaiseMuteChanged(muted);
+        RaiseMuteChanged();
         // The firmware could have turned the indicator off during sleep, so the write is mandatory.
         // Sync runs on startup and resume without a key press, so it must not trigger UAC.
         _ = UpdateLed(muted, force: true, allowElevation: false, epoch);
@@ -179,7 +234,7 @@ internal sealed class MicMuteService : IDisposable
             }
 
             AppLog.Info($"Microphone {(target ? "muted" : "unmuted")} by Fn key");
-            RaiseMuteChanged(target);
+            RaiseMuteChanged();
             return target;
         }
     }
@@ -517,7 +572,7 @@ internal sealed class MicMuteService : IDisposable
             if (Interlocked.Exchange(ref owner._lastNotifiedMute, mutedInt) != mutedInt)
             {
                 Interlocked.Increment(ref owner._stateEpoch);
-                owner.RaiseMuteChanged(muted);
+                owner.RaiseMuteChanged();
             }
             if (Volatile.Read(ref owner._ledState) != mutedInt)
                 _ = Task.Run(owner.RefreshLedFromEndpoint);

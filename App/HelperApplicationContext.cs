@@ -574,7 +574,10 @@ internal sealed class HelperApplicationContext : ApplicationContext
             if (HardwareSettings.PerformancePreferenceGeneration != performanceGeneration)
             {
                 if (HardwareSettings.PreferredPerformanceMode == false)
-                    _ = await PrivilegedHardware.TryRunPowerUnlockTaskAsync(false, Elevation.Never);
+                {
+                    await PerformanceApplyService.RollbackInvalidEnableAsync(trigger, RequestSilentModeRefresh);
+                    RefreshPerformanceUiOnUiThread(clearPendingAutoAc: false);
+                }
                 return;
             }
 
@@ -582,7 +585,8 @@ internal sealed class HelperApplicationContext : ApplicationContext
                 || !PerformanceModePolicy.CanEnable(out _)
                 || HardwareSettings.HunterModeActive)
             {
-                await PrivilegedHardware.TryRunPowerUnlockTaskAsync(false, Elevation.Never);
+                await PerformanceApplyService.RollbackInvalidEnableAsync(trigger, RequestSilentModeRefresh);
+                RefreshPerformanceUiOnUiThread(clearPendingAutoAc: false);
                 return;
             }
 
@@ -727,7 +731,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
                     "关闭触摸屏，避免误触。"));
         }
 
-        PowerUnlockMenu.Build(menu, () => RefreshPerformanceUi());
+        PowerUnlockMenu.Build(menu, () => RefreshPerformanceUi(), RequestSilentModeRefresh);
 
         var displaySub = menu.AddSubMenu(
             L.T("Частота обновления", "Refresh rate", "刷新率"));
@@ -1573,7 +1577,8 @@ internal sealed class HelperApplicationContext : ApplicationContext
 
         try
         {
-            _uiDispatcher.BeginInvoke(() => _ = PowerUnlockMenu.ApplyModeAsync(() => RefreshPerformanceUi()));
+            _uiDispatcher.BeginInvoke(() => _ = PowerUnlockMenu.ApplyModeAsync(
+                () => RefreshPerformanceUi(), RequestSilentModeRefresh));
         }
         catch (InvalidOperationException)
         {
@@ -2635,8 +2640,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
                         if (!_disposed)
                         {
                             Interlocked.Exchange(ref _pendingPollTransitionActive, -1);
-                            await PrivilegedHardware.TryRunPowerUnlockTaskAsync(false, Elevation.Never);
-                            HardwareSettings.WindowsPowerModeBeforePerformance = null;
+                            await PerformanceApplyService.RollbackInvalidEnableAsync(trigger, RequestSilentModeRefresh);
                             RefreshPerformanceUiOnUiThread(clearPendingAutoAc: false);
                         }
                         return;

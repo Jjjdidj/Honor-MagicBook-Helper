@@ -229,6 +229,11 @@ internal sealed class KeyboardPage : ControlPanelPage
         {
             if (_updating)
                 return;
+            if (_busy)
+            {
+                RestoreScheduleParameterSelection();
+                return;
+            }
             HardwareSettings.BacklightOnHour = _onHour.Value;
             _ = ApplyScheduleAsync();
         };
@@ -236,6 +241,11 @@ internal sealed class KeyboardPage : ControlPanelPage
         {
             if (_updating)
                 return;
+            if (_busy)
+            {
+                RestoreScheduleParameterSelection();
+                return;
+            }
             HardwareSettings.BacklightOffHour = _offHour.Value;
             _ = ApplyScheduleAsync();
         };
@@ -252,6 +262,11 @@ internal sealed class KeyboardPage : ControlPanelPage
             {
                 if (_updating || !button.Checked)
                     return;
+                if (_busy)
+                {
+                    RestoreScheduleParameterSelection();
+                    return;
+                }
                 HardwareSettings.BacklightScheduleLevel = level;
                 _ = ApplyScheduleAsync();
             };
@@ -530,6 +545,24 @@ internal sealed class KeyboardPage : ControlPanelPage
         (_scheduleTimes.Parent as Card)?.Arrange();
     }
 
+    // Parameter handlers revert their controls instead of writing while a switch apply is in
+    // flight, so a rolled-back enable/disable never leaves a queued parameter write behind.
+    private void RestoreScheduleParameterSelection()
+    {
+        _updating = true;
+        try
+        {
+            _onHour.Value = HardwareSettings.BacklightOnHour;
+            _offHour.Value = HardwareSettings.BacklightOffHour;
+            foreach (var (level, button) in _scheduleLevelButtons)
+                button.Checked = HardwareSettings.BacklightScheduleLevel == level;
+        }
+        finally
+        {
+            _updating = false;
+        }
+    }
+
     private async Task ApplyLevelAsync(KeyboardBacklightLevel level)
     {
         if (_busy)
@@ -710,26 +743,21 @@ internal sealed class KeyboardPage : ControlPanelPage
             if (IsDisposed)
                 return;
 
-            // Sync switch UI from the authoritative setting (restores previous value if rolled back).
-            _updating = true;
-            try
-            {
-                _scheduleEnabled.Checked = HardwareSettings.BacklightScheduleEnabled;
-                SetScheduleEditingEnabled(HardwareSettings.BacklightScheduleEnabled);
-            }
-            finally
-            {
-                _updating = false;
-            }
-
             if (outcome == HardwareApplyOutcome.Applied)
             {
                 SetApplied(_scheduleStatus);
-                Owner.RefreshOverview();
                 _refreshPending = true;
+                HardwareCommand.RunAppliedCallbackSafely(
+                    Owner.RefreshOverview,
+                    exception => AppLog.Error("Could not refresh Overview after applying the backlight schedule", exception));
             }
             else
             {
+                if (BacklightScheduleService.ShouldDiscardPendingApply(outcome))
+                {
+                    _scheduleApplyPending = false;
+                    _pendingScheduleToggleTarget = null;
+                }
                 SetStatus(_scheduleStatus, DescribeOutcome(outcome, error),
                     outcome == HardwareApplyOutcome.Declined ? null : AppTheme.Danger);
             }
@@ -737,6 +765,8 @@ internal sealed class KeyboardPage : ControlPanelPage
         catch (Exception exception)
         {
             AppLog.Error("Backlight schedule change from the control panel failed", exception);
+            _scheduleApplyPending = false;
+            _pendingScheduleToggleTarget = null;
             if (!IsDisposed)
                 SetStatus(_scheduleStatus,
                     L.T("Не удалось изменить: ", "Could not change: ", "无法更改：") + exception.Message,
@@ -744,7 +774,28 @@ internal sealed class KeyboardPage : ControlPanelPage
         }
         finally
         {
+            if (!IsDisposed)
+                SyncScheduleSwitch();
             FinishBusy();
+        }
+    }
+
+    private void SyncScheduleSwitch()
+    {
+        _updating = true;
+        try
+        {
+            var enabled = HardwareSettings.BacklightScheduleEnabled;
+            _scheduleEnabled.Checked = enabled;
+            SetScheduleEditingEnabled(enabled);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("Could not read back the backlight schedule switch", exception);
+        }
+        finally
+        {
+            _updating = false;
         }
     }
 

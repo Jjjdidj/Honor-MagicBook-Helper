@@ -16,15 +16,16 @@ internal sealed class CameraMuteService
     private readonly Lock _gate = new();
     private bool _accessRequested;
 
-    internal event Action<bool>? StateChanged;
+    // Trigger only: the page re-reads the live registry value instead of trusting a payload.
+    internal event Action? StateChanged;
 
-    private void RaiseStateChanged(bool off)
+    private void RaiseStateChanged()
     {
         var handler = StateChanged;
         if (handler is null)
             return;
 
-        _ = Task.Run(() => handler(off));
+        _ = Task.Run(() => handler());
     }
 
     /// <summary>
@@ -81,7 +82,7 @@ internal sealed class CameraMuteService
                 return null;
 
             AppLog.Info($"Camera {(target ? "disabled" : "enabled")} by Fn key");
-            RaiseStateChanged(target);
+            RaiseStateChanged();
             return target;
         }
     }

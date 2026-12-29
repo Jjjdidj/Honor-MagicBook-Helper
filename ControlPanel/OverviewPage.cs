@@ -160,6 +160,7 @@ internal sealed class OverviewPage : ControlPanelPage
 
     private bool? _micMutedCache;
     private int _micMuteQueryGen;
+    private Task<bool?>? _micMuteReadTask;
     private DateTime _lastMicMuteQueryUtc = DateTime.MinValue;
 
     private bool? _cameraOffCache;
@@ -426,6 +427,7 @@ internal sealed class OverviewPage : ControlPanelPage
 
         _tileAnimTimer.Tick += OnTileAnimTick;
         Owner.Resize += OnOwnerResize;
+        Owner.VisibleChanged += OnOwnerVisibleChanged;
 
         var editText = L.T("Настроить", "Edit", "编辑");
         var doneText = L.T("Готово", "Done", "完成");
@@ -520,7 +522,11 @@ internal sealed class OverviewPage : ControlPanelPage
         card.Controls.Add(_statusLabel);
         FitChildren(card);
 
-        Owner.SlideCompleted += (_, _) => UpdateSystemSampling();
+        Owner.SlideCompleted += (_, _) =>
+        {
+            UpdateSystemSampling();
+            EnsureTileAnimTimer();
+        };
 
         SubscribeServiceEvents();
         RefreshState();
@@ -943,6 +949,7 @@ internal sealed class OverviewPage : ControlPanelPage
             && !_visibleTileViews.ContainsKey(OverviewTileKind.MicMute))
         {
             _micMutedCache = null;
+            _micMuteReadTask = null;
             ++_micMuteQueryGen;
         }
         if (previousVisible.Contains(OverviewTileKind.CameraMute)
@@ -950,6 +957,12 @@ internal sealed class OverviewPage : ControlPanelPage
         {
             _cameraOffCache = null;
             ++_cameraQueryGen;
+        }
+        if (previousVisible.Contains(OverviewTileKind.CallNoiseReduction)
+            && !_visibleTileViews.ContainsKey(OverviewTileKind.CallNoiseReduction))
+        {
+            _callNoiseEnabledCache = null;
+            ++_callNoiseQueryGen;
         }
 
         foreach (var staleKind in _tileFeedback.Keys.ToList())
@@ -1537,9 +1550,6 @@ internal sealed class OverviewPage : ControlPanelPage
         // Fast path for non-blocking cached audio properties (skipped while the tile is writing).
         if (!_busyTiles.Contains(OverviewTileKind.MicScene))
             _micSceneCache = AudioController.CachedMicrophone;
-        if (!_busyTiles.Contains(OverviewTileKind.CallNoiseReduction))
-            _callNoiseEnabledCache = AudioController.CachedCallNoiseReduction;
-
         if (WindowsPowerModeController.IsOverlaySupported)
         {
             _windowsBalancedScheme = WindowsPowerModeController.IsBalancedSchemeActive();
@@ -2147,15 +2157,7 @@ internal sealed class OverviewPage : ControlPanelPage
                     break;
                 }
                 case OverviewTileKind.Touchscreen:
-                    if (!_touchscreenEnabledCache.HasValue)
-                    {
-                        ShowUnavailableTileStatus(kind);
-                        _ = RunCacheRefreshSafeAsync(RefreshTouchscreenCacheAsync, false);
-                    }
-                    else
-                    {
-                        await ToggleTouchscreenTileAsync();
-                    }
+                    await ToggleTouchscreenTileAsync();
                     break;
                 case OverviewTileKind.EyeCareColorMode:
                 {
@@ -2353,14 +2355,99 @@ internal sealed class OverviewPage : ControlPanelPage
             _tileAnimTimer.Stop();
             return;
         }
-        if (_tileFeedback.Count > 0 || _justDroppedKind is not null)
+
+        var now = Stopwatch.GetTimestamp();
+        ExpireTileFeedback(now);
+        if (!Visible || !Owner.Visible || Owner.WindowState == FormWindowState.Minimized)
         {
-            if (!_tileAnimTimer.Enabled)
-                _tileAnimTimer.Start();
+            if (_tileAnimTimer.Enabled)
+                _tileAnimTimer.Stop();
+            return;
         }
-        else if (_tileAnimTimer.Enabled)
+
+        var hasBusy = false;
+        var expiries = new List<long>();
+        foreach (var feedback in _tileFeedback.Values)
         {
-            _tileAnimTimer.Stop();
+            if (feedback.Kind == TileFeedbackKind.Busy)
+                hasBusy = true;
+            else
+                expiries.Add(feedback.ExpiresAtTicks);
+        }
+        if (_justDroppedKind is not null)
+            expiries.Add(_justDroppedUntilTicks);
+
+        var delay = ComputeTileAnimDelayMilliseconds(
+            hasBusy,
+            CanAnimateTileFrames(),
+            now,
+            expiries,
+            Stopwatch.Frequency);
+        if (delay <= 0)
+        {
+            if (_tileAnimTimer.Enabled)
+                _tileAnimTimer.Stop();
+            return;
+        }
+
+        if (_tileAnimTimer.Interval != delay)
+            _tileAnimTimer.Interval = delay;
+        if (!_tileAnimTimer.Enabled)
+            _tileAnimTimer.Start();
+    }
+
+    // Spinner frames run only while the page is actually on screen and system animations are
+    // enabled; transient feedback needs a single wake-up at its expiry instead of a 16 ms loop.
+    internal static int ComputeTileAnimDelayMilliseconds(
+        bool hasBusyFeedback,
+        bool canAnimateFrames,
+        long nowTicks,
+        IReadOnlyList<long> expiryTicks,
+        long frequency)
+    {
+        if (hasBusyFeedback && canAnimateFrames)
+            return TileAnimIntervalMilliseconds;
+
+        var nearest = long.MaxValue;
+        foreach (var expiry in expiryTicks)
+        {
+            if (expiry != long.MaxValue && expiry > nowTicks && expiry < nearest)
+                nearest = expiry;
+        }
+        if (nearest == long.MaxValue)
+            return 0;
+
+        var remainingTicks = nearest - nowTicks;
+        var milliseconds = remainingTicks * 1000d / frequency;
+        return Math.Max(1, (int)Math.Min(int.MaxValue, Math.Ceiling(milliseconds)));
+    }
+
+    private bool CanAnimateTileFrames()
+        => Visible
+           && Owner.Visible
+           && !Owner.IsSliding
+           && Owner.WindowState != FormWindowState.Minimized
+           && Motion.AnimationsEnabled;
+
+    private void ExpireTileFeedback(long now)
+    {
+        if (_tileFeedback.Count > 0)
+        {
+            foreach (var (kind, feedback) in _tileFeedback.ToList())
+            {
+                if (feedback.Kind == TileFeedbackKind.Busy || now < feedback.ExpiresAtTicks)
+                    continue;
+                _tileFeedback.Remove(kind);
+                if (_visibleTileViews.TryGetValue(kind, out var view))
+                    ApplyTileFeedbackToView(kind, view);
+            }
+        }
+
+        if (_justDroppedKind is { } dropped && now >= _justDroppedUntilTicks)
+        {
+            _justDroppedKind = null;
+            if (_visibleTileViews.TryGetValue(dropped, out var view) && !view.Cell.IsDisposed)
+                view.SetJustDropped(false);
         }
     }
 
@@ -2373,51 +2460,37 @@ internal sealed class OverviewPage : ControlPanelPage
         }
 
         var now = Stopwatch.GetTimestamp();
+        ExpireTileFeedback(now);
+
         var hasBusy = false;
-        foreach (var (kind, feedback) in _tileFeedback.ToList())
+        foreach (var feedback in _tileFeedback.Values)
         {
             if (feedback.Kind == TileFeedbackKind.Busy)
             {
                 hasBusy = true;
-                continue;
-            }
-            if (now >= feedback.ExpiresAtTicks)
-            {
-                _tileFeedback.Remove(kind);
-                if (_visibleTileViews.TryGetValue(kind, out var view))
-                    ApplyTileFeedbackToView(kind, view);
+                break;
             }
         }
 
-        if (hasBusy)
+        if (hasBusy && CanAnimateTileFrames())
         {
             if (_spinnerOriginTicks == 0)
                 _spinnerOriginTicks = now;
             var elapsedMs = (now - _spinnerOriginTicks) * 1000d / Stopwatch.Frequency;
             _spinnerAngle = (float)((elapsedMs % TileSpinnerPeriodMilliseconds) / TileSpinnerPeriodMilliseconds * 360d);
-            if (Visible && Owner.Visible)
+            foreach (var (kind, feedback) in _tileFeedback)
             {
-                foreach (var (kind, feedback) in _tileFeedback)
-                {
-                    if (feedback.Kind == TileFeedbackKind.Busy && _visibleTileViews.TryGetValue(kind, out var view) && !view.Spinner.IsDisposed)
-                        view.Spinner.SetAngle(_spinnerAngle);
-                }
+                if (feedback.Kind == TileFeedbackKind.Busy && _visibleTileViews.TryGetValue(kind, out var view) && !view.Spinner.IsDisposed)
+                    view.Spinner.SetAngle(_spinnerAngle);
             }
+            if (_tileAnimTimer.Interval != TileAnimIntervalMilliseconds)
+                _tileAnimTimer.Interval = TileAnimIntervalMilliseconds;
+            return;
         }
-        else
-        {
+
+        if (!hasBusy)
             _spinnerOriginTicks = 0;
-        }
-
-        if (_justDroppedKind is { } dropped && now >= _justDroppedUntilTicks)
-        {
-            _justDroppedKind = null;
-            if (_visibleTileViews.TryGetValue(dropped, out var view) && !view.Cell.IsDisposed)
-                view.SetJustDropped(false);
-        }
-
-        if (_tileFeedback.Count == 0 && _justDroppedKind is null)
-            _tileAnimTimer.Stop();
+        EnsureTileAnimTimer();
     }
 
     private void ShowUnavailableTileStatus(OverviewTileKind kind)
@@ -2460,6 +2533,14 @@ internal sealed class OverviewPage : ControlPanelPage
         if (_batterySwitchBusy)
         {
             SetStatus(_statusLabel, L.T("Настройки питания применяются", "Power settings are being applied", "正在应用电源设置"), null);
+            return;
+        }
+        if (!OverviewTileLayout.CanCycleBatteryMode(_state.BatteryMode))
+        {
+            ShowTileStatus(kind, L.T(
+                "Не удалось прочитать текущее состояние",
+                "Could not read the current state",
+                "无法读取当前状态"), AppTheme.Danger);
             return;
         }
 
@@ -2516,7 +2597,7 @@ internal sealed class OverviewPage : ControlPanelPage
         try
         {
             var result = await PerformanceApplyService.ApplyPerformanceAsync(
-                enablePerformance, null, "panel", true, Owner.NotifyPerformanceModeChanged);
+                enablePerformance, null, "panel", true, Owner.NotifyPerformanceModeChanged, Owner.RequestSensorRefresh);
             if (IsDisposed)
                 return;
             ShowPerformanceResult(statusLabel, null, result, kind);
@@ -2560,6 +2641,14 @@ internal sealed class OverviewPage : ControlPanelPage
         if (_backlightSwitchBusy)
         {
             SetStatus(_statusLabel, L.T("Настройки подсветки применяются", "Backlight settings are being applied", "正在应用背光设置"), null);
+            return;
+        }
+        if (!OverviewTileLayout.CanCycleBacklight(_state.Backlight))
+        {
+            ShowTileStatus(kind, L.T(
+                "Не удалось прочитать текущее состояние",
+                "Could not read the current state",
+                "无法读取当前状态"), AppTheme.Danger);
             return;
         }
 
@@ -2776,6 +2865,14 @@ internal sealed class OverviewPage : ControlPanelPage
         var kind = OverviewTileKind.FnLock;
         if (_busyTiles.Contains(kind))
             return;
+        if (!OverviewTileLayout.CanCycleFnLock(_state.FnLock))
+        {
+            ShowTileStatus(kind, L.T(
+                "Не удалось прочитать текущее состояние",
+                "Could not read the current state",
+                "无法读取当前状态"), AppTheme.Danger);
+            return;
+        }
 
         _busyTiles.Add(kind);
         BeginTileBusy(kind);
@@ -2841,35 +2938,13 @@ internal sealed class OverviewPage : ControlPanelPage
         if (_busyTiles.Contains(kind))
             return;
 
-        ++_callNoiseQueryGen;
+        var writeGen = ++_callNoiseQueryGen;
         _busyTiles.Add(kind);
         BeginTileBusy(kind);
         try
         {
-            bool target;
-            if (_callNoiseEnabledCache is { } cur)
-            {
-                target = !cur;
-            }
-            else
-            {
-                var live = await Task.Run(() => AudioController.CallNoiseReduction);
-                if (IsDisposed)
-                    return;
-                if (live is { } l)
-                {
-                    _callNoiseEnabledCache = l;
-                    target = !l;
-                }
-                else
-                {
-                    SetStatus(_statusLabel, L.T("Не удалось прочитать текущее шумоподавление", "Could not read current noise reduction", "无法读取当前通话降噪状态"), AppTheme.Danger);
-                    return;
-                }
-            }
-
-            var (outcome, error) = await AudioController.ApplyCallNoiseReductionAsync(target);
-            if (IsDisposed)
+            var (target, outcome, error) = await AudioController.ToggleCallNoiseReductionAsync(CanApply);
+            if (!CanApply())
                 return;
             if (outcome == HardwareApplyOutcome.Applied)
             {
@@ -2879,6 +2954,11 @@ internal sealed class OverviewPage : ControlPanelPage
             }
             else
             {
+                if (target is null && outcome == HardwareApplyOutcome.Failed)
+                {
+                    _callNoiseEnabledCache = null;
+                    RefreshVisibleTileValuesOnly(kind);
+                }
                 ShowHardwareOutcome(_statusLabel, kind, outcome, error);
             }
         }
@@ -2886,12 +2966,11 @@ internal sealed class OverviewPage : ControlPanelPage
         {
             FinishTileBusy(kind);
             if (!IsDisposed)
-            {
-                await RunCacheRefreshSafeAsync(RefreshCallNoiseCacheAsync, true);
-                if (!IsDisposed)
-                    RefreshState();
-            }
+                _ = RunCacheRefreshSafeAsync(RefreshCallNoiseCacheAsync, true);
         }
+
+        bool CanApply() => !IsDisposed
+            && OverviewTileLayout.CanCommitTileResult(writeGen, _callNoiseQueryGen, _visibleTileViews.ContainsKey(kind));
     }
 
     private void ToggleExternalBrightnessTile()
@@ -2931,17 +3010,19 @@ internal sealed class OverviewPage : ControlPanelPage
         if (current is not { } on)
         {
             ShowUnavailableTileStatus(kind);
+            _ = RunCacheRefreshSafeAsync(RefreshTouchscreenCacheAsync, false);
             return;
         }
 
-        ++_touchscreenQueryGen;
+        var writeGen = ++_touchscreenQueryGen;
         _busyTiles.Add(kind);
         BeginTileBusy(kind);
         try
         {
             var off = on;
             var (outcome, error) = await TouchpadApplyService.ApplyTouchscreenOffAsync(off);
-            if (IsDisposed)
+            if (IsDisposed || !OverviewTileLayout.CanCommitTileResult(
+                writeGen, _touchscreenQueryGen, _visibleTileViews.ContainsKey(kind)))
                 return;
             if (outcome == HardwareApplyOutcome.Applied)
             {
@@ -3294,9 +3375,8 @@ internal sealed class OverviewPage : ControlPanelPage
 
     private async Task RefreshTouchscreenCacheAsync(bool force)
     {
-        if (IsDisposed)
-            return;
-        if (!_visibleTileViews.ContainsKey(OverviewTileKind.Touchscreen))
+        var kind = OverviewTileKind.Touchscreen;
+        if (IsDisposed || !_visibleTileViews.ContainsKey(kind) || _busyTiles.Contains(kind))
             return;
         var now = DateTime.UtcNow;
         if (!force && now - _lastTouchscreenQueryUtc < AsyncTileQueryMinInterval)
@@ -3313,11 +3393,12 @@ internal sealed class OverviewPage : ControlPanelPage
             AppLog.Error("Overview touchscreen state query failed", ex);
             read = null;
         }
-        if (IsDisposed || gen != _touchscreenQueryGen || _busyTiles.Contains(OverviewTileKind.Touchscreen))
+        if (IsDisposed || _busyTiles.Contains(kind)
+            || !OverviewTileLayout.CanCommitTileResult(gen, _touchscreenQueryGen, _visibleTileViews.ContainsKey(kind)))
             return;
         // Clear stale state on null or exception so a failed query never authorizes a device write.
         _touchscreenEnabledCache = read;
-        RefreshVisibleTileValuesOnly(OverviewTileKind.Touchscreen);
+        RefreshVisibleTileValuesOnly(kind);
     }
 
     private void ToggleWindowsThemeTile()
@@ -3348,6 +3429,7 @@ internal sealed class OverviewPage : ControlPanelPage
             return;
 
         var writeGen = ++_micMuteQueryGen;
+        _micMuteReadTask = null;
         _busyTiles.Add(kind);
         BeginTileBusy(kind);
         try
@@ -3475,7 +3557,7 @@ internal sealed class OverviewPage : ControlPanelPage
             try
             {
                 var result = await PerformanceApplyService.ApplyPerformanceAsync(
-                    true, WindowsPowerMode.BestPerformance, "panel", true, Owner.NotifyPerformanceModeChanged);
+                    true, WindowsPowerMode.BestPerformance, "panel", true, Owner.NotifyPerformanceModeChanged, Owner.RequestSensorRefresh);
                 if (IsDisposed)
                     return;
                 ShowPerformanceResult(_statusLabel, null, result, kind);
@@ -3498,7 +3580,7 @@ internal sealed class OverviewPage : ControlPanelPage
             try
             {
                 var result = await PerformanceApplyService.ApplyPerformanceAsync(
-                    false, next, "panel", true, Owner.NotifyPerformanceModeChanged);
+                    false, next, "panel", true, Owner.NotifyPerformanceModeChanged, Owner.RequestSensorRefresh);
                 if (IsDisposed)
                     return;
                 ShowPerformanceResult(_statusLabel, null, result, kind);
@@ -3578,27 +3660,39 @@ internal sealed class OverviewPage : ControlPanelPage
 
     private async Task RefreshMicMuteCacheAsync(bool force)
     {
-        if (IsDisposed || !_visibleTileViews.ContainsKey(OverviewTileKind.MicMute))
+        var kind = OverviewTileKind.MicMute;
+        if (IsDisposed || !_visibleTileViews.ContainsKey(kind) || _busyTiles.Contains(kind))
             return;
         var now = DateTime.UtcNow;
         if (!force && now - _lastMicMuteQueryUtc < AsyncTileQueryMinInterval)
             return;
         _lastMicMuteQueryUtc = now;
+
+        var task = Owner.MicMute.ReadMutedAsync();
+        if (ReferenceEquals(_micMuteReadTask, task))
+            return;
+
+        _micMuteReadTask = task;
         var gen = ++_micMuteQueryGen;
         bool? read;
         try
         {
-            read = await Task.Run(() => Owner.MicMute.GetMuted());
+            read = await task;
         }
         catch (Exception ex)
         {
             AppLog.Error("Overview microphone mute state query failed", ex);
             read = null;
         }
-        if (IsDisposed || gen != _micMuteQueryGen || _busyTiles.Contains(OverviewTileKind.MicMute))
+        finally
+        {
+            if (ReferenceEquals(_micMuteReadTask, task))
+                _micMuteReadTask = null;
+        }
+        if (IsDisposed || gen != _micMuteQueryGen || _busyTiles.Contains(kind))
             return;
         _micMutedCache = read;
-        RefreshVisibleTileValuesOnly(OverviewTileKind.MicMute);
+        RefreshVisibleTileValuesOnly(kind);
     }
 
     private async Task RefreshCameraCacheAsync(bool force)
@@ -3685,34 +3779,19 @@ internal sealed class OverviewPage : ControlPanelPage
     {
         if (IsDisposed)
             return;
-        if (!_visibleTileViews.ContainsKey(OverviewTileKind.CallNoiseReduction))
+        var kind = OverviewTileKind.CallNoiseReduction;
+        if (!_visibleTileViews.ContainsKey(kind) || _busyTiles.Contains(kind))
             return;
         var now = DateTime.UtcNow;
         if (!force && now - _lastCallNoiseQueryUtc < AsyncTileQueryMinInterval)
             return;
         _lastCallNoiseQueryUtc = now;
         var gen = ++_callNoiseQueryGen;
-        bool? read;
-        try
-        {
-            read = await Task.Run(() => AudioController.CallNoiseReduction);
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error("Overview call noise state query failed", ex);
+        var read = await AudioController.ReadCallNoiseReductionAsync();
+        if (IsDisposed || gen != _callNoiseQueryGen || _busyTiles.Contains(kind))
             return;
-        }
-        if (IsDisposed || gen != _callNoiseQueryGen || _busyTiles.Contains(OverviewTileKind.CallNoiseReduction))
-            return;
-        if (read is { } v)
-        {
-            _callNoiseEnabledCache = v;
-            RefreshVisibleTileValuesOnly(OverviewTileKind.CallNoiseReduction);
-        }
-        else if (_callNoiseEnabledCache is null)
-        {
-            RefreshVisibleTileValuesOnly(OverviewTileKind.CallNoiseReduction);
-        }
+        _callNoiseEnabledCache = read;
+        RefreshVisibleTileValuesOnly(kind);
     }
 
     internal override bool HandleEscape()
@@ -3993,6 +4072,10 @@ internal sealed class OverviewPage : ControlPanelPage
 
         if (_busyTiles.Count > 0 || _suppressEditHint)
             return;
+        // Keep a non-edit status (for example a failure reason or an applied notice) readable;
+        // only replace an existing edit hint or fill an empty status line.
+        if (!_statusIsEditHint && !string.IsNullOrEmpty(_statusLabel.Text))
+            return;
 
         string? hint;
         if (_configured.Count >= OverviewTileLayout.MaxTiles)
@@ -4260,7 +4343,10 @@ internal sealed class OverviewPage : ControlPanelPage
         {
             AppLog.Error("Overview shortcut edit action failed", exception);
             if (!IsDisposed)
+            {
+                _statusIsEditHint = false;
                 SetStatus(_statusLabel, DescribeOutcome(HardwareApplyOutcome.Failed, exception.Message), AppTheme.Danger);
+            }
         }
     }
 
@@ -4345,24 +4431,22 @@ internal sealed class OverviewPage : ControlPanelPage
             RefreshVisibleTileValuesOnly(OverviewTileKind.ExternalBrightness);
         });
 
-    private void OnMicMuteChanged(bool? muted)
+    private void OnMicMuteChanged()
         => PostFromService(() =>
         {
             if (IsDisposed || _busyTiles.Contains(OverviewTileKind.MicMute))
                 return;
-            ++_micMuteQueryGen;
-            _micMutedCache = muted;
-            RefreshVisibleTileValuesOnly(OverviewTileKind.MicMute);
+            // Re-read the live endpoint: notifications can arrive out of order and their old
+            // payload must never overwrite the cache or supersede an in-flight fresh read.
+            _ = RunCacheRefreshSafeAsync(RefreshMicMuteCacheAsync, true);
         });
 
-    private void OnCameraStateChanged(bool off)
+    private void OnCameraStateChanged()
         => PostFromService(() =>
         {
             if (IsDisposed || _busyTiles.Contains(OverviewTileKind.CameraMute))
                 return;
-            ++_cameraQueryGen;
-            _cameraOffCache = off;
-            RefreshVisibleTileValuesOnly(OverviewTileKind.CameraMute);
+            _ = RunCacheRefreshSafeAsync(RefreshCameraCacheAsync, true);
         });
 
     private void OnAudioBackendAvailabilityChanged()
@@ -4422,9 +4506,11 @@ internal sealed class OverviewPage : ControlPanelPage
     private void OnOverviewCallNoiseWriteCompleted(bool enabled, CallNoiseReductionWriteStatus status)
         => PostFromService(() =>
         {
-            if (IsDisposed || _busyTiles.Contains(OverviewTileKind.CallNoiseReduction))
+            if (IsDisposed || _busyTiles.Contains(OverviewTileKind.CallNoiseReduction)
+                || !_visibleTileViews.ContainsKey(OverviewTileKind.CallNoiseReduction))
                 return;
-            _callNoiseEnabledCache = AudioController.CachedCallNoiseReduction ?? _callNoiseEnabledCache;
+            if (status == CallNoiseReductionWriteStatus.Applied)
+                _callNoiseEnabledCache = AudioController.CachedCallNoiseReduction;
             RefreshVisibleTileValuesOnly(OverviewTileKind.CallNoiseReduction);
             _ = RunCacheRefreshSafeAsync(RefreshCallNoiseCacheAsync, true);
         });
@@ -4475,6 +4561,7 @@ internal sealed class OverviewPage : ControlPanelPage
     {
         base.OnVisibleChanged(eventArgs);
         UpdateSystemSampling();
+        EnsureTileAnimTimer();
         if (Visible)
             RequestSensorRefreshIfStale();
         else
@@ -4695,6 +4782,7 @@ internal sealed class OverviewPage : ControlPanelPage
     private void OnOwnerResize(object? sender, EventArgs eventArgs)
     {
         UpdateSystemSampling();
+        EnsureTileAnimTimer();
         if (IsDisposed || _tileGrid.IsDisposed)
             return;
         var visibleCount = _configured.Count(IsTileSupported);
@@ -4709,12 +4797,19 @@ internal sealed class OverviewPage : ControlPanelPage
         }
     }
 
+    private void OnOwnerVisibleChanged(object? sender, EventArgs eventArgs)
+    {
+        if (!IsDisposed)
+            EnsureTileAnimTimer();
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
             CancelTileDrag();
             Owner.Resize -= OnOwnerResize;
+            Owner.VisibleChanged -= OnOwnerVisibleChanged;
             if (_tilesCard is not null && !_tilesCard.IsDisposed)
                 _tilesCard.Resize -= OnOwnerResize;
             UnsubscribeServiceEvents();

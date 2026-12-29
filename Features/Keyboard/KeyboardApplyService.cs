@@ -20,7 +20,9 @@ internal static class KeyboardApplyService
             if (outcome == HardwareApplyOutcome.Applied)
             {
                 // Otherwise the schedule would overwrite the person's choice at the next boundary.
-                schedule.CommitManualBacklight(level);
+                RunAppliedCallbackSafely(
+                    () => schedule.CommitManualBacklight(level),
+                    "Recording the manual backlight choice");
             }
             return (outcome, error);
         }
@@ -42,9 +44,14 @@ internal static class KeyboardApplyService
                 mode.ToString());
             if (outcome == HardwareApplyOutcome.Applied)
             {
-                HardwareSettings.FnLock = mode;
-                HardwareSettings.PreferredFnLock = mode;
-                notifyApplied(mode);
+                RunAppliedCallbackSafely(
+                    () =>
+                    {
+                        HardwareSettings.FnLock = mode;
+                        HardwareSettings.PreferredFnLock = mode;
+                    },
+                    "Saving the Fn lock preference");
+                RunAppliedCallbackSafely(() => notifyApplied(mode), "Showing the Fn lock result");
             }
             return (outcome, error);
         }
@@ -52,6 +59,20 @@ internal static class KeyboardApplyService
         {
             AppLog.Error("Fn lock apply failed", ex);
             return (HardwareApplyOutcome.Failed, ex.Message);
+        }
+    }
+
+    // The hardware already accepted the write; a registry or notification failure afterwards
+    // must not turn the reported outcome into a failure and roll the UI back.
+    private static void RunAppliedCallbackSafely(Action action, string description)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error($"{description} failed after the hardware apply", ex);
         }
     }
 }

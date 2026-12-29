@@ -95,6 +95,9 @@ internal static class VerifyMain
         Run("Batch7AuditFixes", VerifyBatch7AuditFixes);
         Run("Batch8AuditFixes", VerifyBatch8AuditFixes);
         Run("PostAuditReviewFixes", VerifyPostAuditReviewFixes);
+        Run("ReviewFixes", VerifyReviewFixes);
+        Run("OverviewReadAndScheduleRecovery", VerifyOverviewReadAndScheduleRecovery);
+        Run("ReleaseReviewFixes", VerifyReleaseReviewFixes);
 
         Console.WriteLine($"ALL {_passed} VERIFICATION SUITES PASSED.");
         return 0;
@@ -4033,22 +4036,50 @@ internal static class VerifyMain
 
         started.Reset();
         release.Reset();
+        var nativeStarts = 0;
         var invalidatedFirst = reader.ReadSharedAsync(() =>
         {
+            System.Threading.Interlocked.Increment(ref nativeStarts);
             started.Set();
             Assert(release.Wait(TimeSpan.FromSeconds(5)), "invalidated read release timed out");
             return false;
         });
-        Assert(started.Wait(TimeSpan.FromSeconds(5)), "invalidated read did not start");
-        reader.Invalidate();
-        var freshAfterInvalidate = reader.ReadSharedAsync(() => true);
-        AssertEqual(freshAfterInvalidate.GetAwaiter().GetResult(), (bool?)true,
-            "ReadSharedAsync after Invalidate runs a new read instead of returning stale task");
-        release.Set();
-        AssertEqual(invalidatedFirst.GetAwaiter().GetResult(), (bool?)false,
-            "invalidated read still finishes without throwing");
-        AssertEqual(reader.ReadSharedAsync(() => true).GetAwaiter().GetResult(), (bool?)true,
-            "finishing invalidated read does not break subsequent shared reads");
+        try
+        {
+            Assert(started.Wait(TimeSpan.FromSeconds(5)), "invalidated read did not start");
+            reader.Invalidate();
+            AssertEqual(invalidatedFirst.GetAwaiter().GetResult(), (bool?)null, "invalidated waiters receive unknown");
+            for (var i = 0; i < 5; i++)
+            {
+                var pending = reader.ReadSharedAsync(() =>
+                {
+                    System.Threading.Interlocked.Increment(ref nativeStarts);
+                    return false;
+                });
+                Assert(!pending.IsCompleted, "a replacement read waits for the native call to exit");
+                reader.Invalidate();
+                AssertEqual(pending.GetAwaiter().GetResult(), (bool?)null, "another invalidation discards the queued read");
+            }
+
+            var fresh = reader.ReadSharedAsync(() =>
+            {
+                System.Threading.Interlocked.Increment(ref nativeStarts);
+                return true;
+            });
+            Assert(ReferenceEquals(fresh, reader.ReadSharedAsync(() => throw new Exception("duplicate read"))),
+                "fresh callers share the queued read");
+            AssertEqual(reader.ReadOrCached(() => throw new Exception("duplicate synchronous read"), () => false),
+                (bool?)false, "nonblocking callers can use the cache while the native slot is occupied");
+            AssertEqual(nativeStarts, 1, "repeated invalidation cannot accumulate native reads");
+            release.Set();
+            AssertEqual(fresh.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(), (bool?)true,
+                "only the latest read runs after the obsolete call exits");
+            AssertEqual(nativeStarts, 2, "one active read and one follow-up ran");
+        }
+        finally
+        {
+            release.Set();
+        }
 
         // Multi-step in-memory persistence & sync matrix:
         // fresh install -> explicit Applied on -> failed off -> simulated reboot (None -> resolved)
@@ -4862,6 +4893,14 @@ internal static class VerifyMain
         AssertEqual(OverviewTileLayout.NextBacklightLevel(KeyboardBacklightLevel.High), KeyboardBacklightLevel.Off, "Backlight High -> Off");
         AssertEqual(OverviewTileLayout.NextBacklightLevel(null), KeyboardBacklightLevel.Off, "Backlight null -> Off");
 
+        // Tile clicks must reject an unread state before cycling into the compatibility fallback.
+        Assert(!OverviewTileLayout.CanCycleBatteryMode(null), "Battery null cannot cycle");
+        Assert(OverviewTileLayout.CanCycleBatteryMode(BatteryProtectionMode.Home), "Battery known can cycle");
+        Assert(!OverviewTileLayout.CanCycleBacklight(null), "Backlight null cannot cycle");
+        Assert(OverviewTileLayout.CanCycleBacklight(KeyboardBacklightLevel.Low), "Backlight known can cycle");
+        Assert(!OverviewTileLayout.CanCycleFnLock(null), "FnLock null cannot cycle");
+        Assert(OverviewTileLayout.CanCycleFnLock(FnLockMode.FunctionKeys), "FnLock known can cycle");
+
         AssertEqual(OverviewTileLayout.NextWinKeyLockMode(WinKeyLockMode.Normal), WinKeyLockMode.BlockStandalone, "WinKey Normal -> BlockStandalone");
         AssertEqual(OverviewTileLayout.NextWinKeyLockMode(WinKeyLockMode.BlockStandalone), WinKeyLockMode.Normal, "WinKey BlockStandalone -> Normal");
         AssertEqual(OverviewTileLayout.NextWinKeyLockMode(WinKeyLockMode.BlockAll), WinKeyLockMode.Normal, "WinKey BlockAll -> Normal");
@@ -5071,6 +5110,298 @@ internal static class VerifyMain
         AssertEqual(OverviewTileLayout.ComputeInsertDestination(0, 2, true), 2, "drag 0 after 2 lands at 2");
         AssertEqual(OverviewTileLayout.ComputeInsertDestination(3, 1, false), 1, "drag 3 before 1 lands at 1");
         AssertEqual(OverviewTileLayout.ComputeInsertDestination(3, 1, true), 2, "drag 3 after 1 lands at 2");
+    }
+
+    private static void VerifyOverviewReadAndScheduleRecovery()
+    {
+        VerifyCallNoiseToggleRead();
+        VerifyMicMuteReadBurst();
+        VerifyBacklightScheduleRecovery();
+    }
+
+    private static void VerifyCallNoiseToggleRead()
+    {
+        var reader = new CallNoiseReductionController.SingleFlightBoolReader();
+        using var release = new System.Threading.ManualResetEventSlim();
+        var live = reader.ReadSharedAsync(() =>
+        {
+            Assert(release.Wait(TimeSpan.FromSeconds(5)), "live call noise read was not released");
+            return null;
+        });
+        var targets = new List<bool>();
+        Task<(HardwareApplyOutcome, string?)> Apply(bool target)
+        {
+            targets.Add(target);
+            AudioController.EndCallNoiseWrite();
+            return Task.FromResult<(HardwareApplyOutcome, string?)>((HardwareApplyOutcome.Applied, null));
+        }
+
+        Task<bool?> Read(TimeSpan timeout) => AudioController.ReadCallNoiseReductionAsync(
+            () => reader.ReadSharedAsync(() => throw new Exception("duplicate live read")), timeout);
+
+        try
+        {
+            AssertEqual(reader.ReadOrCached(() => false, () => true), (bool?)true, "nonblocking read sees a stale display value");
+            var refresh = Read(TimeSpan.FromSeconds(5));
+            Assert(!refresh.IsCompleted, "background refresh waits for the live value");
+
+            var timedOut = AudioController.ToggleCallNoiseReductionCoreAsync(
+                () => Read(TimeSpan.Zero), () => true, Apply).GetAwaiter().GetResult();
+            AssertEqual(timedOut.Outcome, HardwareApplyOutcome.Failed, "reading timeout returns a failure");
+            Assert(!AudioController.IsCallNoiseWriteInFlight && !live.IsCompleted && targets.Count == 0,
+                "reading timeout frees the write slot without terminating the shared read or issuing a write");
+
+            var retried = AudioController.ToggleCallNoiseReductionCoreAsync(
+                () => Read(TimeSpan.FromSeconds(5)), () => true, Apply);
+            Assert(AudioController.IsCallNoiseWriteInFlight && !retried.IsCompleted, "retry holds the write slot while joining the same read");
+            Assert(!AudioController.TryBeginCallNoiseWrite(), "device-change replay cannot intervene during target selection");
+            release.Set();
+            AssertEqual(refresh.GetAwaiter().GetResult(), (bool?)null, "refresh discards the stale display value");
+            AssertEqual(retried.GetAwaiter().GetResult().Outcome, HardwareApplyOutcome.Failed, "an unknown live state cannot choose a target");
+            Assert(targets.Count == 0 && !AudioController.IsCallNoiseWriteInFlight, "late and unknown reads issue no write");
+
+            var removed = AudioController.ToggleCallNoiseReductionCoreAsync(
+                () => Task.FromResult<bool?>(true), () => false, Apply).GetAwaiter().GetResult();
+            Assert(removed.Target is null && targets.Count == 0 && !AudioController.IsCallNoiseWriteInFlight,
+                "a removed tile cannot apply a target resolved by its old read");
+
+            var recovered = AudioController.ToggleCallNoiseReductionCoreAsync(
+                () => Task.FromResult<bool?>(false), () => true, Apply).GetAwaiter().GetResult();
+            AssertEqual(recovered.Outcome, HardwareApplyOutcome.Applied, "a successful read recovers the toggle");
+            Assert(targets.SequenceEqual(new[] { true }), "only the inverse of the current live value is written");
+        }
+        finally
+        {
+            release.Set();
+            live.GetAwaiter().GetResult();
+        }
+    }
+
+    private static void VerifyMicMuteReadBurst()
+    {
+        var reads = new MicMuteService.MuteStateReads();
+        using var release = new System.Threading.ManualResetEventSlim();
+        var count = 0;
+        bool? Read()
+        {
+            if (System.Threading.Interlocked.Increment(ref count) == 1)
+            {
+                Assert(release.Wait(TimeSpan.FromSeconds(5)), "microphone read was not released");
+                throw new InvalidOperationException("simulated capture error");
+            }
+            return true;
+        }
+
+        var first = reads.ReadAsync(Read);
+        var followUp = reads.ReadAsync(Read);
+        try
+        {
+            for (var i = 0; i < 20; i++)
+                Assert(ReferenceEquals(followUp, reads.ReadAsync(Read)), "a burst shares a single pending microphone read");
+            Assert(!first.IsCompleted && !followUp.IsCompleted, "no follow-up can finish while the first native read is stalled");
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        try
+        {
+            first.GetAwaiter().GetResult();
+            throw new Exception("the first microphone read should fail");
+        }
+        catch (InvalidOperationException exception) when (exception.Message == "simulated capture error")
+        {
+        }
+        AssertEqual(followUp.GetAwaiter().GetResult(), (bool?)true, "the queued read runs after a fault");
+        AssertEqual(count, 2, "only the initial microphone read and one follow-up run");
+    }
+
+    private static void VerifyBacklightScheduleRecovery()
+    {
+        bool? persisted = null;
+        var timerArmed = false;
+        var rearmed = 0;
+        HardwareApplyOutcome Change(
+            bool? target, Func<Task<(HardwareApplyOutcome, string?)>> apply, Action? reconcile = null)
+            => BacklightScheduleService.ApplyScheduleChangeWithTimerAsync(
+                target, () => persisted == true, value => persisted = value, apply, reconcile ?? (() =>
+                {
+                    timerArmed = persisted == true;
+                    rearmed++;
+                })).GetAwaiter().GetResult().Outcome;
+
+        static Task<(HardwareApplyOutcome, string?)> Result(HardwareApplyOutcome outcome)
+            => Task.FromResult<(HardwareApplyOutcome, string?)>((outcome, null));
+
+        AssertEqual(Change(true, () => Result(HardwareApplyOutcome.Applied)), HardwareApplyOutcome.Applied, "fresh install enables scheduling");
+        Assert(persisted == true && timerArmed, "enabling persists the switch and arms the timer");
+
+        // Model a previously saved enabled schedule after restart.
+        timerArmed = false;
+        try
+        {
+            Change(false, () => Task.FromException<(HardwareApplyOutcome, string?)>(new InvalidOperationException("simulated apply error")));
+            throw new Exception("the schedule error should propagate");
+        }
+        catch (InvalidOperationException exception) when (exception.Message == "simulated apply error")
+        {
+        }
+        Assert(persisted == true && timerArmed && rearmed == 2, "an exception restores the stored switch and timer");
+
+        AssertEqual(Change(false, () => Result(HardwareApplyOutcome.Applied)), HardwareApplyOutcome.Applied, "disabling after rollback succeeds");
+        Assert(persisted == false && !timerArmed, "disabling stops the timer");
+        AssertEqual(Change(true, () => Result(HardwareApplyOutcome.Declined)), HardwareApplyOutcome.Declined, "declining re-enable preserves the outcome");
+        Assert(persisted == false && !timerArmed, "a refused re-enable leaves the timer off");
+        AssertEqual(Change(true, () => Result(HardwareApplyOutcome.Applied),
+            () => throw new InvalidOperationException("simulated timer error")), HardwareApplyOutcome.Applied,
+            "a timer error does not turn a confirmed write into a failed write");
+        Assert(persisted == true, "a confirmed change is retained");
+
+        persisted = false;
+        AssertEqual(Change(null, () => Result(HardwareApplyOutcome.Applied)), HardwareApplyOutcome.Applied, "a parameter refresh keeps an external switch change");
+        Assert(persisted == false && !timerArmed, "the timer follows the effective setting after an outside change");
+        AssertEqual(Change(true, () => Result(HardwareApplyOutcome.Applied)), HardwareApplyOutcome.Applied, "a later retry can restore scheduling");
+        Assert(persisted == true && timerArmed, "the timer can be re-armed after recovery");
+    }
+
+    private static void VerifyReleaseReviewFixes()
+    {
+        VerifyTouchscreenTileReplacement();
+        VerifyPerformanceRollbackAndElevation();
+    }
+
+    private static void VerifyTouchscreenTileReplacement()
+    {
+        var generation = 0;
+        var originalWrite = ++generation;
+        Assert(OverviewTileLayout.CanCommitTileResult(originalWrite, generation, true),
+            "a current write may update its original tile");
+
+        // Removal clears the cache and invalidates both pending reads and write completions.
+        ++generation;
+        bool? enabled = null;
+        Assert(!OverviewTileLayout.CanCommitTileResult(originalWrite, generation, false),
+            "an old write cannot update a removed tile");
+        if (OverviewTileLayout.CanCommitTileResult(originalWrite, generation, true))
+            enabled = false;
+        Assert(enabled is null, "a re-added tile cannot toggle from its predecessor's write");
+
+        var freshRead = ++generation;
+        if (OverviewTileLayout.CanCommitTileResult(freshRead, generation, true))
+            enabled = false;
+        AssertEqual(enabled, (bool?)false, "a read started for the new tile can supply its current state");
+    }
+
+    private static void VerifyPerformanceRollbackAndElevation()
+    {
+        var elevated = PrivilegedHardware.ResolveElevationArgument(PrivilegedHardware.PowerUnlockTaskArgument);
+        AssertEqual(elevated, PrivilegedHardware.PowerUnlockElevationArgument, "performance fallback uses the hardware-only entry");
+        Assert(elevated != "--set-power-unlock", "automatic fallback cannot select the manual preference command");
+        AssertEqual(PrivilegedHardware.ResolveElevationArgument("--apply-battery-mode"), "--set-battery-mode",
+            "the fallback convention for other commands is preserved");
+
+        var active = true;
+        WindowsPowerMode? snapshot = WindowsPowerMode.BestPowerEfficiency;
+        var readbacks = 0;
+        var windowsRestores = 0;
+        var windowsRestoreSucceeds = true;
+
+        PerformanceApplyResult Rollback(Func<Task<bool>> disable)
+            => PerformanceApplyService.RollbackInvalidEnableAsync(
+                disable,
+                value => active = value,
+                () =>
+                {
+                    windowsRestores++;
+                    if (windowsRestoreSucceeds)
+                        snapshot = null;
+                    return windowsRestoreSucceeds;
+                },
+                () => readbacks++).GetAwaiter().GetResult();
+
+        var unavailable = Rollback(() => Task.FromResult(false));
+        AssertEqual(unavailable.Outcome, HardwareApplyOutcome.Busy, "an unavailable rollback stays unconfirmed");
+        Assert(active && snapshot == WindowsPowerMode.BestPowerEfficiency && readbacks == 1 && windowsRestores == 0,
+            "failed rollback preserves the last confirmed state and restore snapshot");
+
+        snapshot = WindowsPowerMode.Balanced; // Model a newer externally supplied restore snapshot.
+        var unconfirmed = Rollback(() => Task.FromException<bool>(new HardwareCommandUnconfirmedException("simulated timeout")));
+        AssertEqual(unconfirmed.Outcome, HardwareApplyOutcome.Busy, "a timed-out rollback stays unconfirmed");
+        Assert(active && snapshot == WindowsPowerMode.Balanced && readbacks == 2 && windowsRestores == 0,
+            "an unconfirmed result retains the newer snapshot and requests readback");
+
+        windowsRestoreSucceeds = false;
+        var overlayFailed = Rollback(() => Task.FromResult(true));
+        AssertEqual(overlayFailed.Kind, PerformanceApplyKind.PowerModeSyncFailed, "a failed Windows overlay restore stays visible");
+        Assert(!active && snapshot == WindowsPowerMode.Balanced, "confirmed firmware disable keeps the snapshot if Windows restore fails");
+
+        windowsRestoreSucceeds = true;
+        var recovered = Rollback(() => Task.FromResult(true));
+        AssertEqual(recovered.Kind, PerformanceApplyKind.ConditionsChanged, "confirmed rollback can report that conditions changed");
+        Assert(!active && snapshot is null && readbacks == 2 && windowsRestores == 2,
+            "the snapshot is cleared only after confirmed firmware disable and Windows restore");
+    }
+
+    private static void VerifyReviewFixes()
+    {
+        // #3: a failed schedule toggle must drop any queued parameter/toggle pass instead of
+        // reporting a green Applied result from the rolled-back state.
+        Assert(!BacklightScheduleService.ShouldDiscardPendingApply(HardwareApplyOutcome.Applied),
+            "applied schedule change keeps its pending continuation");
+        foreach (var outcome in new[]
+                 {
+                     HardwareApplyOutcome.Busy,
+                     HardwareApplyOutcome.Failed,
+                     HardwareApplyOutcome.Declined
+                 })
+        {
+            Assert(BacklightScheduleService.ShouldDiscardPendingApply(outcome),
+                $"schedule outcome {outcome} discards queued work");
+        }
+
+        // #6: reads started before a write cannot overwrite the committed scene, and an elevated
+        // write updates the parent process cache/version.
+        Assert(MicrophoneSceneController.CanCommitRead(7, 7), "same scene version commits a read");
+        Assert(!MicrophoneSceneController.CanCommitRead(7, 8), "scene version changed drops the read");
+        MicrophoneSceneController.CommitAppliedWrite(MicrophoneScene.Group);
+        AssertEqual(MicrophoneSceneController.CachedScene, (MicrophoneScene?)MicrophoneScene.Group,
+            "elevated write commits the parent scene cache");
+
+        // #4: title line height follows the target monitor scale instead of the static font DPI.
+        var baseTitleHeight = ControlPanelForm.ResolveTitleLineHeight(AppTheme.TitleFont, 1f);
+        var scaledTitleHeight = ControlPanelForm.ResolveTitleLineHeight(AppTheme.TitleFont, 2.25f);
+        Assert(baseTitleHeight > 0, "base title line height is positive");
+        Assert(scaledTitleHeight >= baseTitleHeight * 2, "title line height scales with target DPI");
+        AssertEqual(ControlPanelForm.ResolveTitleLineHeight(AppTheme.TitleFont, 0.5f), baseTitleHeight,
+            "title line height clamps scale below 1");
+
+        // Low #4: tile animation timer schedules one expiry tick instead of a 16 ms loop when no
+        // visible spinner can animate.
+        AssertEqual(
+            OverviewPage.ComputeTileAnimDelayMilliseconds(true, true, 1000, Array.Empty<long>(), 1000),
+            16,
+            "visible busy spinner uses the 16 ms frame interval");
+        AssertEqual(
+            OverviewPage.ComputeTileAnimDelayMilliseconds(true, false, 1000, new long[] { long.MaxValue }, 1000),
+            0,
+            "busy feedback without animations stops the frame timer");
+        AssertEqual(
+            OverviewPage.ComputeTileAnimDelayMilliseconds(true, false, 1000, new long[] { 2500 }, 1000),
+            1500,
+            "busy plus transient schedules the transient expiry");
+        AssertEqual(
+            OverviewPage.ComputeTileAnimDelayMilliseconds(false, true, 1000, new long[] { 1500 }, 1000),
+            500,
+            "transient feedback schedules one expiry tick");
+        AssertEqual(
+            OverviewPage.ComputeTileAnimDelayMilliseconds(false, true, 1000, new long[] { 1500, 1200 }, 1000),
+            200,
+            "nearest future expiry wins");
+        AssertEqual(
+            OverviewPage.ComputeTileAnimDelayMilliseconds(false, false, 1000, new long[] { 900, 1000, long.MaxValue }, 1000),
+            0,
+            "past and sentinel expiries do not keep the timer alive");
     }
 }
 '@

@@ -914,7 +914,7 @@ internal sealed class BatteryPage : ControlPanelPage
         try
         {
             var result = await PerformanceApplyService.ApplyPerformanceAsync(
-                enablePerformance, targetWindowsMode, trigger, manual, Owner.NotifyPerformanceModeChanged);
+                enablePerformance, targetWindowsMode, trigger, manual, Owner.NotifyPerformanceModeChanged, Owner.RequestSensorRefresh);
             // Reset before UI refresh so switches re-enable just like the original inline apply.
             _performanceBusy = false;
             if (IsDisposed)

@@ -259,7 +259,7 @@ Windows 电池报告依赖**诊断策略服务**（Diagnostic Policy Service）�
 | `--set-keyboard-backlight <Off\|Low\|High>` | 设置背光亮度 |
 | `--set-keyboard-backlight-timeout <秒>` | 接受 0–65535 的整数秒数。`0` 表示常亮，超过 300 秒按 300 秒处理 |
 | `--set-fn-lock <Multimedia\|FunctionKeys>` | 切换 F1–F12 快捷键模式 |
-| `--set-power-unlock <true\|false>` | 开关高性能模式 |
+| `--set-power-unlock <true\|false>` | 开关高性能模式并保存手动偏好 |
 | `--set-lid-open-power-on <true\|false>` | 开关开盖开机 |
 | `--set-camera-off <true\|false>` | `true` 关闭摄像头，`false` 开启 |
 | `--set-touchscreen-off <true\|false>` | `true` 禁用触摸屏，`false` 启用 |

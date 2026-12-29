@@ -345,6 +345,9 @@ internal static class OverviewTileLayout
     internal static bool CanToggleOneTimeFullCharge(BatteryProtectionMode? currentMode, BatteryProtectionMode? restoreMode)
         => restoreMode.HasValue || currentMode is not null and not BatteryProtectionMode.Disabled;
 
+    internal static bool CanCommitTileResult(int startedGeneration, int currentGeneration, bool tilePresent)
+        => startedGeneration == currentGeneration && tilePresent;
+
     internal static IReadOnlyList<OverviewTileKind> MoveVisibleTo(
         IReadOnlyList<OverviewTileKind> configured,
         int fromRawIndex,
@@ -418,6 +421,14 @@ internal static class OverviewTileLayout
         BatteryProtectionMode.Travel => BatteryProtectionMode.Office,
         _ => BatteryProtectionMode.Office
     };
+
+    // The cycling functions keep their historical null fallbacks for compatibility, so tile
+    // clicks gate on a known reading first: cycling an unknown state would write a real mode.
+    internal static bool CanCycleBatteryMode(BatteryProtectionMode? current) => current.HasValue;
+
+    internal static bool CanCycleBacklight(KeyboardBacklightLevel? current) => current.HasValue;
+
+    internal static bool CanCycleFnLock(FnLockMode? current) => current.HasValue;
 
     internal static KeyboardBacklightLevel NextBacklightLevel(KeyboardBacklightLevel? current) => current switch
     {

@@ -22,7 +22,8 @@ internal static class PerformanceApplyService
         WindowsPowerMode? targetWindowsMode,
         string trigger,
         bool manual,
-        Action notifyPerformanceModeChanged)
+        Action notifyPerformanceModeChanged,
+        Action requestReadback)
     {
         if (!await _performanceGate.WaitAsync(0))
             return new PerformanceApplyResult(PerformanceApplyKind.Rejected, HardwareApplyOutcome.Busy, null);
@@ -36,7 +37,7 @@ internal static class PerformanceApplyService
 
             var (outcome, error) = await HardwareCommand.ApplyInlineAsync(
                 () => PrivilegedHardware.TryRunPowerUnlockTaskAsync(enablePerformance),
-                "--set-power-unlock",
+                PrivilegedHardware.PowerUnlockElevationArgument,
                 enablePerformance.ToString());
 
             if (outcome == HardwareApplyOutcome.Applied)
@@ -65,10 +66,9 @@ internal static class PerformanceApplyService
 
                 if (enablePerformance && (!powerStillValid || !autoStillValid || !manualStillValid))
                 {
-                    await PrivilegedHardware.TryRunPowerUnlockTaskAsync(false, Elevation.Never);
-                    HardwareSettings.WindowsPowerModeBeforePerformance = null;
-                    notifyPerformanceModeChanged();
-                    return new PerformanceApplyResult(PerformanceApplyKind.ConditionsChanged, HardwareApplyOutcome.Failed, null);
+                    var rollback = await RollbackInvalidEnableAsync(trigger, requestReadback);
+                    HardwareCommand.RunAppliedCallbackSafely(notifyPerformanceModeChanged);
+                    return rollback;
                 }
 
                 HardwareSettings.PerformanceModeActive = enablePerformance;
@@ -104,10 +104,10 @@ internal static class PerformanceApplyService
                     : new PerformanceApplyResult(
                         PerformanceApplyKind.PowerModeSyncFailed,
                         HardwareApplyOutcome.Applied,
-                        L.T("Не удалось применить режим питания.", "Could not apply the power mode.", "无法应用电源模式。"));
+                        PowerModeSyncError());
             }
 
-            if (enablePerformance && !HardwareSettings.PerformanceModeActive)
+            if (enablePerformance && outcome != HardwareApplyOutcome.Busy && !HardwareSettings.PerformanceModeActive)
                 HardwareSettings.WindowsPowerModeBeforePerformance = null;
 
             return new PerformanceApplyResult(PerformanceApplyKind.Rejected, outcome, error);
@@ -117,4 +117,56 @@ internal static class PerformanceApplyService
             _performanceGate.Release();
         }
     }
+
+    internal static Task<PerformanceApplyResult> RollbackInvalidEnableAsync(string trigger, Action requestReadback)
+        => RollbackInvalidEnableAsync(
+            () => PrivilegedHardware.TryRunPowerUnlockTaskAsync(false, Elevation.Never),
+            active => HardwareSettings.PerformanceModeActive = active,
+            () => WindowsPowerModeService.SyncForPerformanceMode(false, trigger),
+            requestReadback);
+
+    internal static async Task<PerformanceApplyResult> RollbackInvalidEnableAsync(
+        Func<Task<bool>> tryDisable,
+        Action<bool> publishActive,
+        Func<bool> restoreWindowsMode,
+        Action requestReadback)
+    {
+        // The enable was confirmed. Keep that state until the rollback or a readback confirms otherwise.
+        HardwareCommand.RunAppliedCallbackSafely(() => publishActive(true));
+        bool disabled = false;
+        try
+        {
+            disabled = await tryDisable();
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("Could not roll back the performance mode enable", exception);
+        }
+
+        if (!disabled)
+        {
+            AppLog.Info("Performance mode rollback was not confirmed; keeping the Windows power mode snapshot");
+            HardwareCommand.RunAppliedCallbackSafely(requestReadback);
+            return new PerformanceApplyResult(PerformanceApplyKind.Rejected, HardwareApplyOutcome.Busy, L.T(
+                "Условия изменились. Не удалось подтвердить выход из производительного режима.",
+                "Conditions changed. Leaving high performance mode could not be confirmed.",
+                "条件已变化，无法确认已退出高性能模式。"));
+        }
+
+        HardwareCommand.RunAppliedCallbackSafely(() => publishActive(false));
+        try
+        {
+            if (restoreWindowsMode())
+                return new PerformanceApplyResult(PerformanceApplyKind.ConditionsChanged, HardwareApplyOutcome.Failed, null);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("Could not restore the Windows power mode after rolling back high performance", exception);
+        }
+
+        return new PerformanceApplyResult(PerformanceApplyKind.PowerModeSyncFailed, HardwareApplyOutcome.Failed, PowerModeSyncError());
+    }
+
+    private static string PowerModeSyncError()
+        => L.T("Не удалось применить режим питания.", "Could not apply the power mode.", "无法应用电源模式。");
 }

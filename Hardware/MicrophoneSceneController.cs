@@ -62,6 +62,7 @@ internal static class MicrophoneSceneController
     private const string SceneValueName = "{16b04f29-43a8-4bf5-81e8-3a2c52be0913},0";
 
     private static readonly Lock Gate = new();
+    private static readonly Lock SceneStateGate = new();
     private static readonly Lock ProbeStateGate = new();
     private static int _cachedBackendRaw;
     private static long _lastFalseProbeTick;
@@ -72,6 +73,7 @@ internal static class MicrophoneSceneController
     private static int _stuckProbeCount;
     private static int _readInFlight;
     private static int _cachedScene = -1;
+    private static int _sceneVersion;
     private const long FalseProbeCooldownMilliseconds = 5_000;
     internal const long ProbeStuckThresholdMilliseconds = 15_000;
     internal const int MaxStuckBackgroundProbes = 2;
@@ -287,6 +289,10 @@ internal static class MicrophoneSceneController
         if (Interlocked.Exchange(ref _readInFlight, 1) != 0)
             return CachedScene;
 
+        int versionBefore;
+        lock (SceneStateGate)
+            versionBefore = _sceneVersion;
+
         try
         {
             var backend = ResolveBackend();
@@ -299,14 +305,37 @@ internal static class MicrophoneSceneController
                 _ => null
             };
 
-            // HB-F10: clear stale cached selection when the backend reports an unmapped mode
-            // (such as Elevoc special/voiceid) or when the read fails.
-            Volatile.Write(ref _cachedScene, scene is { } resolved ? (int)resolved : -1);
-            return scene;
+            lock (SceneStateGate)
+            {
+                if (!CanCommitRead(versionBefore, _sceneVersion))
+                {
+                    // A write landed while this read was in flight: its result is newer.
+                    return CachedScene;
+                }
+
+                // HB-F10: clear stale cached selection when the backend reports an unmapped mode
+                // (such as Elevoc special/voiceid) or when the read fails.
+                Volatile.Write(ref _cachedScene, scene is { } resolved ? (int)resolved : -1);
+                return scene;
+            }
         }
         finally
         {
             Volatile.Write(ref _readInFlight, 0);
+        }
+    }
+
+    internal static bool CanCommitRead(int capturedVersion, int currentVersion)
+        => capturedVersion == currentVersion;
+
+    // A successful write from the privileged child process happens outside this process's
+    // backend cache: commit it here so the parent never reports the pre-write mode.
+    internal static void CommitAppliedWrite(MicrophoneScene scene)
+    {
+        lock (SceneStateGate)
+        {
+            Volatile.Write(ref _cachedScene, (int)scene);
+            _sceneVersion++;
         }
     }
 
@@ -329,7 +358,7 @@ internal static class MicrophoneSceneController
         };
 
         if (status == MicrophoneWriteStatus.Applied)
-            Volatile.Write(ref _cachedScene, (int)scene);
+            CommitAppliedWrite(scene);
 
         return status;
     }

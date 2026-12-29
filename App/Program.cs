@@ -52,6 +52,8 @@ internal static class Program
             "--set-battery-mode" => Interactive(AlsoRegister(SetBatteryMode), value),
             "--set-battery-thresholds" => Interactive(AlsoRegister(SetBatteryThresholds), value),
             "--set-power-unlock" => Interactive(AlsoRegister(SetPowerUnlock), value),
+            // Automatic switches and validated UI applies persist preferences in the caller.
+            PrivilegedHardware.PowerUnlockElevationArgument => Interactive(AlsoRegister(ApplyPowerUnlock), value),
             "--set-keyboard-backlight" => Interactive(AlsoRegister(SetKeyboardBacklight), value),
             "--set-keyboard-backlight-timeout" => Interactive(AlsoRegister(SetKeyboardBacklightTimeout), value),
             "--set-fn-lock" => Interactive(AlsoRegister(SetFnLock), value),
@@ -76,7 +78,7 @@ internal static class Program
             // did not answer, so this elevated instance changes the service itself. The
             // card has already asked the person before the command was sent.
             "--enable-diagnostic-policy" => Interactive(AlsoRegister(EnableDiagnosticPolicy), value),
-            "--apply-power-unlock" => Silent(ApplyPowerUnlock, value),
+            PrivilegedHardware.PowerUnlockTaskArgument => Silent(ApplyPowerUnlock, value),
             "--apply-keyboard-backlight" => Silent(ApplyKeyboardBacklight, value),
             "--apply-keyboard-backlight-timeout" => Silent(ApplyKeyboardBacklightTimeout, value),
             "--apply-fn-lock" => Silent(ApplyFnLock, value),

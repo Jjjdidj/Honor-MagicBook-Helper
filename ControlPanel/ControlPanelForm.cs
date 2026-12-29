@@ -1320,7 +1320,7 @@ internal sealed class ControlPanelForm : Form
         _pageTitleLabel.AutoEllipsis = true;
         _pageTitleLabel.UseMnemonic = false;
         _pageTitleLabel.TextAlign = ContentAlignment.TopLeft;
-        _pageTitleLabel.Height = AppTheme.TitleFont.Height;
+        _pageTitleLabel.Height = TitleLineHeight();
         _pageTitleLabel.Location = new Point(Scale(Metrics.PagePaddingX), Scale(Metrics.NavRailPaddingTop));
         _pageTitleLabel.Margin = Padding.Empty;
 
@@ -1426,9 +1426,12 @@ internal sealed class ControlPanelForm : Form
         var bottomGap = Scale(_density == PanelDensity.Compact
             ? Metrics.TopBarTitleBottomCompact
             : Metrics.TopBarTitleBottom);
+        // Font.Height uses the DPI where the static font was created; the title is drawn on
+        // this window's HDC, so measure its line height at the target monitor scale instead.
+        var titleHeight = TitleLineHeight();
         var desiredHeight = Math.Max(
             Scale(Metrics.TopBarHeight),
-            titleTop + AppTheme.TitleFont.Height + bottomGap);
+            titleTop + titleHeight + bottomGap);
         if (_windowActions.Height != desiredHeight)
             _windowActions.Height = desiredHeight;
 
@@ -1452,8 +1455,14 @@ internal sealed class ControlPanelForm : Form
         var titleWidth = Math.Max(
             Scale(Metrics.MinLabelWidth),
             clusterLeft - Scale(Metrics.Space8) - titleLeft);
-        _pageTitleLabel.SetBounds(titleLeft, titleTop, titleWidth, AppTheme.TitleFont.Height);
+        _pageTitleLabel.SetBounds(titleLeft, titleTop, titleWidth, titleHeight);
     }
+
+    private int TitleLineHeight()
+        => ResolveTitleLineHeight(AppTheme.TitleFont, _scale);
+
+    internal static int ResolveTitleLineHeight(Font font, float scale)
+        => (int)Math.Ceiling(font.GetHeight(96F * Math.Max(1F, scale)));
 
     /// <summary>A blank run of the window-action cluster that keeps two items apart.</summary>
     private Panel TopBarSpacer()
@@ -2012,7 +2021,15 @@ internal sealed class ControlPanelForm : Form
     private void RestoreSelection()
     {
         if (_selected >= 0 && _selected < _navButtons.Count)
+        {
             _navButtons[_selected].Checked = true;
+            return;
+        }
+
+        // Before the first page was built there is no previous selection to restore; clear the
+        // failed button so clicking it again raises CheckedChanged instead of looking selected.
+        foreach (var button in _navButtons)
+            button.Checked = false;
     }
 
     internal void RefreshCurrentAndOverview()

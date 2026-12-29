@@ -62,7 +62,7 @@ internal static class AudioMenu
         _ = Task.Run(CallNoiseReductionController.Read);
         menu.AddItem(
             L.T("Шумоподавление звонков", "Call noise reduction", "通话降噪"),
-            () => _ = AudioController.ToggleCallNoiseReductionFromMenuAsync(callNoise),
+            () => _ = AudioController.ToggleCallNoiseReductionFromMenuAsync(),
             @checked: callNoise == true);
     }
 }

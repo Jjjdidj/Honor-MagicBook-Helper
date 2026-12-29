@@ -381,12 +381,21 @@ internal static class CallNoiseReductionController
     internal sealed class SingleFlightBoolReader
     {
         private readonly Lock _gate = new();
-        private Task<bool?>? _activeTask;
+        private TaskCompletionSource<bool?>? _activeRead;
+        private PendingRead? _pendingRead;
+
+        private sealed record PendingRead(Func<bool?> Read, TaskCompletionSource<bool?> Completion);
 
         internal void Invalidate()
         {
             lock (_gate)
-                _activeTask = null;
+            {
+                // Wake existing waiters with an unknown result, but keep the native read's slot
+                // until the call returns. Invalidating it does not cancel COM or RPC.
+                _activeRead?.TrySetResult(null);
+                _pendingRead?.Completion.TrySetResult(null);
+                _pendingRead = null;
+            }
         }
 
         internal bool? ReadOrCached(Func<bool?> reader, Func<bool?> cachedFallback)
@@ -394,11 +403,11 @@ internal static class CallNoiseReductionController
             TaskCompletionSource<bool?> tcs;
             lock (_gate)
             {
-                if (_activeTask is { IsCompleted: false })
+                if (_activeRead is not null)
                     return cachedFallback();
 
                 tcs = new TaskCompletionSource<bool?>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _activeTask = tcs.Task;
+                _activeRead = tcs;
             }
 
             return CompleteOwned(tcs, reader);
@@ -409,13 +418,26 @@ internal static class CallNoiseReductionController
             TaskCompletionSource<bool?> tcs;
             lock (_gate)
             {
-                if (_activeTask is { IsCompleted: false } existing)
-                    return existing;
+                if (_activeRead is { } active)
+                {
+                    if (!active.Task.IsCompleted)
+                        return active.Task;
+                    // A newer sample must wait behind the invalidated native read. Only
+                    // one follow-up can be queued, regardless of the number of refreshes.
+                    _pendingRead ??= new PendingRead(reader, new(TaskCreationOptions.RunContinuationsAsynchronously));
+                    return _pendingRead.Completion.Task;
+                }
 
                 tcs = new TaskCompletionSource<bool?>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _activeTask = tcs.Task;
+                _activeRead = tcs;
             }
 
+            StartShared(reader, tcs);
+            return tcs.Task;
+        }
+
+        private void StartShared(Func<bool?> reader, TaskCompletionSource<bool?> tcs)
+        {
             try
             {
                 _ = Task.Run(() =>
@@ -432,30 +454,29 @@ internal static class CallNoiseReductionController
             }
             catch (Exception exception)
             {
-                lock (_gate)
-                {
-                    if (ReferenceEquals(_activeTask, tcs.Task))
-                        _activeTask = null;
-                }
-
                 tcs.TrySetException(exception);
                 _ = tcs.Task.Exception;
+                FinishOwned();
             }
-
-            return tcs.Task;
         }
 
         private bool? CompleteOwned(TaskCompletionSource<bool?> tcs, Func<bool?> reader)
         {
             try
             {
+                if (tcs.Task.IsCompleted)
+                    return null;
+
                 var value = reader();
-                tcs.TrySetResult(value);
-                return value;
+                return tcs.TrySetResult(value) ? value : null;
             }
             catch (Exception exception)
             {
-                tcs.TrySetException(exception);
+                if (!tcs.TrySetException(exception))
+                {
+                    AppLog.Error("Invalidated call noise reduction read failed", exception);
+                    return null;
+                }
                 // Mark observed in case a fire-and-forget caller never awaits the shared task;
                 // awaiting callers still receive the faulted exception.
                 _ = tcs.Task.Exception;
@@ -463,12 +484,22 @@ internal static class CallNoiseReductionController
             }
             finally
             {
-                lock (_gate)
-                {
-                    if (ReferenceEquals(_activeTask, tcs.Task))
-                        _activeTask = null;
-                }
+                FinishOwned();
             }
+        }
+
+        private void FinishOwned()
+        {
+            PendingRead? next;
+            lock (_gate)
+            {
+                next = _pendingRead;
+                _pendingRead = null;
+                _activeRead = next?.Completion;
+            }
+
+            if (next is not null)
+                StartShared(next.Read, next.Completion);
         }
     }
 
