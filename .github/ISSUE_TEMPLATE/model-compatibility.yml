@@ -9,6 +9,14 @@ body:
         感谢反馈机型兼容性！请先在控制面板「设置 → 硬件兼容性自检」运行一次只读检测并粘贴生成的脱敏报告（`hardware-self-test.txt`）。
         提交前请确认不包含序列号、用户名、主机名或其他个人信息。
   - type: input
+    id: helper_version
+    attributes:
+      label: 程序版本（可选）/ Helper version (optional)
+      description: 见「设置 → 关于」。如使用自行构建的版本，可附上提交号。
+      placeholder: "3.2.0"
+    validations:
+      required: false
+  - type: input
     id: model
     attributes:
       label: 笔记本型号 / Model
@@ -39,13 +47,22 @@ body:
         - label: 触摸屏开关
         - label: 扬声器音效（Nahimic / Histen / Awinic / DTS:X Ultra）
         - label: 麦克风拾音（Realtek / Senary / ForteMedia）
+        - label: 通话降噪（对方声音中的背景噪声）
+        - label: 外接显示器亮度同步
+        - label: 随电源自动切换刷新率
+        - label: 概览快捷磁贴的显示、编辑与切换
         - label: 护眼模式 / 电子书 / 舒视显示
         - label: 色彩模式 / BIOS 出厂校色恢复
+  - type: textarea
+    id: audio_output
+    attributes:
+      label: 通话降噪使用的输出设备（可选）/ Audio output for call noise reduction (optional)
+      description: 如内置扬声器、3.5 mm 耳机、USB 或蓝牙耳机。若切换后出现问题，请注明切换前后的设备类型。
   - type: textarea
     id: issues
     attributes:
       label: 异常或不支持的功能说明 / Issues or unsupported features
-      description: 请说明具体现象（如按键无反应、开关不生效、报错或误报），以及是否已停用/卸载荣耀电脑管家。
+      description: 请说明操作步骤、实际结果和电脑管家运行状态。磁贴问题请注明磁贴名称，以及在对应设置页能否正常操作。
     validations:
       required: true
   - type: textarea
