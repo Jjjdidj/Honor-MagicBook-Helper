@@ -40,6 +40,7 @@ internal sealed class DisplayPage : ControlPanelPage
     private readonly ExternalBrightnessService _externalBrightness;
     private CheckBox _switch = null!;
     private CheckBox _skipFullScreen = null!;
+    private Label _skipFullScreenDesc = null!;
     private Label _titleStatus = null!;
     private Label _modeLabel = null!;
     private Label _notice = null!;
@@ -249,6 +250,7 @@ internal sealed class DisplayPage : ControlPanelPage
             if (_updating)
                 return;
             HardwareSettings.RefreshRateSwitch = _switch.Checked;
+            UpdateAutoSwitchOptionsVisibility(_switch.Checked);
             await ApplyRefreshRateAsync(allowMultiDisplay: false);
         };
         section.Controls.Add(_switch);
@@ -305,10 +307,11 @@ internal sealed class DisplayPage : ControlPanelPage
                 HardwareSettings.SkipRefreshRateInFullScreen = _skipFullScreen.Checked;
         };
         section.Controls.Add(_skipFullScreen);
-        section.Controls.Add(CreateDescription(L.T(
+        _skipFullScreenDesc = CreateDescription(L.T(
             "Игры и видео на весь экран сохраняют свою частоту.",
             "Full-screen games and video keep their refresh rate.",
-            "全屏游戏或播放视频时保持当前刷新率。")));
+            "全屏游戏或播放视频时保持当前刷新率。"));
+        section.Controls.Add(_skipFullScreenDesc);
 
         _status = CreateStatusLabel();
         section.Controls.Add(_status);
@@ -812,6 +815,15 @@ internal sealed class DisplayPage : ControlPanelPage
             : CreateLabeledChoiceGroup(caption, choices, icon: icon);
     }
 
+    private void UpdateAutoSwitchOptionsVisibility(bool autoSwitchEnabled)
+    {
+        // Keep the battery/AC rate rows visible because they also apply manual switches
+        // immediately; only the auto-switch-only full-screen rule collapses when off.
+        _skipFullScreen.Visible = autoSwitchEnabled;
+        _skipFullScreenDesc.Visible = autoSwitchEnabled;
+        (_skipFullScreen.Parent as Card)?.Arrange();
+    }
+
     private void ApplyAvailability(RefreshRateController.DisplayMode? mode, IReadOnlyList<uint> rates)
     {
         var available = mode is not null && rates.Count > 0;
@@ -887,6 +899,7 @@ internal sealed class DisplayPage : ControlPanelPage
         _updating = true;
         _switch.Checked = HardwareSettings.RefreshRateSwitch;
         _skipFullScreen.Checked = HardwareSettings.SkipRefreshRateInFullScreen;
+        UpdateAutoSwitchOptionsVisibility(_switch.Checked);
 
         var battery = HardwareSettings.ResolveBatteryRefreshRate(rates);
         var ac = HardwareSettings.ResolveAcRefreshRate(rates);

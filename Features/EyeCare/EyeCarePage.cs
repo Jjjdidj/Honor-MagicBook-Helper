@@ -19,6 +19,7 @@ internal sealed class EyeCarePage : ControlPanelPage
     private readonly List<(EyeCareColorMode Mode, RadioButton Button)> _modeButtons = [];
 
     private readonly CheckBox _scheduleEnabled;
+    private readonly Control _scheduleRule;
     private readonly TableLayoutPanel _scheduleTimes;
     private readonly HourStepper _onHour;
     private readonly HourStepper _offHour;
@@ -173,7 +174,8 @@ internal sealed class EyeCarePage : ControlPanelPage
                 ShowOutcome(_scheduleStatus, outcome, false);
         };
         section.Controls.Add(_scheduleEnabled);
-        section.Controls.Add(CreateSwitchRule());
+        _scheduleRule = CreateSwitchRule();
+        section.Controls.Add(_scheduleRule);
 
         _scheduleTimes = CreateScheduleTimeRow(out _onHour, out _offHour);
         section.Controls.Add(_scheduleTimes);
@@ -454,9 +456,12 @@ internal sealed class EyeCarePage : ControlPanelPage
 
     private void SetScheduleEditingEnabled(bool enabled)
     {
-        // The whole row, not only the steppers: the captions used to stay at full contrast
-        // next to controls that could not be used.
-        _scheduleTimes.Enabled = enabled;
+        // Hide schedule parameters immediately when disabled so inactive steppers do not
+        // hold blank vertical space; call Arrange explicitly because VisibleChanged does not
+        // fire while the parent page is hidden.
+        _scheduleRule.Visible = enabled;
+        _scheduleTimes.Visible = enabled;
+        (_scheduleTimes.Parent as Card)?.Arrange();
     }
 
     /// <summary>

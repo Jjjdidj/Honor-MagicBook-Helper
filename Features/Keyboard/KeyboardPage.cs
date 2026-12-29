@@ -18,6 +18,7 @@ internal sealed class KeyboardPage : ControlPanelPage
     // Not readonly: the schedule blocks are built by separate methods after
     // the header. The field is assigned a value exactly once in the page's lifetime.
     private CheckBox _scheduleEnabled = null!;
+    private Control _scheduleRule = null!;
     private HourStepper _onHour = null!;
     private HourStepper _offHour = null!;
     private TableLayoutPanel _scheduleTimes = null!;
@@ -219,7 +220,8 @@ internal sealed class KeyboardPage : ControlPanelPage
             _ = ApplyScheduleAsync(_scheduleEnabled.Checked);
         };
         card.Controls.Add(_scheduleEnabled);
-        card.Controls.Add(CreateSwitchRule());
+        _scheduleRule = CreateSwitchRule();
+        card.Controls.Add(_scheduleRule);
 
         _scheduleTimes = CreateScheduleTimeRow(out _onHour, out _offHour);
 
@@ -520,9 +522,12 @@ internal sealed class KeyboardPage : ControlPanelPage
 
     private void SetScheduleEditingEnabled(bool enabled)
     {
-        // The whole row is disabled, not only the steppers: the labels and the sun/moon
-        // icons used to stay at full contrast next to controls that could not be used.
-        _scheduleTimes.Enabled = enabled;
+        // Hide schedule parameters immediately when disabled so inactive steppers do not
+        // hold blank vertical space; call Arrange explicitly because VisibleChanged does not
+        // fire while the parent page is hidden.
+        _scheduleRule.Visible = enabled;
+        _scheduleTimes.Visible = enabled;
+        (_scheduleTimes.Parent as Card)?.Arrange();
     }
 
     private async Task ApplyLevelAsync(KeyboardBacklightLevel level)
