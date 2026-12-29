@@ -4146,9 +4146,9 @@ internal sealed class OverviewPage : ControlPanelPage
         if (_configured.SequenceEqual(OverviewTileLayout.DefaultIds))
             return;
         if (MessageBox.Show(Owner,
-            L.T("Вернуть четыре плитки по умолчанию? Текущий выбор будет заменён.",
-                "Restore the four default tiles? Your current selection will be replaced.",
-                "恢复默认的 4 张磁贴？当前的自定义选择将被替换。"),
+            L.T("Вернуть шесть плиток по умолчанию? Текущий выбор будет заменён.",
+                "Restore the six default tiles? Your current selection will be replaced.",
+                "恢复默认的 6 张磁贴？当前的自定义选择将被替换。"),
             "Honor MagicBook Helper", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             return;
         _suppressEditHint = false;

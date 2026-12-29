@@ -4557,8 +4557,8 @@ internal static class VerifyMain
     private static void VerifyOverviewTilePersistence()
     {
         var defaultList = OverviewTileLayout.ResolveConfigured(null);
-        AssertIds(OverviewTileLayout.DefaultIds, defaultList, "null registry value resolves to default four tiles");
-        AssertEqual(OverviewTileLayout.DefaultIds.Count, 4, "DefaultIds has four items");
+        AssertIds(OverviewTileLayout.DefaultIds, defaultList, "null registry value resolves to default six tiles");
+        AssertEqual(OverviewTileLayout.DefaultIds.Count, 6, "DefaultIds has six items");
         var secondDefault = OverviewTileLayout.ResolveConfigured(null);
         AssertEqual(!ReferenceEquals(defaultList, secondDefault), true, "ResolveConfigured returns fresh list instances");
         var defaultCopy = new List<OverviewTileKind>(defaultList);
@@ -4600,7 +4600,7 @@ internal static class VerifyMain
             "Parse enforces MaxTiles cap");
 
         var serializedDefault = OverviewTileLayout.Serialize(OverviewTileLayout.DefaultIds);
-        AssertEqual(serializedDefault, "battery,backlight,refresh_rate,performance", "default IDs serialize without spaces");
+        AssertEqual(serializedDefault, "battery,performance,refresh_rate,eye_care,backlight,windows_theme", "default IDs serialize without spaces");
         AssertIds(OverviewTileLayout.DefaultIds, OverviewTileLayout.ResolveConfigured(serializedDefault), "default Serialize/ResolveConfigured roundtrip");
         AssertIds(OverviewTileLayout.DefaultIds, OverviewTileLayout.Parse(serializedDefault), "default Serialize/Parse roundtrip");
         AssertEqual(OverviewTileLayout.Serialize(Array.Empty<OverviewTileKind>()), "", "empty list serializes to empty string");
@@ -4622,12 +4622,12 @@ internal static class VerifyMain
 
         Step(OverviewTileLayout.Add(current, OverviewTileKind.ExternalBrightness), "add ExternalBrightness");
         Step(OverviewTileLayout.Add(current, OverviewTileKind.KeepAwake), "add KeepAwake");
-        Step(OverviewTileLayout.ReplaceAt(current, 1, OverviewTileKind.EyeCare), "replace index 1 with EyeCare");
+        Step(OverviewTileLayout.ReplaceAt(current, 1, OverviewTileKind.FnLock), "replace index 1 with FnLock");
         Func<OverviewTileKind, bool> visibleWithoutExternal = k => k != OverviewTileKind.ExternalBrightness;
-        Step(OverviewTileLayout.MoveVisible(current, 5, -1, visibleWithoutExternal), "move last visible earlier across hidden item");
+        Step(OverviewTileLayout.MoveVisible(current, 7, -1, visibleWithoutExternal), "move last visible earlier across hidden item");
         // Hidden item ExternalBrightness keeps its slot while visible neighbors swap.
-        AssertEqual(current[4], OverviewTileKind.ExternalBrightness, "hidden item keeps raw index after MoveVisible roundtrip");
-        Step(OverviewTileLayout.MoveVisible(current, 1, 1, visibleWithoutExternal), "moving hidden item itself is a no-op");
+        AssertEqual(current[6], OverviewTileKind.ExternalBrightness, "hidden item keeps raw index after MoveVisible roundtrip");
+        Step(OverviewTileLayout.MoveVisible(current, 6, 1, visibleWithoutExternal), "moving hidden item itself is a no-op");
 
         while (current.Count > 0)
             Step(OverviewTileLayout.RemoveAt(current, current.Count - 1), "remove items one by one down to empty");

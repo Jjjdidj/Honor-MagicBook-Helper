@@ -150,8 +150,9 @@ internal static class OverviewTileLayout
     internal static IReadOnlyList<OverviewTileKind> DefaultIds { get; } =
         Array.AsReadOnly(new[]
         {
-            OverviewTileKind.Battery, OverviewTileKind.Backlight,
-            OverviewTileKind.RefreshRate, OverviewTileKind.Performance
+            OverviewTileKind.Battery, OverviewTileKind.Performance,
+            OverviewTileKind.RefreshRate, OverviewTileKind.EyeCare,
+            OverviewTileKind.Backlight, OverviewTileKind.WindowsTheme
         });
 
     internal static string ToId(OverviewTileKind kind) => kind switch
