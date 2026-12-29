@@ -1266,14 +1266,8 @@ internal sealed class BatteryPage : ControlPanelPage
         SetBusy(_status, L.T("Применяется…", "Applying…", "正在应用…"));
         SetButtonsEnabled(false);
         _oneTimeButton.Enabled = false;
-        var (outcome, error) = await HardwareCommand.ApplyInlineAsync(
-            () => PrivilegedHardware.TryRunBatteryTaskAsync(BatteryProtectionMode.Disabled),
-            "--set-battery-mode",
-            BatteryProtectionMode.Disabled.ToString());
+        var (outcome, error) = await BatteryApplyService.ApplyOneTimeFullChargeAsync(restoreMode);
         _busy = false;
-
-        if (outcome == HardwareApplyOutcome.Applied)
-            BatteryProtectionService.StartOneTimeFullCharge(restoreMode);
 
         if (IsDisposed)
             return;

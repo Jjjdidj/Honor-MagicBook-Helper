@@ -11,7 +11,9 @@ internal enum OverviewTileKind
     TouchpadGestureBrightness = 21, TouchpadGestureVolume = 22,
     TouchpadGestureControlCenter = 23, TouchpadGestureWindowCorners = 24,
     TouchpadPressure = 25, TouchpadHaptics = 26,
-    AutoStart = 27, WindowTopMost = 28, SpeakerProfile = 29, MicScene = 30
+    AutoStart = 27, WindowTopMost = 28, SpeakerProfile = 29, MicScene = 30,
+    WindowsTheme = 31, MicMute = 32, CameraMute = 33,
+    WindowsPowerMode = 34, OneTimeFullCharge = 35
 }
 
 internal enum OverviewTileGroup
@@ -63,28 +65,36 @@ internal static class OverviewTileLayout
         ["auto_start"] = OverviewTileKind.AutoStart,
         ["window_topmost"] = OverviewTileKind.WindowTopMost,
         ["speaker_profile"] = OverviewTileKind.SpeakerProfile,
-        ["mic_scene"] = OverviewTileKind.MicScene
+        ["mic_scene"] = OverviewTileKind.MicScene,
+        ["windows_theme"] = OverviewTileKind.WindowsTheme,
+        ["mic_mute"] = OverviewTileKind.MicMute,
+        ["camera_mute"] = OverviewTileKind.CameraMute,
+        ["windows_power_mode"] = OverviewTileKind.WindowsPowerMode,
+        ["one_time_full_charge"] = OverviewTileKind.OneTimeFullCharge
     };
 
+    // Retired low-frequency settings (FunctionHotkeys, LowChargerAlert, LowBatteryAlert,
+    // Notifications, AutoStart, WindowTopMost) remain in IdLookup/ToId for existing configs
+    // but are intentionally omitted from the add/replace candidate catalog.
     private static readonly (OverviewTileGroup Group, OverviewTileKind[] Kinds)[] GroupDefinitions =
     [
         (OverviewTileGroup.BatteryAndPower,
-            [OverviewTileKind.Battery, OverviewTileKind.LidOpenPowerOn, OverviewTileKind.LowChargerAlert,
-             OverviewTileKind.LowBatteryAlert, OverviewTileKind.Performance, OverviewTileKind.KeepAwake]),
+            [OverviewTileKind.Battery, OverviewTileKind.OneTimeFullCharge, OverviewTileKind.Performance,
+             OverviewTileKind.WindowsPowerMode, OverviewTileKind.KeepAwake, OverviewTileKind.LidOpenPowerOn]),
         (OverviewTileGroup.DisplayAndEyeCare,
             [OverviewTileKind.RefreshRate, OverviewTileKind.RefreshRateAutoSwitch, OverviewTileKind.ColorMode,
              OverviewTileKind.EyeCare, OverviewTileKind.EyeCareColorMode, OverviewTileKind.NaturalLight,
              OverviewTileKind.ExternalBrightness]),
         (OverviewTileGroup.KeyboardAndKeys,
             [OverviewTileKind.Backlight, OverviewTileKind.BacklightSchedule, OverviewTileKind.FnLock,
-             OverviewTileKind.FunctionHotkeys, OverviewTileKind.WinKeyLock]),
+             OverviewTileKind.WinKeyLock]),
         (OverviewTileGroup.TouchAndGestures,
             [OverviewTileKind.Touchscreen, OverviewTileKind.TouchpadPressure, OverviewTileKind.TouchpadHaptics,
              OverviewTileKind.TouchpadGestureBrightness, OverviewTileKind.TouchpadGestureVolume,
              OverviewTileKind.TouchpadGestureControlCenter, OverviewTileKind.TouchpadGestureWindowCorners]),
         (OverviewTileGroup.AudioAndSystem,
-            [OverviewTileKind.SpeakerProfile, OverviewTileKind.MicScene, OverviewTileKind.CallNoiseReduction,
-             OverviewTileKind.Notifications, OverviewTileKind.AutoStart, OverviewTileKind.WindowTopMost])
+            [OverviewTileKind.WindowsTheme, OverviewTileKind.MicMute, OverviewTileKind.CameraMute,
+             OverviewTileKind.SpeakerProfile, OverviewTileKind.MicScene, OverviewTileKind.CallNoiseReduction])
     ];
 
     // Underlying values (2, 3, 19) are not contiguous; never step by (int) + 1.
@@ -133,10 +143,15 @@ internal static class OverviewTileLayout
         OverviewTileKind.WindowTopMost => "window_topmost",
         OverviewTileKind.SpeakerProfile => "speaker_profile",
         OverviewTileKind.MicScene => "mic_scene",
+        OverviewTileKind.WindowsTheme => "windows_theme",
+        OverviewTileKind.MicMute => "mic_mute",
+        OverviewTileKind.CameraMute => "camera_mute",
+        OverviewTileKind.WindowsPowerMode => "windows_power_mode",
+        OverviewTileKind.OneTimeFullCharge => "one_time_full_charge",
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
     };
 
-    internal static PanelPageKind GetJumpPage(OverviewTileKind kind) => kind switch
+    internal static PanelPageKind? GetJumpPage(OverviewTileKind kind) => kind switch
     {
         OverviewTileKind.Battery => PanelPageKind.Power,
         OverviewTileKind.Backlight => PanelPageKind.Keyboard,
@@ -169,6 +184,11 @@ internal static class OverviewTileLayout
         OverviewTileKind.WindowTopMost => PanelPageKind.Settings,
         OverviewTileKind.SpeakerProfile => PanelPageKind.Audio,
         OverviewTileKind.MicScene => PanelPageKind.Audio,
+        OverviewTileKind.WindowsTheme => PanelPageKind.Settings,
+        OverviewTileKind.MicMute => null,
+        OverviewTileKind.CameraMute => null,
+        OverviewTileKind.WindowsPowerMode => PanelPageKind.Power,
+        OverviewTileKind.OneTimeFullCharge => PanelPageKind.Power,
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
     };
 
@@ -266,6 +286,19 @@ internal static class OverviewTileLayout
 
     internal static bool IsAutoRefreshRateSupported(int rateCount)
         => rateCount > 1;
+
+    internal static WindowsPowerMode NextWindowsPowerMode(WindowsPowerMode? current, bool includeBestPerformance) => current switch
+    {
+        WindowsPowerMode.BestPowerEfficiency => WindowsPowerMode.Balanced,
+        WindowsPowerMode.Balanced => includeBestPerformance
+            ? WindowsPowerMode.BestPerformance
+            : WindowsPowerMode.BestPowerEfficiency,
+        WindowsPowerMode.BestPerformance => WindowsPowerMode.BestPowerEfficiency,
+        _ => WindowsPowerMode.Balanced
+    };
+
+    internal static bool CanToggleOneTimeFullCharge(BatteryProtectionMode? currentMode, BatteryProtectionMode? restoreMode)
+        => restoreMode.HasValue || currentMode is not null and not BatteryProtectionMode.Disabled;
 
     internal static IReadOnlyList<OverviewTileKind> MoveVisibleTo(
         IReadOnlyList<OverviewTileKind> configured,

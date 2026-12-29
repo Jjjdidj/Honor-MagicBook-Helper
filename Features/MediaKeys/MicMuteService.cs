@@ -55,6 +55,37 @@ internal sealed class MicMuteService : IDisposable
     private int _lastNotifiedMute = -1;
     private long _stateEpoch;
 
+    internal event Action<bool?>? MuteChanged;
+
+    /// <summary>Reads the default capture endpoint mute state without touching the LED.</summary>
+    internal bool? GetMuted()
+    {
+        lock (_gate)
+        {
+            if (_disposed)
+                return null;
+
+            var volume = Resolve();
+            if (volume is null || volume.GetMute(out var muted) != 0)
+                return null;
+
+            return muted;
+        }
+    }
+
+    private void RaiseMuteChanged(bool? muted)
+    {
+        var handler = MuteChanged;
+        if (handler is null || _disposed)
+            return;
+
+        _ = Task.Run(() =>
+        {
+            if (!_disposed)
+                handler(muted);
+        });
+    }
+
     /// <summary>Brings the indicator to the current microphone state.</summary>
     internal void Sync()
     {
@@ -66,12 +97,18 @@ internal sealed class MicMuteService : IDisposable
                 return;
 
             var volume = Resolve();
-            if (volume is null || !TryReadMuteStable(volume, out muted, out epoch))
+            if (volume is null)
+            {
+                RaiseMuteChanged(null);
+                return;
+            }
+            if (!TryReadMuteStable(volume, out muted, out epoch))
                 return;
 
             Interlocked.CompareExchange(ref _lastNotifiedMute, muted ? 1 : 0, -1);
         }
 
+        RaiseMuteChanged(muted);
         // The firmware could have turned the indicator off during sleep, so the write is mandatory.
         // Sync runs on startup and resume without a key press, so it must not trigger UAC.
         _ = UpdateLed(muted, force: true, allowElevation: false, epoch);
@@ -142,6 +179,7 @@ internal sealed class MicMuteService : IDisposable
             }
 
             AppLog.Info($"Microphone {(target ? "muted" : "unmuted")} by Fn key");
+            RaiseMuteChanged(target);
             return target;
         }
     }
@@ -477,7 +515,10 @@ internal sealed class MicMuteService : IDisposable
             // Advance the epoch only when the mute flag actually flips so volume-slider
             // notifications never supersede an in-flight LED update.
             if (Interlocked.Exchange(ref owner._lastNotifiedMute, mutedInt) != mutedInt)
+            {
                 Interlocked.Increment(ref owner._stateEpoch);
+                owner.RaiseMuteChanged(muted);
+            }
             if (Volatile.Read(ref owner._ledState) != mutedInt)
                 _ = Task.Run(owner.RefreshLedFromEndpoint);
             return 0;

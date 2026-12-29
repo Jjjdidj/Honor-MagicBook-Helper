@@ -2,7 +2,7 @@
 
 Added:
 
-- **Customisable Quick access tiles** on the Overview page. Choose up to eight shortcuts, drag to reorder them or use the tile menu to move, replace or remove them. Edit mode also lets you remove unavailable shortcuts that still count towards the limit. Press Esc to finish editing.
+- **Customisable Quick access tiles** on the Overview page. Choose up to eight shortcuts (including Windows light/dark mode, microphone mute, camera switch, Windows power mode and one-time 100% charge; six low-frequency settings were removed from the add menu while keeping existing configs readable), drag to reorder them or use the tile menu to move, replace or remove them. Edit mode also lets you remove unavailable shortcuts that still count towards the limit. Press Esc to finish editing.
 - **Call noise reduction** for supported speakers and headphones. Reduce background noise from the other caller using the Audio page, tray menu or a shortcut tile. The app remembers your choice and retries if you switch outputs during detection or setup. Senary Elevoc support still needs testing on compatible hardware.
 
 Changed:

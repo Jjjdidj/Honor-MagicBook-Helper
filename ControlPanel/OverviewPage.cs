@@ -128,11 +128,22 @@ internal sealed class OverviewPage : ControlPanelPage
     private RefreshRateController.DisplayMode? _refreshDisplay;
     private IReadOnlyList<uint> _refreshRates = Array.Empty<uint>();
     private readonly bool _touchscreenSupported;
+    private readonly bool _cameraSupported;
+    private bool _windowsBalancedScheme;
+    private WindowsPowerMode? _windowsPowerMode;
 
     // Async state caches: written and read only on the UI thread.
     private bool? _touchscreenEnabledCache;
     private int _touchscreenQueryGen;
     private DateTime _lastTouchscreenQueryUtc = DateTime.MinValue;
+
+    private bool? _micMutedCache;
+    private int _micMuteQueryGen;
+    private DateTime _lastMicMuteQueryUtc = DateTime.MinValue;
+
+    private bool? _cameraOffCache;
+    private int _cameraQueryGen;
+    private DateTime _lastCameraQueryUtc = DateTime.MinValue;
 
     private AudioProfile? _speakerProfileCache;
     private bool _speakerEverRead;
@@ -199,6 +210,8 @@ internal sealed class OverviewPage : ControlPanelPage
 
         // SetupAPI device-tree lookup runs once: built-in touchscreens are not hot-pluggable.
         _touchscreenSupported = TouchscreenController.IsSupported();
+        // ASvidDMFT registry key presence reflects installed camera privacy filter driver.
+        _cameraSupported = CameraMuteController.IsSupported();
         try
         {
             _configured = OverviewTileLayout.ResolveConfigured(HardwareSettings.OverviewTilesRaw);
@@ -534,6 +547,11 @@ internal sealed class OverviewPage : ControlPanelPage
         OverviewTileKind.WindowTopMost => L.T("Окно поверх остальных", "Window above others", "窗口置顶"),
         OverviewTileKind.SpeakerProfile => L.T("Воспроизведение", "Speaker playback", "扬声器播放效果"),
         OverviewTileKind.MicScene => L.T("Микрофон", "Microphone", "麦克风拾音"),
+        OverviewTileKind.WindowsTheme => L.T("Тема Windows", "Windows theme", "Windows 深浅色"),
+        OverviewTileKind.MicMute => L.T("Отключение микрофона", "Mic mute", "麦克风静音"),
+        OverviewTileKind.CameraMute => L.T("Камера", "Camera", "摄像头"),
+        OverviewTileKind.WindowsPowerMode => L.T("Режим питания Windows", "Windows power mode", "Windows 电源模式"),
+        OverviewTileKind.OneTimeFullCharge => L.T("Разовый 100%", "100% once", "临时充满一次"),
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
     };
 
@@ -570,6 +588,11 @@ internal sealed class OverviewPage : ControlPanelPage
         OverviewTileKind.WindowTopMost => PanelIcon.PinTop,
         OverviewTileKind.SpeakerProfile => PanelIcon.Speaker,
         OverviewTileKind.MicScene => PanelIcon.Microphone,
+        OverviewTileKind.WindowsTheme => PanelIcon.Theme,
+        OverviewTileKind.MicMute => PanelIcon.MicrophoneOff,
+        OverviewTileKind.CameraMute => PanelIcon.Camera,
+        OverviewTileKind.WindowsPowerMode => PanelIcon.Power,
+        OverviewTileKind.OneTimeFullCharge => PanelIcon.BatteryFull,
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
     };
 
@@ -608,7 +631,12 @@ internal sealed class OverviewPage : ControlPanelPage
             or OverviewTileKind.LowBatteryAlert
             or OverviewTileKind.Notifications
             or OverviewTileKind.AutoStart
-            or OverviewTileKind.WindowTopMost => true,
+            or OverviewTileKind.WindowTopMost
+            or OverviewTileKind.WindowsTheme
+            or OverviewTileKind.MicMute
+            or OverviewTileKind.OneTimeFullCharge => true,
+        OverviewTileKind.CameraMute => _cameraSupported,
+        OverviewTileKind.WindowsPowerMode => WindowsPowerModeController.IsOverlaySupported,
         OverviewTileKind.FnLock => FnLockController.IsSupported(),
         OverviewTileKind.LidOpenPowerOn => LidOpenPowerOnController.IsSupported(),
         OverviewTileKind.CallNoiseReduction => CallNoiseReductionController.IsAvailableCached,
@@ -710,6 +738,18 @@ internal sealed class OverviewPage : ControlPanelPage
             _touchscreenEnabledCache = null;
             ++_touchscreenQueryGen;
         }
+        if (previousVisible.Contains(OverviewTileKind.MicMute)
+            && !_visibleTileViews.ContainsKey(OverviewTileKind.MicMute))
+        {
+            _micMutedCache = null;
+            ++_micMuteQueryGen;
+        }
+        if (previousVisible.Contains(OverviewTileKind.CameraMute)
+            && !_visibleTileViews.ContainsKey(OverviewTileKind.CameraMute))
+        {
+            _cameraOffCache = null;
+            ++_cameraQueryGen;
+        }
 
         RefreshNewlyVisibleAsyncTiles(previousVisible);
     }
@@ -729,6 +769,12 @@ internal sealed class OverviewPage : ControlPanelPage
                 case OverviewTileKind.Touchscreen:
                     _ = RunCacheRefreshSafeAsync(RefreshTouchscreenCacheAsync, true);
                     break;
+                case OverviewTileKind.MicMute:
+                    _ = RunCacheRefreshSafeAsync(RefreshMicMuteCacheAsync, true);
+                    break;
+                case OverviewTileKind.CameraMute:
+                    _ = RunCacheRefreshSafeAsync(RefreshCameraCacheAsync, true);
+                    break;
                 case OverviewTileKind.SpeakerProfile:
                     _ = RunCacheRefreshSafeAsync(RefreshSpeakerCacheAsync, true);
                     break;
@@ -746,7 +792,9 @@ internal sealed class OverviewPage : ControlPanelPage
     {
         view.RemoveButton.Visible = _isEditing;
         view.Meter.Visible = !_isEditing;
-        view.JumpButton.Visible = !_isEditing && Owner.PageIndex(OverviewTileLayout.GetJumpPage(view.Kind)) >= 0;
+        view.JumpButton.Visible = !_isEditing
+            && OverviewTileLayout.GetJumpPage(view.Kind) is { } jumpPage
+            && Owner.PageIndex(jumpPage) >= 0;
         LayoutCaptionAndTopButtons(view);
 
         var cursor = _isEditing ? Cursors.SizeAll : Cursors.Hand;
@@ -1049,8 +1097,7 @@ internal sealed class OverviewPage : ControlPanelPage
                 return;
             RunGuarded(() =>
             {
-                var p = OverviewTileLayout.GetJumpPage(capturedKind);
-                if (Owner.PageIndex(p) >= 0)
+                if (OverviewTileLayout.GetJumpPage(capturedKind) is { } p && Owner.PageIndex(p) >= 0)
                     Owner.SelectPage(p);
             });
         };
@@ -1148,6 +1195,17 @@ internal sealed class OverviewPage : ControlPanelPage
         if (!_busyTiles.Contains(OverviewTileKind.CallNoiseReduction))
             _callNoiseEnabledCache = AudioController.CachedCallNoiseReduction;
 
+        if (WindowsPowerModeController.IsOverlaySupported)
+        {
+            _windowsBalancedScheme = WindowsPowerModeController.IsBalancedSchemeActive();
+            _windowsPowerMode = _windowsBalancedScheme ? WindowsPowerModeController.GetCurrentMode() : null;
+        }
+        else
+        {
+            _windowsBalancedScheme = false;
+            _windowsPowerMode = null;
+        }
+
         // Reconcile visibility before refreshing values so returning to Overview picks up
         // changes such as BIOS ICC restore, display topology changes, or single-rate panels.
         if (!ReconcileTilesIfNeeded())
@@ -1156,8 +1214,10 @@ internal sealed class OverviewPage : ControlPanelPage
                 RefreshVisibleTileValuesOnly(kind);
         }
 
-        // Throttled (2 s), visible-only background verification for the four cached tiles.
+        // Throttled (2 s), visible-only background verification for the cached async tiles.
         _ = RunCacheRefreshSafeAsync(RefreshTouchscreenCacheAsync, false);
+        _ = RunCacheRefreshSafeAsync(RefreshMicMuteCacheAsync, false);
+        _ = RunCacheRefreshSafeAsync(RefreshCameraCacheAsync, false);
         _ = RunCacheRefreshSafeAsync(RefreshSpeakerCacheAsync, false);
         _ = RunCacheRefreshSafeAsync(RefreshMicSceneCacheAsync, false);
         _ = RunCacheRefreshSafeAsync(RefreshCallNoiseCacheAsync, false);
@@ -1520,6 +1580,78 @@ internal sealed class OverviewPage : ControlPanelPage
                     _ => (int?)null
                 });
                 break;
+            case OverviewTileKind.WindowsTheme:
+            {
+                var dark = SystemTheme.IsDark;
+                view.Value.Text = dark ? L.T("Тёмная", "Dark", "深色") : L.T("Светлая", "Light", "浅色");
+                view.Sub.Text = L.T("Система и приложения", "System and apps", "系统与应用");
+                view.Meter.SetSegments(2, dark ? 1 : 0);
+                break;
+            }
+            case OverviewTileKind.MicMute:
+                view.Value.Text = _micMutedCache switch
+                {
+                    true => L.T("Выключен", "Muted", "已静音"),
+                    false => L.T("Включён", "On", "开启"),
+                    null => "—"
+                };
+                view.Sub.Text = _micMutedCache switch
+                {
+                    true => L.T("Микрофон заглушён", "Microphone muted", "输入已静音"),
+                    false => L.T("Микрофон активен", "Microphone active", "正在收音"),
+                    null => L.T("Нет устройства ввода", "No input device", "未读到输入设备")
+                };
+                SetSwitchMeter(view.Meter, _micMutedCache is { } micMuted ? !micMuted : null);
+                break;
+            case OverviewTileKind.CameraMute:
+                view.Value.Text = _cameraOffCache is { } cameraOff ? OnOffText(!cameraOff) : "—";
+                view.Sub.Text = _cameraOffCache switch
+                {
+                    true => L.T("Камера отключена", "Camera blocked", "已遮黑输出"),
+                    false => L.T("Камера активна", "Camera on", "画面正常输出"),
+                    null => L.T("Камера", "Camera", "摄像头")
+                };
+                SetSwitchMeter(view.Meter, _cameraOffCache is { } offState ? !offState : null);
+                break;
+            case OverviewTileKind.WindowsPowerMode:
+                if (!_windowsBalancedScheme)
+                {
+                    view.Value.Text = "—";
+                    view.Sub.Text = L.T("Не сбалансированная схема", "Not on Balanced plan", "非平衡电源计划");
+                    view.Meter.SetSegments(3, null);
+                }
+                else
+                {
+                    view.Value.Text = _windowsPowerMode is { } mode
+                        ? WindowsPowerModeController.ModeName(mode)
+                        : "—";
+                    view.Sub.Text = HardwareSettings.WindowsPowerModeAutoSwitch
+                        ? L.T("Автопереключение", "Auto-switch on power", "随电源自动切换")
+                        : L.T("Схема питания", "Power overlay", "电源滑块模式");
+                    view.Meter.SetSegments(3, _windowsPowerMode switch
+                    {
+                        WindowsPowerMode.BestPowerEfficiency => 0,
+                        WindowsPowerMode.Balanced => 1,
+                        WindowsPowerMode.BestPerformance => 2,
+                        _ => (int?)null
+                    });
+                }
+                break;
+            case OverviewTileKind.OneTimeFullCharge:
+            {
+                var restoreMode = HardwareSettings.OneTimeFullChargeRestoreMode;
+                var active = restoreMode.HasValue;
+                view.Value.Text = OnOffText(active);
+                view.Sub.Text = active
+                    ? $"{L.T("Затем", "Then", "充满后恢复")} {ModeName(restoreMode)}"
+                    : _state.BatteryMode == BatteryProtectionMode.Disabled
+                        ? L.T("Лимит уже выключен", "Limit is already off", "当前已允许充满")
+                        : _state.BatteryMode is null
+                            ? L.T("Нет данных о лимите", "Limit unknown", "未读到充电范围")
+                            : L.T("Зарядит один раз до 100%", "Charge to 100% once", "本次充至 100% 后恢复");
+                SetSwitchMeter(view.Meter, active ? true : _state.BatteryMode is null ? null : false);
+                break;
+            }
         }
     }
 
@@ -1695,6 +1827,21 @@ internal sealed class OverviewPage : ControlPanelPage
                     else
                         await ToggleMicSceneTileAsync();
                     break;
+                case OverviewTileKind.WindowsTheme:
+                    ToggleWindowsThemeTile();
+                    break;
+                case OverviewTileKind.MicMute:
+                    await ToggleMicMuteTileAsync();
+                    break;
+                case OverviewTileKind.CameraMute:
+                    await ToggleCameraMuteTileAsync();
+                    break;
+                case OverviewTileKind.WindowsPowerMode:
+                    await ToggleWindowsPowerModeTileAsync();
+                    break;
+                case OverviewTileKind.OneTimeFullCharge:
+                    await ToggleOneTimeFullChargeTileAsync();
+                    break;
             }
         }
         catch (Exception ex)
@@ -1798,7 +1945,7 @@ internal sealed class OverviewPage : ControlPanelPage
                 enablePerformance, null, "panel", true, Owner.NotifyPerformanceModeChanged);
             if (IsDisposed)
                 return;
-            ShowPerformanceResult(statusLabel, null, result);
+            ShowPerformanceResult(statusLabel, null, result, kind);
         }
         finally
         {
@@ -1809,9 +1956,8 @@ internal sealed class OverviewPage : ControlPanelPage
         }
     }
 
-    private void ShowPerformanceResult(Label label, Label? secondaryLabel, PerformanceApplyResult result)
+    private void ShowPerformanceResult(Label label, Label? secondaryLabel, PerformanceApplyResult result, OverviewTileKind kind)
     {
-        var kind = OverviewTileKind.Performance;
         switch (result.Kind)
         {
             case PerformanceApplyKind.Applied:
@@ -2600,6 +2746,312 @@ internal sealed class OverviewPage : ControlPanelPage
         RefreshVisibleTileValuesOnly(OverviewTileKind.Touchscreen);
     }
 
+    private void ToggleWindowsThemeTile()
+    {
+        var kind = OverviewTileKind.WindowsTheme;
+        var targetDark = !SystemTheme.IsDark;
+        SystemTheme.SetDark(targetDark);
+        if (AppTheme.Mode == AppThemeMode.System && AppTheme.RefreshFromSystem())
+        {
+            // Rebuilding disposes this page; never touch controls or fields afterwards.
+            Owner.RebuildForAppearanceChange();
+            return;
+        }
+        ShowTileApplied(kind);
+        RefreshVisibleTileValuesOnly(kind);
+    }
+
+    internal void OnSystemThemeChanged()
+    {
+        if (!IsDisposed)
+            RefreshVisibleTileValuesOnly(OverviewTileKind.WindowsTheme);
+    }
+
+    private async Task ToggleMicMuteTileAsync()
+    {
+        var kind = OverviewTileKind.MicMute;
+        if (_busyTiles.Contains(kind))
+            return;
+
+        var writeGen = ++_micMuteQueryGen;
+        _busyTiles.Add(kind);
+        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        try
+        {
+            var muted = await Task.Run(() => Owner.MicMute.Toggle());
+            if (IsDisposed)
+                return;
+
+            if (muted is { } result)
+            {
+                if (writeGen == _micMuteQueryGen && _visibleTileViews.ContainsKey(kind))
+                    _micMutedCache = result;
+                ShowTileApplied(kind);
+            }
+            else
+            {
+                ShowTileStatus(kind, L.T(
+                    "Не удалось переключить микрофон",
+                    "Could not toggle microphone",
+                    "无法切换麦克风静音"), AppTheme.Danger);
+            }
+        }
+        finally
+        {
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+            {
+                await RunCacheRefreshSafeAsync(RefreshMicMuteCacheAsync, true);
+                RefreshVisibleTileValuesOnly(kind);
+            }
+        }
+    }
+
+    private async Task ToggleCameraMuteTileAsync()
+    {
+        var kind = OverviewTileKind.CameraMute;
+        if (!_cameraSupported || !CameraMuteController.IsSupported())
+        {
+            ShowUnavailableTileStatus(kind);
+            return;
+        }
+        if (_busyTiles.Contains(kind))
+            return;
+
+        var writeGen = ++_cameraQueryGen;
+        _busyTiles.Add(kind);
+        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        try
+        {
+            var off = await Task.Run(() => Owner.CameraMute.Toggle());
+            if (IsDisposed)
+                return;
+
+            if (off is { } result)
+            {
+                if (writeGen == _cameraQueryGen && _visibleTileViews.ContainsKey(kind))
+                    _cameraOffCache = result;
+                ShowTileApplied(kind);
+            }
+            else
+            {
+                ShowTileStatus(kind, L.T(
+                    "Не удалось переключить камеру",
+                    "Could not toggle camera",
+                    "无法切换摄像头"), AppTheme.Danger);
+            }
+        }
+        finally
+        {
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+            {
+                await RunCacheRefreshSafeAsync(RefreshCameraCacheAsync, true);
+                RefreshVisibleTileValuesOnly(kind);
+            }
+        }
+    }
+
+    private async Task ToggleWindowsPowerModeTileAsync()
+    {
+        var kind = OverviewTileKind.WindowsPowerMode;
+        if (!WindowsPowerModeController.IsOverlaySupported)
+        {
+            ShowUnavailableTileStatus(kind);
+            return;
+        }
+        if (!WindowsPowerModeController.IsBalancedSchemeActive())
+        {
+            ShowTileStatus(kind, L.T(
+                "Доступно только на сбалансированной схеме.",
+                "Available only on the Balanced plan.",
+                "仅在平衡电源计划下可切换。"), null);
+            RefreshState();
+            return;
+        }
+        if (_busyTiles.Contains(kind))
+            return;
+        if (_batterySwitchBusy)
+        {
+            SetStatus(_statusLabel, L.T("Настройки питания применяются", "Power settings are being applied", "正在应用电源设置"), null);
+            return;
+        }
+
+        var current = WindowsPowerModeController.GetCurrentMode();
+        var includeBest = !_state.HunterModeActive
+            && (HardwareSettings.PerformanceModeActive || PerformanceModePolicy.CanEnable(out _));
+        var next = OverviewTileLayout.NextWindowsPowerMode(current, includeBest);
+
+        if (next == WindowsPowerMode.BestPerformance && !HardwareSettings.PerformanceModeActive)
+        {
+            if (_state.HunterModeActive)
+            {
+                ShowTileStatus(kind, L.T("управляется HONOR PC Manager", "controlled by HONOR PC Manager", "由电脑管家控制"), null);
+                return;
+            }
+            if (!PerformanceModePolicy.CanEnable(out var reason))
+            {
+                ShowTileStatus(kind, reason, AppTheme.Danger);
+                return;
+            }
+
+            _busyTiles.Add(kind);
+            _batterySwitchBusy = true;
+            SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+            try
+            {
+                var result = await PerformanceApplyService.ApplyPerformanceAsync(
+                    true, WindowsPowerMode.BestPerformance, "panel", true, Owner.NotifyPerformanceModeChanged);
+                if (IsDisposed)
+                    return;
+                ShowPerformanceResult(_statusLabel, null, result, kind);
+            }
+            finally
+            {
+                _batterySwitchBusy = false;
+                _busyTiles.Remove(kind);
+                if (!IsDisposed)
+                    RefreshState();
+            }
+            return;
+        }
+
+        if (next != WindowsPowerMode.BestPerformance && HardwareSettings.PerformanceModeActive)
+        {
+            _busyTiles.Add(kind);
+            _batterySwitchBusy = true;
+            SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+            try
+            {
+                var result = await PerformanceApplyService.ApplyPerformanceAsync(
+                    false, next, "panel", true, Owner.NotifyPerformanceModeChanged);
+                if (IsDisposed)
+                    return;
+                ShowPerformanceResult(_statusLabel, null, result, kind);
+            }
+            finally
+            {
+                _batterySwitchBusy = false;
+                _busyTiles.Remove(kind);
+                if (!IsDisposed)
+                    RefreshState();
+            }
+            return;
+        }
+
+        _busyTiles.Add(kind);
+        try
+        {
+            var applied = WindowsPowerModeService.TrySetOverlayIfBalanced(next, "panel");
+            Owner.NotifyPerformanceModeChanged();
+            if (applied)
+                ShowTileApplied(kind);
+            else
+                ShowTileStatus(kind, L.T(
+                    "Не удалось применить режим питания.",
+                    "Could not apply the power mode.",
+                    "无法应用电源模式。"), AppTheme.Danger);
+        }
+        finally
+        {
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+                RefreshState();
+        }
+    }
+
+    private async Task ToggleOneTimeFullChargeTileAsync()
+    {
+        var kind = OverviewTileKind.OneTimeFullCharge;
+        if (_busyTiles.Contains(kind))
+            return;
+        if (_batterySwitchBusy)
+        {
+            SetStatus(_statusLabel, L.T("Настройки питания применяются", "Power settings are being applied", "正在应用电源设置"), null);
+            return;
+        }
+
+        var restore = HardwareSettings.OneTimeFullChargeRestoreMode;
+        if (!OverviewTileLayout.CanToggleOneTimeFullCharge(_state.BatteryMode, restore))
+        {
+            if (_state.BatteryMode == BatteryProtectionMode.Disabled)
+                ShowTileStatus(kind, L.T("Лимит заряда уже выключен", "Charge limit is already off", "当前未开启充电限制"), null);
+            else
+                ShowUnavailableTileStatus(kind);
+            return;
+        }
+
+        _busyTiles.Add(kind);
+        _batterySwitchBusy = true;
+        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        try
+        {
+            var (outcome, error) = restore is { } restoreMode
+                ? await BatteryApplyService.ApplyBatteryModeAsync(restoreMode)
+                : await BatteryApplyService.ApplyOneTimeFullChargeAsync(_state.BatteryMode!.Value);
+            if (IsDisposed)
+                return;
+            ShowHardwareOutcome(_statusLabel, kind, outcome, error);
+        }
+        finally
+        {
+            _batterySwitchBusy = false;
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+                RefreshState();
+        }
+    }
+
+    private async Task RefreshMicMuteCacheAsync(bool force)
+    {
+        if (IsDisposed || !_visibleTileViews.ContainsKey(OverviewTileKind.MicMute))
+            return;
+        var now = DateTime.UtcNow;
+        if (!force && now - _lastMicMuteQueryUtc < AsyncTileQueryMinInterval)
+            return;
+        _lastMicMuteQueryUtc = now;
+        var gen = ++_micMuteQueryGen;
+        bool? read;
+        try
+        {
+            read = await Task.Run(() => Owner.MicMute.GetMuted());
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Overview microphone mute state query failed", ex);
+            read = null;
+        }
+        if (IsDisposed || gen != _micMuteQueryGen || _busyTiles.Contains(OverviewTileKind.MicMute))
+            return;
+        _micMutedCache = read;
+        RefreshVisibleTileValuesOnly(OverviewTileKind.MicMute);
+    }
+
+    private async Task RefreshCameraCacheAsync(bool force)
+    {
+        if (IsDisposed || !_visibleTileViews.ContainsKey(OverviewTileKind.CameraMute))
+            return;
+        var now = DateTime.UtcNow;
+        if (!force && now - _lastCameraQueryUtc < AsyncTileQueryMinInterval)
+            return;
+        _lastCameraQueryUtc = now;
+        var gen = ++_cameraQueryGen;
+        bool? read;
+        try
+        {
+            read = await Task.Run(() => CameraMuteController.IsSupported() ? (bool?)CameraMuteController.IsCameraOff() : null);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Overview camera state query failed", ex);
+            read = null;
+        }
+        if (IsDisposed || gen != _cameraQueryGen || _busyTiles.Contains(OverviewTileKind.CameraMute))
+            return;
+        _cameraOffCache = read;
+        RefreshVisibleTileValuesOnly(OverviewTileKind.CameraMute);
+    }
+
     private async Task RefreshSpeakerCacheAsync(bool force)
     {
         if (IsDisposed)
@@ -3216,6 +3668,8 @@ internal sealed class OverviewPage : ControlPanelPage
         Owner.WinKeyLock.StateChanged += OnWinKeyLockStateChanged;
         Owner.EyeCare.ScheduleBoundaryChanged += OnEyeCareScheduleBoundaryChanged;
         Owner.ExternalBrightness.Changed += OnExternalBrightnessChanged;
+        Owner.MicMute.MuteChanged += OnMicMuteChanged;
+        Owner.CameraMute.StateChanged += OnCameraStateChanged;
         CallNoiseReductionController.BackendResolved += OnAudioBackendAvailabilityChanged;
         CallNoiseReductionController.BackgroundProbeFailed += OnAudioBackendAvailabilityChanged;
         MicrophoneSceneController.BackendResolved += OnAudioBackendAvailabilityChanged;
@@ -3231,6 +3685,8 @@ internal sealed class OverviewPage : ControlPanelPage
         Owner.WinKeyLock.StateChanged -= OnWinKeyLockStateChanged;
         Owner.EyeCare.ScheduleBoundaryChanged -= OnEyeCareScheduleBoundaryChanged;
         Owner.ExternalBrightness.Changed -= OnExternalBrightnessChanged;
+        Owner.MicMute.MuteChanged -= OnMicMuteChanged;
+        Owner.CameraMute.StateChanged -= OnCameraStateChanged;
         CallNoiseReductionController.BackendResolved -= OnAudioBackendAvailabilityChanged;
         CallNoiseReductionController.BackgroundProbeFailed -= OnAudioBackendAvailabilityChanged;
         MicrophoneSceneController.BackendResolved -= OnAudioBackendAvailabilityChanged;
@@ -3267,6 +3723,26 @@ internal sealed class OverviewPage : ControlPanelPage
             if (IsDisposed) return;
             ReconcileTilesIfNeeded();
             RefreshVisibleTileValuesOnly(OverviewTileKind.ExternalBrightness);
+        });
+
+    private void OnMicMuteChanged(bool? muted)
+        => PostFromService(() =>
+        {
+            if (IsDisposed || _busyTiles.Contains(OverviewTileKind.MicMute))
+                return;
+            ++_micMuteQueryGen;
+            _micMutedCache = muted;
+            RefreshVisibleTileValuesOnly(OverviewTileKind.MicMute);
+        });
+
+    private void OnCameraStateChanged(bool off)
+        => PostFromService(() =>
+        {
+            if (IsDisposed || _busyTiles.Contains(OverviewTileKind.CameraMute))
+                return;
+            ++_cameraQueryGen;
+            _cameraOffCache = off;
+            RefreshVisibleTileValuesOnly(OverviewTileKind.CameraMute);
         });
 
     private void OnAudioBackendAvailabilityChanged()

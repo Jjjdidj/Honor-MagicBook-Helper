@@ -35,6 +35,28 @@ internal static class BatteryApplyService
         }
     }
 
+    public static async Task<(HardwareApplyOutcome Outcome, string? Error)> ApplyOneTimeFullChargeAsync(
+        BatteryProtectionMode restoreMode)
+    {
+        if (!await _batteryGate.WaitAsync(0))
+            return (HardwareApplyOutcome.Busy, null);
+
+        try
+        {
+            var (outcome, error) = await HardwareCommand.ApplyInlineAsync(
+                () => PrivilegedHardware.TryRunBatteryTaskAsync(BatteryProtectionMode.Disabled),
+                "--set-battery-mode",
+                BatteryProtectionMode.Disabled.ToString());
+            if (outcome == HardwareApplyOutcome.Applied)
+                BatteryProtectionService.StartOneTimeFullCharge(restoreMode);
+            return (outcome, error);
+        }
+        finally
+        {
+            _batteryGate.Release();
+        }
+    }
+
     public static async Task<(HardwareApplyOutcome Outcome, string? Error)> ApplyLidOpenPowerOnAsync(bool enabled)
     {
         if (!await _lidOpenGate.WaitAsync(0))

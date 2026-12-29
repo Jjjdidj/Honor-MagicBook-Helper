@@ -70,6 +70,8 @@ internal sealed class ControlPanelForm : Form
     private readonly ExternalBrightnessService _externalBrightness;
     private readonly KeepAwakeService _keepAwake;
     private readonly WinKeyLockService _winKeyLock;
+    private readonly MicMuteService _micMute;
+    private readonly CameraMuteService _cameraMute;
     private readonly Func<DriverManagerForm> _showDriverManager;
     private readonly Func<bool, Task<RefreshRateApplyOutcome>> _applyRefreshRate;
     private readonly Func<Task<(RefreshRateApplyOutcome Outcome, uint Rate, IReadOnlyList<uint> Rates)>> _cycleRefreshRate;
@@ -145,6 +147,8 @@ internal sealed class ControlPanelForm : Form
         ExternalBrightnessService externalBrightness,
         KeepAwakeService keepAwake,
         WinKeyLockService winKeyLock,
+        MicMuteService micMute,
+        CameraMuteService cameraMute,
         Func<DriverManagerForm> showDriverManager,
         Func<bool, Task<RefreshRateApplyOutcome>> applyRefreshRate,
         Func<Task<(RefreshRateApplyOutcome Outcome, uint Rate, IReadOnlyList<uint> Rates)>> cycleRefreshRate,
@@ -160,6 +164,8 @@ internal sealed class ControlPanelForm : Form
         _externalBrightness = externalBrightness;
         _keepAwake = keepAwake;
         _winKeyLock = winKeyLock;
+        _micMute = micMute;
+        _cameraMute = cameraMute;
         _showDriverManager = showDriverManager;
         _applyRefreshRate = applyRefreshRate;
         _cycleRefreshRate = cycleRefreshRate;
@@ -907,6 +913,12 @@ internal sealed class ControlPanelForm : Form
     /// <summary>The Windows key lock service is needed by the keyboard page.</summary>
     internal WinKeyLockService WinKeyLock => _winKeyLock;
 
+    /// <summary>The microphone mute service shared with the F7 key and overview tile.</summary>
+    internal MicMuteService MicMute => _micMute;
+
+    /// <summary>The camera mute service shared with the F8 key and overview tile.</summary>
+    internal CameraMuteService CameraMute => _cameraMute;
+
     /// <summary>Converts design points (96 dpi) into physical screen pixels.</summary>
     internal int Scale(int value) => (int)Math.Round(value * _scale);
 
@@ -992,6 +1004,12 @@ internal sealed class ControlPanelForm : Form
     {
         if (_pages.Count > 0)
             _pages[0]?.RefreshState();
+    }
+
+    internal void NotifySystemThemeChanged()
+    {
+        if (_pages.Count > 0 && _pages[0] is OverviewPage overview && !overview.IsDisposed)
+            overview.OnSystemThemeChanged();
     }
 
     /// <summary>Switches to a page on a click in the overview; the navigation uses it too.</summary>

@@ -811,6 +811,8 @@ internal sealed class HelperApplicationContext : ApplicationContext
                 _externalBrightness,
                 _keepAwake,
                 _winKeyLock,
+                _micMute,
+                _cameraMute,
                 ShowDriverManager,
                 allowMultiDisplay => _refreshRate.ApplyAsync("panel", force: true, allowMultiDisplay),
                 () => _refreshRate.CycleToNextAsync("panel"),
@@ -2419,6 +2421,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
     {
         UpdateTrayIcon();
         NotificationOverlay.InvalidateShellAppearance();
+        Application.OpenForms.OfType<ControlPanelForm>().FirstOrDefault()?.NotifySystemThemeChanged();
     }
 
     private void UpdateTrayIcon()

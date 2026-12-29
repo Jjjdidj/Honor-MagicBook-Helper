@@ -16,6 +16,17 @@ internal sealed class CameraMuteService
     private readonly Lock _gate = new();
     private bool _accessRequested;
 
+    internal event Action<bool>? StateChanged;
+
+    private void RaiseStateChanged(bool off)
+    {
+        var handler = StateChanged;
+        if (handler is null)
+            return;
+
+        _ = Task.Run(() => handler(off));
+    }
+
     /// <summary>
     /// Prepares the fast path in advance, at application start. Otherwise granting
     /// write access - launching the privileged task, about a second - landed on
@@ -70,6 +81,7 @@ internal sealed class CameraMuteService
                 return null;
 
             AppLog.Info($"Camera {(target ? "disabled" : "enabled")} by Fn key");
+            RaiseStateChanged(target);
             return target;
         }
     }

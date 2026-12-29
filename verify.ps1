@@ -4637,9 +4637,9 @@ internal static class VerifyMain
     private static void VerifyOverviewTileCatalog()
     {
         var values = Enum.GetValues<OverviewTileKind>();
-        AssertEqual(values.Length, 31, "OverviewTileKind has 31 members");
-        AssertEqual(values.Select(v => (int)v).OrderBy(n => n).SequenceEqual(Enumerable.Range(0, 31)), true, "enum values are contiguous 0..30");
-        AssertEqual(OverviewTileLayout.Ids.Count, 31, "Ids dictionary has 31 entries");
+        AssertEqual(values.Length, 36, "OverviewTileKind has 36 members (30 active + 6 retired for legacy configs)");
+        AssertEqual(values.Select(v => (int)v).OrderBy(n => n).SequenceEqual(Enumerable.Range(0, 36)), true, "enum values are contiguous 0..35");
+        AssertEqual(OverviewTileLayout.Ids.Count, 36, "Ids dictionary has 36 entries");
 
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (var kind in values)
@@ -4650,7 +4650,10 @@ internal static class VerifyMain
             AssertEqual(OverviewTileLayout.Ids[id], kind, "Ids[ToId(kind)] roundtrips");
             AssertEqual(ids.Add(id), true, "ToId values are unique");
             var page = OverviewTileLayout.GetJumpPage(kind);
-            AssertEqual(Enum.IsDefined(typeof(PanelPageKind), page), true, "GetJumpPage returns a valid PanelPageKind");
+            if (kind is OverviewTileKind.MicMute or OverviewTileKind.CameraMute)
+                AssertEqual(page.HasValue, false, "MicMute and CameraMute have no jump page");
+            else
+                AssertEqual(page.HasValue && Enum.IsDefined(typeof(PanelPageKind), page.Value), true, "GetJumpPage returns a valid PanelPageKind");
         }
 
         var expectedIds = new HashSet<string>(new[]
@@ -4660,9 +4663,10 @@ internal static class VerifyMain
             "external_brightness", "color_mode", "touchscreen", "eye_care_mode", "natural_light",
             "refresh_rate_auto", "function_hotkeys", "low_charger_alert", "low_battery_alert", "notifications",
             "gesture_brightness", "gesture_volume", "gesture_control_center", "gesture_corners",
-            "touchpad_pressure", "touchpad_haptics", "auto_start", "window_topmost", "speaker_profile", "mic_scene"
+            "touchpad_pressure", "touchpad_haptics", "auto_start", "window_topmost", "speaker_profile", "mic_scene",
+            "windows_theme", "mic_mute", "camera_mute", "windows_power_mode", "one_time_full_charge"
         }, StringComparer.Ordinal);
-        AssertEqual(ids.SetEquals(expectedIds), true, "ToId set matches exact 31 literal stable IDs");
+        AssertEqual(ids.SetEquals(expectedIds), true, "ToId set matches exact 36 literal stable IDs");
 
         var threwOutOfRange = false;
         try
@@ -4675,37 +4679,62 @@ internal static class VerifyMain
         }
         AssertEqual(threwOutOfRange, true, "ToId(999) throws ArgumentOutOfRangeException");
 
+        var retiredKinds = new[]
+        {
+            OverviewTileKind.FunctionHotkeys, OverviewTileKind.LowChargerAlert, OverviewTileKind.LowBatteryAlert,
+            OverviewTileKind.Notifications, OverviewTileKind.AutoStart, OverviewTileKind.WindowTopMost
+        };
+        var activeExpected = values.Except(retiredKinds).ToHashSet();
+
         var groups = OverviewTileLayout.CandidatesGrouped(Array.Empty<OverviewTileKind>(), _ => true);
         AssertEqual(groups.Count, 5, "CandidatesGrouped returns five groups when nothing excluded");
-        var expectedCounts = new[] { 6, 7, 5, 7, 6 };
+        var expectedCounts = new[] { 6, 7, 4, 7, 6 };
         for (int i = 0; i < groups.Count; i++)
         {
             AssertEqual((int)groups[i].Group, i, "groups are ordered 0..4");
             AssertEqual(groups[i].Kinds.Count, expectedCounts[i], "group candidate count matches fixed table");
         }
         var flatKinds = groups.SelectMany(g => g.Kinds).ToList();
-        AssertEqual(flatKinds.Count, 31, "group union has 31 candidates");
-        AssertEqual(flatKinds.Distinct().Count(), 31, "group union has no duplicate candidates");
-        AssertEqual(new HashSet<OverviewTileKind>(flatKinds).SetEquals(values), true, "group union equals all 31 enum values");
+        AssertEqual(flatKinds.Count, 30, "group union has 30 active candidates");
+        AssertEqual(flatKinds.Distinct().Count(), 30, "group union has no duplicate candidates");
+        AssertEqual(new HashSet<OverviewTileKind>(flatKinds).SetEquals(activeExpected), true, "group union equals the 30 active enum values");
+        foreach (var retired in retiredKinds)
+            AssertEqual(flatKinds.Contains(retired), false, "retired low-frequency tile is omitted from candidates");
+
+        var legacyParsed = OverviewTileLayout.Parse("window_topmost,auto_start,notifications,low_battery_alert,low_charger_alert,function_hotkeys");
+        AssertEqual(legacyParsed.Count, 6, "retired tile IDs still parse for existing registry configs");
 
         var excludedConfigured = new[] { OverviewTileKind.Battery, OverviewTileKind.Touchscreen, OverviewTileKind.MicScene };
         var filtered = OverviewTileLayout.CandidatesGrouped(
             excludedConfigured,
             k => k != OverviewTileKind.ColorMode && k != OverviewTileKind.TouchpadHaptics);
         var filteredFlat = filtered.SelectMany(g => g.Kinds).ToList();
-        AssertEqual(filteredFlat.Count, 26, "five filtered candidates are removed from groups");
+        AssertEqual(filteredFlat.Count, 25, "five filtered candidates are removed from groups");
         foreach (var banned in excludedConfigured.Concat(new[] { OverviewTileKind.ColorMode, OverviewTileKind.TouchpadHaptics }))
             AssertEqual(filteredFlat.Contains(banned), false, "filtered candidate is absent");
 
         var audioSystemExcluded = new[]
         {
-            OverviewTileKind.SpeakerProfile, OverviewTileKind.MicScene, OverviewTileKind.CallNoiseReduction,
-            OverviewTileKind.Notifications, OverviewTileKind.AutoStart, OverviewTileKind.WindowTopMost
+            OverviewTileKind.WindowsTheme, OverviewTileKind.MicMute, OverviewTileKind.CameraMute,
+            OverviewTileKind.SpeakerProfile, OverviewTileKind.MicScene, OverviewTileKind.CallNoiseReduction
         };
         var withoutAudioSystem = OverviewTileLayout.CandidatesGrouped(audioSystemExcluded, _ => true);
         AssertEqual(withoutAudioSystem.Any(g => g.Group == OverviewTileGroup.AudioAndSystem), false, "empty group is omitted");
         AssertEqual(withoutAudioSystem.Select(g => (int)g.Group).SequenceEqual(new[] { 0, 1, 2, 3 }), true, "remaining group order preserved");
-        AssertEqual(withoutAudioSystem.Select(g => g.Kinds.Count).SequenceEqual(new[] { 6, 7, 5, 7 }), true, "remaining group sizes preserved");
+        AssertEqual(withoutAudioSystem.Select(g => g.Kinds.Count).SequenceEqual(new[] { 6, 7, 4, 7 }), true, "remaining group sizes preserved");
+
+        AssertEqual(OverviewTileLayout.NextWindowsPowerMode(WindowsPowerMode.BestPowerEfficiency, true), WindowsPowerMode.Balanced, "power mode efficiency -> balanced");
+        AssertEqual(OverviewTileLayout.NextWindowsPowerMode(WindowsPowerMode.Balanced, true), WindowsPowerMode.BestPerformance, "power mode balanced -> best performance when allowed");
+        AssertEqual(OverviewTileLayout.NextWindowsPowerMode(WindowsPowerMode.BestPerformance, true), WindowsPowerMode.BestPowerEfficiency, "power mode best performance -> efficiency");
+        AssertEqual(OverviewTileLayout.NextWindowsPowerMode(WindowsPowerMode.Balanced, false), WindowsPowerMode.BestPowerEfficiency, "power mode balanced -> efficiency when best performance disallowed");
+        AssertEqual(OverviewTileLayout.NextWindowsPowerMode(null, true), WindowsPowerMode.Balanced, "power mode null -> balanced");
+
+        AssertEqual(OverviewTileLayout.CanToggleOneTimeFullCharge(BatteryProtectionMode.Home, null), true, "one-time full charge enabled in Home mode");
+        AssertEqual(OverviewTileLayout.CanToggleOneTimeFullCharge(BatteryProtectionMode.Office, null), true, "one-time full charge enabled in Office mode");
+        AssertEqual(OverviewTileLayout.CanToggleOneTimeFullCharge(BatteryProtectionMode.Travel, null), true, "one-time full charge enabled in Travel mode");
+        AssertEqual(OverviewTileLayout.CanToggleOneTimeFullCharge(BatteryProtectionMode.Disabled, null), false, "one-time full charge disabled when limit is off");
+        AssertEqual(OverviewTileLayout.CanToggleOneTimeFullCharge(null, null), false, "one-time full charge disabled when limit is unknown");
+        AssertEqual(OverviewTileLayout.CanToggleOneTimeFullCharge(BatteryProtectionMode.Disabled, BatteryProtectionMode.Office), true, "canceling active one-time full charge is allowed even while limit reads Disabled");
     }
 
     private static void VerifyOverviewTileMoves()
