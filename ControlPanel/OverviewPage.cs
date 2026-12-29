@@ -1656,12 +1656,14 @@ internal sealed class OverviewPage : ControlPanelPage
                 view.Value.Text = BacklightName(_state.Backlight);
                 view.Sub.Text = TimeoutName(_state.KeyboardBacklightTimeout ?? HardwareSettings.KeyboardBacklightTimeout);
                 var level = _state.Backlight;
-                ShowLevelsMeter(view, 3, level switch
+                var active = level is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High;
+                ShowDotsMeter(view, 3, level switch
                 {
-                    KeyboardBacklightLevel.Low => 0,
+                    KeyboardBacklightLevel.Off => 0,
+                    KeyboardBacklightLevel.Low => 1,
                     KeyboardBacklightLevel.High => 2,
                     _ => (int?)null
-                }, level is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High);
+                }, active ? Tone.Accent : Tone.Muted, active);
                 break;
             }
             case OverviewTileKind.RefreshRate:
@@ -1674,7 +1676,7 @@ internal sealed class OverviewPage : ControlPanelPage
                             : L.T("от батареи", "on battery", "使用电池"))
                         : L.T("несколько экранов", "multi-display", "多屏显示");
                     view.Sub.Text = $"{display.Width}×{display.Height} · {suffix}";
-                    var segments = Math.Clamp(_refreshRates.Count, 2, 6);
+                    var segments = Math.Clamp(_refreshRates.Count, 1, 6);
                     var activeIndex = -1;
                     for (var index = 0; index < _refreshRates.Count; index++)
                     {
@@ -1804,10 +1806,27 @@ internal sealed class OverviewPage : ControlPanelPage
                 break;
             }
             case OverviewTileKind.ColorMode:
-                view.Value.Text = ColorModeController.ModeName(HardwareSettings.EyeCareColorSpace);
+            {
+                var available = AvailableColorSpaces();
+                var current = HardwareSettings.EyeCareColorSpace;
+                var isCalibrated = current != EyeCareColorSpace.Native;
+                view.Value.Text = ColorModeController.ModeName(current);
                 view.Sub.Text = L.T("Цветовая калибровка", "Colour calibration", "色彩校准");
-                ShowSwitchIndicator(view, HardwareSettings.EyeCareColorSpace != EyeCareColorSpace.Native);
+                var idx = available.IndexOf(current);
+                var dots = Math.Clamp(available.Count, 2, 6);
+                int? selectedDot = idx < 0
+                    ? null
+                    : available.Count <= dots
+                        ? idx
+                        : !isCalibrated
+                            ? 0
+                            : Math.Clamp(
+                                1 + (int)Math.Round((idx - 1) * (dots - 2) / (double)Math.Max(1, available.Count - 2)),
+                                1,
+                                dots - 1);
+                ShowDotsMeter(view, dots, selectedDot, isCalibrated ? Tone.Accent : Tone.Muted, isCalibrated);
                 break;
+            }
             case OverviewTileKind.Touchscreen:
             {
                 var touch = _touchscreenEnabledCache;
