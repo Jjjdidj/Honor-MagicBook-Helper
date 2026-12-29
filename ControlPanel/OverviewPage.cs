@@ -1,5 +1,7 @@
 namespace HonorMagicBookHelper;
 
+using System.Diagnostics;
+using System.Drawing.Drawing2D;
 using System.Globalization;
 
 /// <summary>
@@ -39,6 +41,11 @@ internal sealed class OverviewPage : ControlPanelPage
 
     // Rate-limits overview sensor refresh requests (the tray path passes force: true).
     private const int SensorRefreshRequestIntervalMilliseconds = 5_000;
+    private const int TileAnimIntervalMilliseconds = 16;
+    private const int TileSpinnerPeriodMilliseconds = 1000;
+    private const int TileAppliedHoldMilliseconds = 2200;
+    private const int TileOutcomeHoldMilliseconds = 3000;
+    private const int TileDropFlashMilliseconds = 160;
 
     private static readonly TimeSpan AsyncTileQueryMinInterval = TimeSpan.FromSeconds(2);
 
@@ -96,7 +103,8 @@ internal sealed class OverviewPage : ControlPanelPage
     private readonly List<OverviewTileKind> _visibleOrder = new();
     private IReadOnlyList<OverviewTileKind> _configured = Array.Empty<OverviewTileKind>();
     private TableLayoutPanel _tileGrid = null!;
-    private Panel? _oddFiller;
+    private readonly List<Panel> _trailingFillers = new();
+    private int _tileColumns = 2;
     private Label _emptyLabel = null!;
     private Panel _editBar = null!;
     private FlatActionButton _addTileButton = null!;
@@ -115,8 +123,19 @@ internal sealed class OverviewPage : ControlPanelPage
     private Point _dragStartScreen;
     private bool _isDragging;
     private OverviewTileKind? _dragTargetKind;
+    private TileDropEdge _dragTargetEdge;
     private bool _dragTargetFiller;
     private bool _suppressNextBodyClick;
+    private OverviewTileKind? _justDroppedKind;
+    private long _justDroppedUntilTicks;
+
+    // Shared on-demand timer driving busy spinners, transient inline feedback expiry,
+    // and the brief post-drop highlight. Stopped whenever no tile has active animation.
+    private readonly System.Windows.Forms.Timer _tileAnimTimer = new() { Interval = TileAnimIntervalMilliseconds };
+    private readonly Dictionary<OverviewTileKind, TileFeedback> _tileFeedback = new();
+    private int _tileFeedbackGen;
+    private long _spinnerOriginTicks;
+    private float _spinnerAngle;
 
     // Concurrency guards (all non-blocking, on the UI thread).
     private readonly HashSet<OverviewTileKind> _busyTiles = new();
@@ -165,21 +184,79 @@ internal sealed class OverviewPage : ControlPanelPage
     private int _pendingDtsGeneration;
     private int _speakerWriteGen;
 
+    private enum TileFeedbackKind
+    {
+        None,
+        Busy,
+        Applied,
+        Warning,
+        Error
+    }
+
+    private sealed record TileFeedback(
+        TileFeedbackKind Kind,
+        string Text,
+        Color? Color,
+        long ExpiresAtTicks,
+        int Gen);
+
+    private sealed class TileSpinner : Control
+    {
+        private float _angle;
+
+        internal TileSpinner()
+        {
+            SetStyle(
+                ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint
+                    | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw,
+                true);
+            TabStop = false;
+            Visible = false;
+        }
+
+        internal void SetAngle(float angle)
+        {
+            _angle = angle;
+            if (Visible)
+                Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs paint)
+        {
+            var graphics = paint.Graphics;
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            graphics.Clear(BackColor);
+            var stroke = Math.Max(1.5F, FlatPaint.StrokeWidth(this));
+            var inset = stroke / 2F + 0.5F;
+            var size = Math.Max(2F, Math.Min(Width, Height) - inset * 2F);
+            var rect = new RectangleF((Width - size) / 2F, (Height - size) / 2F, size, size);
+            using var track = new Pen(AppTheme.Separator, stroke);
+            graphics.DrawEllipse(track, rect);
+            using var arc = new Pen(AppTheme.Accent, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            graphics.DrawArc(arc, rect, _angle, 120F);
+        }
+    }
+
     private sealed class TileViewRefs
     {
         internal OverviewTile Cell = null!;
         internal Label Caption = null!;
         internal Label Value = null!;
-        internal Label Sub = null!;
+        internal FadingLabel Sub = null!;
+        internal TileSpinner Spinner = null!;
         internal TileMeter Meter = null!;
         internal PanelIconView IconView = null!;
+        internal PanelIconView DragHandle = null!;
         internal FlatActionButton JumpButton = null!;
         internal FlatActionButton RemoveButton = null!;
         internal OverviewTileKind Kind;
         internal int LeftInset;
         internal int RightInset;
         internal int TextLeft;
-        internal Action<bool> SetDropHighlight = _ => { };
+        internal string BaseSubText = string.Empty;
+        internal bool SpinnerShown;
+        internal Action<TileDropEdge> SetDropEdge = _ => { };
+        internal Action<bool> SetJustDropped = _ => { };
     }
 
     internal OverviewPage(ControlPanelForm owner) : base(owner)
@@ -267,6 +344,7 @@ internal sealed class OverviewPage : ControlPanelPage
             }
         };
 
+        _tileAnimTimer.Tick += OnTileAnimTick;
         Owner.Resize += OnOwnerResize;
 
         var editText = L.T("Настроить", "Edit", "编辑");
@@ -289,6 +367,7 @@ internal sealed class OverviewPage : ControlPanelPage
             Owner.Scale(Metrics.Space4));
         _tilesCard = card;
         card.Margin = new Padding(card.Margin.Left, card.Margin.Top, card.Margin.Right, OverviewGapFor(Owner.Density));
+        card.Resize += OnOwnerResize;
 
         _tileGrid = new TableLayoutPanel
         {
@@ -682,12 +761,28 @@ internal sealed class OverviewPage : ControlPanelPage
     private static List<EyeCareColorSpace> AvailableColorSpaces()
         => AllColorSpaces.Where(ColorModeController.IsModeAvailable).ToList();
 
+    private int ComputeDesiredTileColumns(int visibleCount)
+    {
+        var formAvailablePixels = Math.Max(0, Owner.ClientSize.Width - Owner.Scale(
+            Metrics.RailWidth + 1 + Metrics.PagePaddingX * 2 + Metrics.ScrollBarGutter + Metrics.CardPaddingX * 2));
+        // Before handle creation WinForms panels can still report their default 200 px width or
+        // the stack's minimum floor; rely on the form width until the card is genuinely laid out.
+        var availablePixels = _tilesCard is { IsDisposed: false, IsHandleCreated: true } card
+            && card.ClientSize.Width > 0
+            ? card.ClientSize.Width - card.Padding.Horizontal
+            : formAvailablePixels;
+        var scale = Owner.ScaleFactor > 0f ? Owner.ScaleFactor : 1f;
+        var availablePoints = (int)Math.Floor(availablePixels / scale);
+        return OverviewTileLayout.ResolveColumnCount(visibleCount, availablePoints);
+    }
+
     private void RebuildVisibleGrid()
     {
         if (IsDisposed || _tileGrid.IsDisposed)
             return;
 
         CancelTileDrag();
+        var savedScroll = new Point(-AutoScrollPosition.X, -AutoScrollPosition.Y);
         var previousVisible = new HashSet<OverviewTileKind>(_visibleOrder);
         var old = _visibleTileViews.Values.ToList();
         _visibleTileViews.Clear();
@@ -695,11 +790,19 @@ internal sealed class OverviewPage : ControlPanelPage
         _tileGrid.Controls.Clear();
         foreach (var view in old)
             view.Cell.Dispose();
-        _oddFiller?.Dispose();
-        _oddFiller = null;
+        foreach (var filler in _trailingFillers)
+            filler.Dispose();
+        _trailingFillers.Clear();
 
         var visibleKinds = _configured.Where(IsTileSupported).ToList();
-        var rows = Math.Max(1, (visibleKinds.Count + 1) / 2);
+        var columns = ComputeDesiredTileColumns(visibleKinds.Count);
+        _tileColumns = columns;
+        _tileGrid.ColumnCount = columns;
+        _tileGrid.ColumnStyles.Clear();
+        for (var col = 0; col < columns; col++)
+            _tileGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / columns));
+
+        var rows = Math.Max(1, (visibleKinds.Count + columns - 1) / columns);
         _tileGrid.RowCount = rows;
         _tileGrid.RowStyles.Clear();
         for (var row = 0; row < rows; row++)
@@ -715,39 +818,46 @@ internal sealed class OverviewPage : ControlPanelPage
         for (var index = 0; index < visibleKinds.Count; index++)
         {
             var kind = visibleKinds[index];
-            var view = CreateTileView(_tileGrid, kind, index);
-            _tileGrid.Controls.Add(view.Cell, index % 2, index / 2);
+            var view = CreateTileView(_tileGrid, kind, index, columns);
+            _tileGrid.Controls.Add(view.Cell, index % columns, index / columns);
             _visibleTileViews[kind] = view;
             _visibleOrder.Add(kind);
             UpdateTileChrome(view);
             RefreshVisibleTileValuesOnly(kind);
+            if (_justDroppedKind == kind && Stopwatch.GetTimestamp() < _justDroppedUntilTicks)
+                view.SetJustDropped(true);
         }
 
-        // Complete the trailing crosshair border on odd tile counts (3, 5, 7) so the
-        // middle vertical line and bottom horizontal divider do not stop halfway.
-        if (visibleKinds.Count > 1 && visibleKinds.Count % 2 == 1)
+        // Complete trailing crosshair borders on partial last rows so vertical and horizontal
+        // dividers align across every column regardless of the active column count.
+        var remainder = visibleKinds.Count % columns;
+        if (visibleKinds.Count > 1 && remainder != 0)
         {
-            var filler = new Panel
+            for (var col = remainder; col < columns; col++)
             {
-                Dock = DockStyle.Fill,
-                BackColor = AppTheme.Card,
-                Margin = Padding.Empty
-            };
-            filler.Paint += (_, paint) =>
-            {
-                using var pen = new Pen(AppTheme.Separator);
-                paint.Graphics.DrawLine(pen, 0, 0, 0, filler.Height);
-                paint.Graphics.DrawLine(pen, 0, 0, filler.Width, 0);
-                if (_dragTargetFiller && filler.Width >= 6 && filler.Height >= 6)
+                var isFirstFiller = col == remainder;
+                var filler = new Panel
                 {
-                    var stroke = Math.Max(2, FlatPaint.StrokeWidth(filler) + 1);
-                    using var accent = new SolidBrush(AppTheme.Accent);
-                    paint.Graphics.FillRectangle(accent, 0, 0, filler.Width, stroke);
-                    paint.Graphics.FillRectangle(accent, 0, Math.Max(0, filler.Height - stroke), filler.Width, stroke);
-                }
-            };
-            _oddFiller = filler;
-            _tileGrid.Controls.Add(filler, 1, rows - 1);
+                    Dock = DockStyle.Fill,
+                    BackColor = AppTheme.Card,
+                    Margin = Padding.Empty
+                };
+                filler.Paint += (_, paint) =>
+                {
+                    using var pen = new Pen(AppTheme.Separator);
+                    paint.Graphics.DrawLine(pen, 0, 0, 0, filler.Height);
+                    paint.Graphics.DrawLine(pen, 0, 0, filler.Width, 0);
+                    if (isFirstFiller && _dragTargetFiller && filler.Width >= 6 && filler.Height >= 6)
+                    {
+                        var stroke = Math.Max(2, FlatPaint.StrokeWidth(filler) + 1);
+                        var pad = Metrics.Scale(filler, Metrics.Space4);
+                        using var accent = new SolidBrush(AppTheme.Accent);
+                        paint.Graphics.FillRectangle(accent, 0, pad, stroke, Math.Max(4, filler.Height - pad * 2));
+                    }
+                };
+                _trailingFillers.Add(filler);
+                _tileGrid.Controls.Add(filler, col, rows - 1);
+            }
         }
 
         if (previousVisible.Contains(OverviewTileKind.Touchscreen)
@@ -769,6 +879,16 @@ internal sealed class OverviewPage : ControlPanelPage
             ++_cameraQueryGen;
         }
 
+        foreach (var staleKind in _tileFeedback.Keys.ToList())
+        {
+            if (!_visibleTileViews.ContainsKey(staleKind) && !_busyTiles.Contains(staleKind))
+                _tileFeedback.Remove(staleKind);
+        }
+
+        if (savedScroll.X > 0 || savedScroll.Y > 0)
+            AutoScrollPosition = savedScroll;
+
+        EnsureTileAnimTimer();
         RefreshNewlyVisibleAsyncTiles(previousVisible);
     }
 
@@ -809,6 +929,7 @@ internal sealed class OverviewPage : ControlPanelPage
     private void UpdateTileChrome(TileViewRefs view)
     {
         view.RemoveButton.Visible = _isEditing;
+        view.DragHandle.Visible = _isEditing;
         view.Meter.Visible = !_isEditing;
         view.JumpButton.Visible = !_isEditing
             && OverviewTileLayout.GetJumpPage(view.Kind) is { } jumpPage
@@ -820,8 +941,10 @@ internal sealed class OverviewPage : ControlPanelPage
         view.Caption.Cursor = cursor;
         view.Value.Cursor = cursor;
         view.Sub.Cursor = cursor;
+        view.Spinner.Cursor = cursor;
         view.Meter.Cursor = cursor;
         view.IconView.Cursor = cursor;
+        view.DragHandle.Cursor = cursor;
     }
 
     private void LayoutCaptionAndTopButtons(TileViewRefs view)
@@ -829,33 +952,62 @@ internal sealed class OverviewPage : ControlPanelPage
         var cell = view.Cell;
         var textLeft = view.TextLeft;
         var contentRight = Math.Max(textLeft, cell.ClientSize.Width - view.RightInset);
+        var gutter = Owner.Scale(Metrics.Space4);
 
         var bx = Math.Max(textLeft, cell.ClientSize.Width - view.RightInset - view.JumpButton.Width);
         view.JumpButton.SetBounds(bx, _topButtonTop, view.JumpButton.Width, view.JumpButton.Height);
         view.RemoveButton.SetBounds(bx, _topButtonTop, view.RemoveButton.Width, view.RemoveButton.Height);
 
-        var topBtn = view.JumpButton.Visible ? view.JumpButton : (view.RemoveButton.Visible ? view.RemoveButton : null);
-        var gutter = Owner.Scale(Metrics.Space4);
-        // Any label sharing a horizontal band with the top-right button must stop before it,
-        // otherwise it stretches beneath the button, paints over its background and steals clicks.
+        var handleSize = view.DragHandle.Width;
+        var handleX = Math.Max(textLeft, bx - gutter - handleSize);
+        var handleY = _topButtonTop + Math.Max(0, (view.RemoveButton.Height - handleSize) / 2);
+        view.DragHandle.SetBounds(handleX, handleY, handleSize, handleSize);
+
+        var topRightObstacleLeft = !_isEditing && OverviewTileLayout.GetJumpPage(view.Kind) is { } jp && Owner.PageIndex(jp) >= 0
+            ? view.JumpButton.Left
+            : _isEditing
+                ? Math.Min(view.RemoveButton.Left, view.DragHandle.Left)
+                : (int?)null;
+
+        // Any label sharing a horizontal band with the top-right button or drag handle must
+        // stop before it, otherwise it paints underneath and steals clicks.
         int WidthBesideTopButton(int rowTop, int rowHeight, int rowLeft)
         {
-            var overlaps = topBtn is not null && rowTop < topBtn.Bottom && rowTop + rowHeight > topBtn.Top;
-            var right = overlaps ? Math.Max(rowLeft, topBtn!.Left - gutter) : contentRight;
+            var overlaps = topRightObstacleLeft is not null && rowTop < view.RemoveButton.Bottom && rowTop + rowHeight > _topButtonTop;
+            var right = overlaps ? Math.Max(rowLeft, topRightObstacleLeft!.Value - gutter) : contentRight;
             return Math.Max(0, right - rowLeft);
         }
 
         view.Caption.Width = WidthBesideTopButton(view.Caption.Top, view.Caption.Height, view.Caption.Left);
         view.Value.Width = WidthBesideTopButton(view.Value.Top, view.Value.Height, view.Value.Left);
-        view.Sub.Width = WidthBesideTopButton(view.Sub.Top, view.Sub.Height, view.Sub.Left);
+        LayoutSubRow(view, WidthBesideTopButton(view.Sub.Top, view.Sub.Height, textLeft));
         view.Meter.Width = WidthBesideTopButton(view.Meter.Top, view.Meter.Height, view.Meter.Left);
     }
 
-    private TileViewRefs CreateTileView(TableLayoutPanel grid, OverviewTileKind kind, int index)
+    private void LayoutSubRow(TileViewRefs view, int availableWidth)
+    {
+        if (view.SpinnerShown)
+        {
+            var size = view.Spinner.Width;
+            var gap = Owner.Scale(Metrics.Space4);
+            var spinnerY = _subTop + Math.Max(0, (_subHeight - size) / 2);
+            view.Spinner.Location = new Point(view.TextLeft, spinnerY);
+            var subLeft = view.TextLeft + size + gap;
+            view.Sub.Left = subLeft;
+            view.Sub.Width = Math.Max(0, availableWidth - size - gap);
+        }
+        else
+        {
+            view.Sub.Left = view.TextLeft;
+            view.Sub.Width = Math.Max(0, availableWidth);
+        }
+    }
+
+    private TileViewRefs CreateTileView(TableLayoutPanel grid, OverviewTileKind kind, int index, int columns)
     {
         var capturedKind = kind;
-        var column = index % 2;
-        var row = index / 2;
+        var column = index % columns;
+        var row = index / columns;
         var caption = GetTileTitle(capturedKind);
         var normal = AppTheme.Card;
         var hovered = AppTheme.Surface;
@@ -872,7 +1024,7 @@ internal sealed class OverviewPage : ControlPanelPage
         };
 
         var leftInset = column > 0 ? Owner.Scale(Metrics.TileColumnInset) : 0;
-        var rightInset = column == 0 ? Owner.Scale(Metrics.TileColumnInset) : 0;
+        var rightInset = column < columns - 1 ? Owner.Scale(Metrics.TileColumnInset) : 0;
         var textLeft = leftInset + Owner.Scale(Metrics.CardTextLeft);
 
         var iconView = new PanelIconView(GetTileIcon(capturedKind))
@@ -907,6 +1059,14 @@ internal sealed class OverviewPage : ControlPanelPage
             Location = new Point(textLeft, _valueTop),
             Margin = Padding.Empty
         };
+        var spinnerSize = Math.Max(10, Math.Min(_subHeight - Owner.Scale(Metrics.Space2), Owner.Scale(Metrics.IconInline)));
+        var spinner = new TileSpinner
+        {
+            Size = new Size(spinnerSize, spinnerSize),
+            BackColor = normal,
+            Margin = Padding.Empty,
+            Visible = false
+        };
         var subLabel = new FadingLabel
         {
             Text = string.Empty,
@@ -930,6 +1090,15 @@ internal sealed class OverviewPage : ControlPanelPage
         };
 
         var buttonSize = _buttonSize;
+        var handleSize = Owner.Scale(Metrics.IconInline);
+        var dragHandle = new PanelIconView(PanelIcon.DragHandle)
+        {
+            Size = new Size(handleSize, handleSize),
+            ForeColor = AppTheme.Muted,
+            BackColor = normal,
+            Margin = Padding.Empty,
+            Visible = false
+        };
         var jumpButton = new FlatActionButton
         {
             Variant = ActionButtonVariant.Icon,
@@ -960,8 +1129,10 @@ internal sealed class OverviewPage : ControlPanelPage
         cell.Controls.Add(iconView);
         cell.Controls.Add(captionLabel);
         cell.Controls.Add(valueLabel);
+        cell.Controls.Add(spinner);
         cell.Controls.Add(subLabel);
         cell.Controls.Add(meter);
+        cell.Controls.Add(dragHandle);
         cell.Controls.Add(jumpButton);
         cell.Controls.Add(removeButton);
         // Controls[0] is topmost in WinForms: keep the top-right buttons above the labels.
@@ -974,8 +1145,10 @@ internal sealed class OverviewPage : ControlPanelPage
             Caption = captionLabel,
             Value = valueLabel,
             Sub = subLabel,
+            Spinner = spinner,
             Meter = meter,
             IconView = iconView,
+            DragHandle = dragHandle,
             JumpButton = jumpButton,
             RemoveButton = removeButton,
             Kind = capturedKind,
@@ -986,7 +1159,7 @@ internal sealed class OverviewPage : ControlPanelPage
 
         cell.Resize += (_, _) => LayoutCaptionAndTopButtons(view);
 
-        var parts = new List<Control> { cell, iconView, captionLabel, valueLabel, subLabel, meter };
+        var parts = new List<Control> { cell, iconView, captionLabel, valueLabel, spinner, subLabel, meter, dragHandle };
         void Tint(Color color)
         {
             foreach (var part in parts)
@@ -999,10 +1172,15 @@ internal sealed class OverviewPage : ControlPanelPage
 
         bool pointerOver = false;
         void RefreshTint()
-            => Tint(cell.Focused || cell.ContainsFocus || cell.DropTarget || pointerOver ? hovered : normal);
-        view.SetDropHighlight = active =>
+            => Tint(cell.Focused || cell.ContainsFocus || cell.DropTarget || cell.JustDropped || pointerOver ? hovered : normal);
+        view.SetDropEdge = edge =>
         {
-            cell.DropTarget = active;
+            cell.DropEdge = edge;
+            RefreshTint();
+        };
+        view.SetJustDropped = active =>
+        {
+            cell.JustDropped = active;
             RefreshTint();
         };
 
@@ -1105,9 +1283,11 @@ internal sealed class OverviewPage : ControlPanelPage
         cell.Click += onBodyClick;
         captionLabel.Click += onBodyClick;
         valueLabel.Click += onBodyClick;
+        spinner.Click += onBodyClick;
         subLabel.Click += onBodyClick;
         meter.Click += onBodyClick;
         iconView.Click += onBodyClick;
+        dragHandle.Click += onBodyClick;
 
         jumpButton.Click += (_, _) =>
         {
@@ -1138,42 +1318,36 @@ internal sealed class OverviewPage : ControlPanelPage
         if (idx < 0)
             return false;
 
-        int? targetIndex = null;
-        switch (e.KeyCode)
+        int? targetIndex = e.KeyCode switch
         {
-            case Keys.Left:
-                if (idx % 2 == 1)
-                    targetIndex = idx - 1;
-                break;
-            case Keys.Right:
-                if (idx % 2 == 0 && idx + 1 < _visibleOrder.Count)
-                    targetIndex = idx + 1;
-                break;
-            case Keys.Up:
-                if (idx - 2 >= 0)
-                    targetIndex = idx - 2;
-                break;
-            case Keys.Down:
-                if (idx + 2 < _visibleOrder.Count)
-                    targetIndex = idx + 2;
-                break;
-            case Keys.Delete:
-                if (_isEditing)
-                {
-                    RunGuarded(() => RemoveConfiguredTile(kind));
-                    return true;
-                }
-                return false;
-            case Keys.Enter:
-            case Keys.Space:
-                if (_isEditing)
-                {
-                    RunGuarded(() => ShowTileActionsMenu(kind));
-                    return true;
-                }
-                return false;
-            default:
-                return false;
+            Keys.Left => OverviewTileLayout.MoveFocusIndex(idx, _visibleOrder.Count, _tileColumns, 0, -1),
+            Keys.Right => OverviewTileLayout.MoveFocusIndex(idx, _visibleOrder.Count, _tileColumns, 0, 1),
+            Keys.Up => OverviewTileLayout.MoveFocusIndex(idx, _visibleOrder.Count, _tileColumns, -1, 0),
+            Keys.Down => OverviewTileLayout.MoveFocusIndex(idx, _visibleOrder.Count, _tileColumns, 1, 0),
+            _ => null
+        };
+        if (e.KeyCode is not (Keys.Left or Keys.Right or Keys.Up or Keys.Down))
+        {
+            switch (e.KeyCode)
+            {
+                case Keys.Delete:
+                    if (_isEditing)
+                    {
+                        RunGuarded(() => RemoveConfiguredTile(kind));
+                        return true;
+                    }
+                    return false;
+                case Keys.Enter:
+                case Keys.Space:
+                    if (_isEditing)
+                    {
+                        RunGuarded(() => ShowTileActionsMenu(kind));
+                        return true;
+                    }
+                    return false;
+                default:
+                    return false;
+            }
         }
 
         if (targetIndex is { } target)
@@ -1671,6 +1845,9 @@ internal sealed class OverviewPage : ControlPanelPage
                 break;
             }
         }
+
+        view.BaseSubText = view.Sub.Text;
+        ApplyTileFeedbackToView(kind, view);
     }
 
     private async Task SwitchTileAsync(OverviewTileKind kind)
@@ -1870,22 +2047,172 @@ internal sealed class OverviewPage : ControlPanelPage
         }
     }
 
+    private static long MsToTicks(int milliseconds)
+        => milliseconds * Stopwatch.Frequency / 1000;
+
+    private void BeginTileBusy(OverviewTileKind kind)
+    {
+        _statusIsEditHint = false;
+        var text = L.T("Применяется…", "Applying…", "正在应用…");
+        _tileFeedback[kind] = new TileFeedback(TileFeedbackKind.Busy, text, AppTheme.Muted, long.MaxValue, ++_tileFeedbackGen);
+        if (_spinnerOriginTicks == 0)
+            _spinnerOriginTicks = Stopwatch.GetTimestamp();
+        if (_visibleTileViews.TryGetValue(kind, out var view))
+            ApplyTileFeedbackToView(kind, view);
+        EnsureTileAnimTimer();
+        SetBusy(_statusLabel, text);
+    }
+
+    private void FinishTileBusy(OverviewTileKind kind)
+    {
+        _busyTiles.Remove(kind);
+        if (_tileFeedback.TryGetValue(kind, out var feedback) && feedback.Kind == TileFeedbackKind.Busy)
+        {
+            _tileFeedback.Remove(kind);
+            if (_visibleTileViews.TryGetValue(kind, out var view))
+                ApplyTileFeedbackToView(kind, view);
+            EnsureTileAnimTimer();
+        }
+    }
+
+    private void SetTileTransientFeedback(OverviewTileKind kind, TileFeedbackKind feedbackKind, string text, Color? color, int holdMs)
+    {
+        var expiresAt = Stopwatch.GetTimestamp() + MsToTicks(holdMs);
+        _tileFeedback[kind] = new TileFeedback(feedbackKind, text, color, expiresAt, ++_tileFeedbackGen);
+        if (_visibleTileViews.TryGetValue(kind, out var view))
+            ApplyTileFeedbackToView(kind, view);
+        EnsureTileAnimTimer();
+    }
+
+    private void ApplyTileFeedbackToView(OverviewTileKind kind, TileViewRefs view)
+    {
+        if (view.Cell.IsDisposed || view.Sub.IsDisposed || view.Spinner.IsDisposed)
+            return;
+
+        if (_tileFeedback.TryGetValue(kind, out var feedback))
+        {
+            var isBusy = feedback.Kind == TileFeedbackKind.Busy;
+            var changedSpinner = view.SpinnerShown != isBusy;
+            view.SpinnerShown = isBusy;
+            view.Spinner.Visible = isBusy;
+            if (isBusy)
+                view.Spinner.SetAngle(_spinnerAngle);
+            view.Sub.Animate = false;
+            view.Sub.ForeColor = feedback.Color ?? AppTheme.Muted;
+            view.Sub.Text = feedback.Text;
+            if (changedSpinner)
+                LayoutCaptionAndTopButtons(view);
+        }
+        else
+        {
+            var changedSpinner = view.SpinnerShown;
+            view.SpinnerShown = false;
+            view.Spinner.Visible = false;
+            view.Sub.Animate = false;
+            view.Sub.ForeColor = AppTheme.Muted;
+            view.Sub.Text = view.BaseSubText;
+            view.Sub.Animate = true;
+            if (changedSpinner)
+                LayoutCaptionAndTopButtons(view);
+        }
+    }
+
+    private void EnsureTileAnimTimer()
+    {
+        if (IsDisposed)
+        {
+            _tileAnimTimer.Stop();
+            return;
+        }
+        if (_tileFeedback.Count > 0 || _justDroppedKind is not null)
+        {
+            if (!_tileAnimTimer.Enabled)
+                _tileAnimTimer.Start();
+        }
+        else if (_tileAnimTimer.Enabled)
+        {
+            _tileAnimTimer.Stop();
+        }
+    }
+
+    private void OnTileAnimTick(object? sender, EventArgs eventArgs)
+    {
+        if (IsDisposed)
+        {
+            _tileAnimTimer.Stop();
+            return;
+        }
+
+        var now = Stopwatch.GetTimestamp();
+        var hasBusy = false;
+        foreach (var (kind, feedback) in _tileFeedback.ToList())
+        {
+            if (feedback.Kind == TileFeedbackKind.Busy)
+            {
+                hasBusy = true;
+                continue;
+            }
+            if (now >= feedback.ExpiresAtTicks)
+            {
+                _tileFeedback.Remove(kind);
+                if (_visibleTileViews.TryGetValue(kind, out var view))
+                    ApplyTileFeedbackToView(kind, view);
+            }
+        }
+
+        if (hasBusy)
+        {
+            if (_spinnerOriginTicks == 0)
+                _spinnerOriginTicks = now;
+            var elapsedMs = (now - _spinnerOriginTicks) * 1000d / Stopwatch.Frequency;
+            _spinnerAngle = (float)((elapsedMs % TileSpinnerPeriodMilliseconds) / TileSpinnerPeriodMilliseconds * 360d);
+            if (Visible && Owner.Visible)
+            {
+                foreach (var (kind, feedback) in _tileFeedback)
+                {
+                    if (feedback.Kind == TileFeedbackKind.Busy && _visibleTileViews.TryGetValue(kind, out var view) && !view.Spinner.IsDisposed)
+                        view.Spinner.SetAngle(_spinnerAngle);
+                }
+            }
+        }
+        else
+        {
+            _spinnerOriginTicks = 0;
+        }
+
+        if (_justDroppedKind is { } dropped && now >= _justDroppedUntilTicks)
+        {
+            _justDroppedKind = null;
+            if (_visibleTileViews.TryGetValue(dropped, out var view) && !view.Cell.IsDisposed)
+                view.SetJustDropped(false);
+        }
+
+        if (_tileFeedback.Count == 0 && _justDroppedKind is null)
+            _tileAnimTimer.Stop();
+    }
+
     private void ShowUnavailableTileStatus(OverviewTileKind kind)
         => ShowTileStatus(kind, L.T("Сейчас недоступно", "Currently unavailable", "当前不可用"), null);
 
     private void ShowTileStatus(OverviewTileKind kind, string text, Color? color = null)
     {
         _statusIsEditHint = false;
+        var feedbackKind = color == AppTheme.Danger ? TileFeedbackKind.Error : TileFeedbackKind.Warning;
+        SetTileTransientFeedback(kind, feedbackKind, text, color, TileOutcomeHoldMilliseconds);
         SetStatus(_statusLabel, $"{GetTileTitle(kind)} · {text}", color);
     }
 
     private void ShowTileApplied(OverviewTileKind kind)
     {
         _statusIsEditHint = false;
-        if (_statusLabel is StatusLine line)
-            line.ShowTransient($"{GetTileTitle(kind)} · {L.T("Применено", "Applied", "已应用")}", AppTheme.Accent);
-        else
-            SetApplied(_statusLabel);
+        SetTileTransientFeedback(
+            kind,
+            TileFeedbackKind.Applied,
+            L.T("✓ Применено", "✓ Applied", "✓ 已应用"),
+            AppTheme.Accent,
+            TileAppliedHoldMilliseconds);
+        if (_busyTiles.Count <= 1)
+            SetStatus(_statusLabel, null);
     }
 
     private void ShowHardwareOutcome(Label statusLabel, OverviewTileKind kind, HardwareApplyOutcome outcome, string? error)
@@ -1909,7 +2236,7 @@ internal sealed class OverviewPage : ControlPanelPage
 
         _busyTiles.Add(kind);
         _batterySwitchBusy = true;
-        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        BeginTileBusy(kind);
         try
         {
             var next = OverviewTileLayout.NextBatteryMode(_state.BatteryMode);
@@ -1921,7 +2248,7 @@ internal sealed class OverviewPage : ControlPanelPage
         finally
         {
             _batterySwitchBusy = false;
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
                 RefreshState();
         }
@@ -1956,7 +2283,7 @@ internal sealed class OverviewPage : ControlPanelPage
 
         _busyTiles.Add(kind);
         _batterySwitchBusy = true;
-        SetBusy(statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        BeginTileBusy(kind);
         try
         {
             var result = await PerformanceApplyService.ApplyPerformanceAsync(
@@ -1968,7 +2295,7 @@ internal sealed class OverviewPage : ControlPanelPage
         finally
         {
             _batterySwitchBusy = false;
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
                 RefreshState();
         }
@@ -2009,7 +2336,7 @@ internal sealed class OverviewPage : ControlPanelPage
 
         _busyTiles.Add(kind);
         _backlightSwitchBusy = true;
-        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        BeginTileBusy(kind);
         try
         {
             var next = OverviewTileLayout.NextBacklightLevel(_state.Backlight);
@@ -2021,7 +2348,7 @@ internal sealed class OverviewPage : ControlPanelPage
         finally
         {
             _backlightSwitchBusy = false;
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
                 RefreshState();
         }
@@ -2039,7 +2366,7 @@ internal sealed class OverviewPage : ControlPanelPage
             return;
 
         _busyTiles.Add(OverviewTileKind.RefreshRate);
-        SetBusy(statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        BeginTileBusy(OverviewTileKind.RefreshRate);
         try
         {
             var (outcome, _, _) = await Owner.CycleRefreshRateAsync();
@@ -2077,7 +2404,7 @@ internal sealed class OverviewPage : ControlPanelPage
         }
         finally
         {
-            _busyTiles.Remove(OverviewTileKind.RefreshRate);
+            FinishTileBusy(OverviewTileKind.RefreshRate);
             if (!IsDisposed)
                 RefreshState();
         }
@@ -2104,7 +2431,7 @@ internal sealed class OverviewPage : ControlPanelPage
         }
         finally
         {
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
                 RefreshState();
         }
@@ -2122,7 +2449,7 @@ internal sealed class OverviewPage : ControlPanelPage
 
         _busyTiles.Add(kind);
         _eyeCareBusy = true;
-        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        BeginTileBusy(kind);
         try
         {
             var r = await apply();
@@ -2144,7 +2471,7 @@ internal sealed class OverviewPage : ControlPanelPage
         finally
         {
             _eyeCareBusy = false;
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
                 RefreshState();
         }
@@ -2179,7 +2506,7 @@ internal sealed class OverviewPage : ControlPanelPage
         }
         finally
         {
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
                 RefreshState();
         }
@@ -2198,7 +2525,7 @@ internal sealed class OverviewPage : ControlPanelPage
 
         _busyTiles.Add(kind);
         _backlightSwitchBusy = true;
-        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        BeginTileBusy(kind);
         try
         {
             var (outcome, error) = await Owner.BacklightSchedule.SetEnabledInlineAsync(!HardwareSettings.BacklightScheduleEnabled);
@@ -2209,7 +2536,7 @@ internal sealed class OverviewPage : ControlPanelPage
         finally
         {
             _backlightSwitchBusy = false;
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
                 RefreshState();
         }
@@ -2222,7 +2549,7 @@ internal sealed class OverviewPage : ControlPanelPage
             return;
 
         _busyTiles.Add(kind);
-        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        BeginTileBusy(kind);
         try
         {
             var next = OverviewTileLayout.NextFnLockMode(_state.FnLock);
@@ -2234,7 +2561,7 @@ internal sealed class OverviewPage : ControlPanelPage
         }
         finally
         {
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
                 RefreshState();
         }
@@ -2261,7 +2588,7 @@ internal sealed class OverviewPage : ControlPanelPage
 
         _busyTiles.Add(kind);
         _batterySwitchBusy = true;
-        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        BeginTileBusy(kind);
         try
         {
             var target = !current;
@@ -2273,7 +2600,7 @@ internal sealed class OverviewPage : ControlPanelPage
         finally
         {
             _batterySwitchBusy = false;
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
                 RefreshState();
         }
@@ -2287,7 +2614,7 @@ internal sealed class OverviewPage : ControlPanelPage
 
         ++_callNoiseQueryGen;
         _busyTiles.Add(kind);
-        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        BeginTileBusy(kind);
         try
         {
             bool target;
@@ -2328,7 +2655,7 @@ internal sealed class OverviewPage : ControlPanelPage
         }
         finally
         {
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
             {
                 await RunCacheRefreshSafeAsync(RefreshCallNoiseCacheAsync, true);
@@ -2359,7 +2686,7 @@ internal sealed class OverviewPage : ControlPanelPage
         }
         finally
         {
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
                 RefreshState();
         }
@@ -2380,7 +2707,7 @@ internal sealed class OverviewPage : ControlPanelPage
 
         ++_touchscreenQueryGen;
         _busyTiles.Add(kind);
-        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        BeginTileBusy(kind);
         try
         {
             var off = on;
@@ -2400,7 +2727,7 @@ internal sealed class OverviewPage : ControlPanelPage
         }
         finally
         {
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
             {
                 await RunCacheRefreshSafeAsync(RefreshTouchscreenCacheAsync, true);
@@ -2418,7 +2745,7 @@ internal sealed class OverviewPage : ControlPanelPage
             return;
 
         _busyTiles.Add(kind);
-        SetBusy(statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        BeginTileBusy(kind);
         try
         {
             // Keep RefreshRateSwitch as the user's persistent preference (DisplayPage DI-D3):
@@ -2473,7 +2800,7 @@ internal sealed class OverviewPage : ControlPanelPage
         }
         finally
         {
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
                 RefreshState();
         }
@@ -2490,7 +2817,7 @@ internal sealed class OverviewPage : ControlPanelPage
         }
         finally
         {
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
                 RefreshState();
         }
@@ -2509,7 +2836,7 @@ internal sealed class OverviewPage : ControlPanelPage
             return;
 
         _busyTiles.Add(kind);
-        SetBusy(statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        BeginTileBusy(kind);
         try
         {
             var on = HardwareSettings.GetTouchpadEdgeGesture(gesture) ?? true;
@@ -2520,7 +2847,7 @@ internal sealed class OverviewPage : ControlPanelPage
         }
         finally
         {
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
                 RefreshState();
         }
@@ -2532,7 +2859,7 @@ internal sealed class OverviewPage : ControlPanelPage
             return;
 
         _busyTiles.Add(kind);
-        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        BeginTileBusy(kind);
         try
         {
             var (outcome, error) = await apply();
@@ -2542,7 +2869,7 @@ internal sealed class OverviewPage : ControlPanelPage
         }
         finally
         {
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
                 RefreshState();
         }
@@ -2565,7 +2892,7 @@ internal sealed class OverviewPage : ControlPanelPage
         var generation = ++_speakerWriteGen;
         var previousPendingProfile = _pendingDtsProfile;
         var isDts = SpeakerEffectController.ActiveBackend == SpeakerBackendKind.DtsXUltra;
-        SetBusy(statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        BeginTileBusy(kind);
         try
         {
             var currentProfile = _speakerProfileCache;
@@ -2660,7 +2987,7 @@ internal sealed class OverviewPage : ControlPanelPage
         }
         finally
         {
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
                 await RunCacheRefreshSafeAsync(RefreshSpeakerCacheAsync, true);
         }
@@ -2674,7 +3001,7 @@ internal sealed class OverviewPage : ControlPanelPage
 
         ++_micQueryGen;
         _busyTiles.Add(kind);
-        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        BeginTileBusy(kind);
         try
         {
             var currentScene = _micSceneCache;
@@ -2712,7 +3039,7 @@ internal sealed class OverviewPage : ControlPanelPage
         }
         finally
         {
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
             {
                 await RunCacheRefreshSafeAsync(RefreshMicSceneCacheAsync, true);
@@ -2793,7 +3120,7 @@ internal sealed class OverviewPage : ControlPanelPage
 
         var writeGen = ++_micMuteQueryGen;
         _busyTiles.Add(kind);
-        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        BeginTileBusy(kind);
         try
         {
             var muted = await Task.Run(() => Owner.MicMute.Toggle());
@@ -2816,7 +3143,7 @@ internal sealed class OverviewPage : ControlPanelPage
         }
         finally
         {
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
             {
                 await RunCacheRefreshSafeAsync(RefreshMicMuteCacheAsync, true);
@@ -2838,7 +3165,7 @@ internal sealed class OverviewPage : ControlPanelPage
 
         var writeGen = ++_cameraQueryGen;
         _busyTiles.Add(kind);
-        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        BeginTileBusy(kind);
         try
         {
             var off = await Task.Run(() => Owner.CameraMute.Toggle());
@@ -2861,7 +3188,7 @@ internal sealed class OverviewPage : ControlPanelPage
         }
         finally
         {
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
             {
                 await RunCacheRefreshSafeAsync(RefreshCameraCacheAsync, true);
@@ -2915,7 +3242,7 @@ internal sealed class OverviewPage : ControlPanelPage
 
             _busyTiles.Add(kind);
             _batterySwitchBusy = true;
-            SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+            BeginTileBusy(kind);
             try
             {
                 var result = await PerformanceApplyService.ApplyPerformanceAsync(
@@ -2927,7 +3254,7 @@ internal sealed class OverviewPage : ControlPanelPage
             finally
             {
                 _batterySwitchBusy = false;
-                _busyTiles.Remove(kind);
+                FinishTileBusy(kind);
                 if (!IsDisposed)
                     RefreshState();
             }
@@ -2938,7 +3265,7 @@ internal sealed class OverviewPage : ControlPanelPage
         {
             _busyTiles.Add(kind);
             _batterySwitchBusy = true;
-            SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+            BeginTileBusy(kind);
             try
             {
                 var result = await PerformanceApplyService.ApplyPerformanceAsync(
@@ -2950,7 +3277,7 @@ internal sealed class OverviewPage : ControlPanelPage
             finally
             {
                 _batterySwitchBusy = false;
-                _busyTiles.Remove(kind);
+                FinishTileBusy(kind);
                 if (!IsDisposed)
                     RefreshState();
             }
@@ -2972,7 +3299,7 @@ internal sealed class OverviewPage : ControlPanelPage
         }
         finally
         {
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
                 RefreshState();
         }
@@ -3001,7 +3328,7 @@ internal sealed class OverviewPage : ControlPanelPage
 
         _busyTiles.Add(kind);
         _batterySwitchBusy = true;
-        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        BeginTileBusy(kind);
         try
         {
             var (outcome, error) = restore is { } restoreMode
@@ -3014,7 +3341,7 @@ internal sealed class OverviewPage : ControlPanelPage
         finally
         {
             _batterySwitchBusy = false;
-            _busyTiles.Remove(kind);
+            FinishTileBusy(kind);
             if (!IsDisposed)
                 RefreshState();
         }
@@ -3229,62 +3556,99 @@ internal sealed class OverviewPage : ControlPanelPage
             return;
         var client = _tileGrid.PointToClient(currentScreen);
         OverviewTileKind? hitKind = null;
+        var hitEdge = TileDropEdge.None;
         var hitFiller = false;
-        foreach (var (kind, view) in _visibleTileViews)
+        var sourceIndex = _visibleOrder.IndexOf(sourceKind);
+        for (var i = 0; i < _visibleOrder.Count; i++)
         {
-            if (view.Cell.Visible && view.Cell.Bounds.Contains(client))
+            var kind = _visibleOrder[i];
+            if (!_visibleTileViews.TryGetValue(kind, out var view) || !view.Cell.Visible || !view.Cell.Bounds.Contains(client))
+                continue;
+
+            var edge = client.X >= view.Cell.Left + view.Cell.Width / 2 ? TileDropEdge.Right : TileDropEdge.Left;
+            var destination = OverviewTileLayout.ComputeInsertDestination(sourceIndex, i, edge == TileDropEdge.Right);
+            if (sourceIndex >= 0 && destination != sourceIndex)
             {
                 hitKind = kind;
-                break;
+                hitEdge = edge;
+            }
+            break;
+        }
+        if (hitKind is null && sourceIndex >= 0 && sourceIndex != _visibleOrder.Count - 1)
+        {
+            foreach (var filler in _trailingFillers)
+            {
+                if (filler.Visible && filler.Bounds.Contains(client))
+                {
+                    hitFiller = true;
+                    break;
+                }
             }
         }
-        if (hitKind is null && _oddFiller is { Visible: true } filler && filler.Bounds.Contains(client))
-            hitFiller = true;
 
-        if (hitKind == sourceKind)
-            hitKind = null;
-        SetDragTarget(hitKind, hitFiller);
+        SetDragTarget(hitKind, hitEdge, hitFiller);
     }
 
-    private void SetDragTarget(OverviewTileKind? targetKind, bool targetFiller)
+    private void SetDragTarget(OverviewTileKind? targetKind, TileDropEdge targetEdge, bool targetFiller)
     {
-        if (_dragTargetKind == targetKind && _dragTargetFiller == targetFiller)
+        if (_dragTargetKind == targetKind && _dragTargetEdge == targetEdge && _dragTargetFiller == targetFiller)
             return;
 
         if (_dragTargetKind is { } oldKind && _visibleTileViews.TryGetValue(oldKind, out var oldView) && !oldView.Cell.IsDisposed)
-            oldView.SetDropHighlight(false);
-        if (_dragTargetFiller && _oddFiller is { IsDisposed: false } oldFiller)
+            oldView.SetDropEdge(TileDropEdge.None);
+        if (_dragTargetFiller && _trailingFillers.Count > 0 && !_trailingFillers[0].IsDisposed)
         {
             _dragTargetFiller = false;
-            oldFiller.Invalidate();
+            _trailingFillers[0].Invalidate();
         }
 
         _dragTargetKind = targetKind;
+        _dragTargetEdge = targetKind is null ? TileDropEdge.None : targetEdge;
         _dragTargetFiller = targetFiller;
         if (targetKind is { } newKind && _visibleTileViews.TryGetValue(newKind, out var newView) && !newView.Cell.IsDisposed)
-            newView.SetDropHighlight(true);
-        if (targetFiller && _oddFiller is { IsDisposed: false } newFiller)
-            newFiller.Invalidate();
+            newView.SetDropEdge(_dragTargetEdge);
+        if (targetFiller && _trailingFillers.Count > 0 && !_trailingFillers[0].IsDisposed)
+            _trailingFillers[0].Invalidate();
     }
 
     private void CompleteTileDrag(OverviewTileKind sourceKind)
     {
         var wasDragging = _isDragging;
         var targetKind = _dragTargetKind;
+        var targetEdge = _dragTargetEdge;
         var targetFiller = _dragTargetFiller;
         CancelTileDrag();
 
         if (!wasDragging || !_isEditing)
             return;
 
-        OverviewTileKind? resolvedTarget = targetKind;
-        if (resolvedTarget is null && targetFiller && _visibleOrder.Count > 0)
-            resolvedTarget = _visibleOrder[^1];
-        if (resolvedTarget is not { } destKind || destKind == sourceKind)
+        var sourceVisibleIndex = _visibleOrder.IndexOf(sourceKind);
+        if (sourceVisibleIndex < 0)
+            return;
+
+        int destVisibleIndex;
+        if (targetKind is { } hitKind)
+        {
+            var targetVisibleIndex = _visibleOrder.IndexOf(hitKind);
+            if (targetVisibleIndex < 0)
+                return;
+            destVisibleIndex = OverviewTileLayout.ComputeInsertDestination(
+                sourceVisibleIndex, targetVisibleIndex, targetEdge == TileDropEdge.Right);
+        }
+        else if (targetFiller && _visibleOrder.Count > 0)
+        {
+            destVisibleIndex = _visibleOrder.Count - 1;
+        }
+        else
+        {
+            return;
+        }
+
+        if (destVisibleIndex == sourceVisibleIndex)
             return;
 
         var fromRaw = IndexOfConfigured(sourceKind);
-        var toRaw = IndexOfConfigured(destKind);
+        var toRaw = IndexOfConfigured(_visibleOrder[destVisibleIndex]);
         if (fromRaw < 0 || toRaw < 0)
             return;
 
@@ -3293,12 +3657,18 @@ internal sealed class OverviewPage : ControlPanelPage
             return;
         _suppressEditHint = false;
         SetStatus(_statusLabel, null);
+        if (Motion.AnimationsEnabled)
+        {
+            _justDroppedKind = sourceKind;
+            _justDroppedUntilTicks = Stopwatch.GetTimestamp() + MsToTicks(TileDropFlashMilliseconds);
+        }
         ApplyConfiguredChange(next, focusKind: sourceKind);
+        EnsureTileAnimTimer();
     }
 
     private void CancelTileDrag()
     {
-        SetDragTarget(null, false);
+        SetDragTarget(null, TileDropEdge.None, false);
         _dragSourceKind = null;
         _isDragging = false;
     }
@@ -3349,6 +3719,10 @@ internal sealed class OverviewPage : ControlPanelPage
     {
         if (_isEditing == editing)
             return;
+        var hadFocus = _tileGrid.ContainsFocus;
+        var focusedKind = hadFocus ? FocusedTileKind() : null;
+        var focusedIndex = focusedKind is { } fk ? _visibleOrder.IndexOf(fk) : -1;
+        var savedScroll = new Point(-AutoScrollPosition.X, -AutoScrollPosition.Y);
         CancelTileDrag();
         _suppressNextBodyClick = false;
         _suppressEditHint = false;
@@ -3361,6 +3735,10 @@ internal sealed class OverviewPage : ControlPanelPage
         SetStatus(_statusLabel, null);
         RebuildVisibleGrid();
         RefreshEditControls();
+        if (savedScroll.X > 0 || savedScroll.Y > 0)
+            AutoScrollPosition = savedScroll;
+        if (hadFocus)
+            RestoreTileFocus(focusedKind, focusedIndex);
     }
 
     private void RefreshEditControls()
@@ -4091,7 +4469,21 @@ internal sealed class OverviewPage : ControlPanelPage
         => megabytes ? L.T(" МБ/с", " MB/s", " MB/s") : L.T(" КБ/с", " KB/s", " KB/s");
 
     private void OnOwnerResize(object? sender, EventArgs eventArgs)
-        => UpdateSystemSampling();
+    {
+        UpdateSystemSampling();
+        if (IsDisposed || _tileGrid.IsDisposed)
+            return;
+        var visibleCount = _configured.Count(IsTileSupported);
+        if (ComputeDesiredTileColumns(visibleCount) != _tileColumns)
+        {
+            var hadFocus = _tileGrid.ContainsFocus;
+            var focusedKind = hadFocus ? FocusedTileKind() : null;
+            var focusedIndex = focusedKind is { } fk ? _visibleOrder.IndexOf(fk) : -1;
+            RebuildVisibleGrid();
+            if (hadFocus)
+                RestoreTileFocus(focusedKind, focusedIndex);
+        }
+    }
 
     protected override void Dispose(bool disposing)
     {
@@ -4099,7 +4491,11 @@ internal sealed class OverviewPage : ControlPanelPage
         {
             CancelTileDrag();
             Owner.Resize -= OnOwnerResize;
+            if (_tilesCard is not null && !_tilesCard.IsDisposed)
+                _tilesCard.Resize -= OnOwnerResize;
             UnsubscribeServiceEvents();
+            _tileAnimTimer.Stop();
+            _tileAnimTimer.Dispose();
             _systemTimer.Dispose();
         }
         base.Dispose(disposing);

@@ -80,6 +80,7 @@ internal enum PanelIcon
     SelfTest,
     Copy,
     Close,
+    DragHandle,
 }
 
 /// <summary>
@@ -206,6 +207,7 @@ internal static class PanelIcons
             case PanelIcon.SelfTest: SelfTest(stroke, fill); break;
             case PanelIcon.Copy: Copy(stroke, fill); break;
             case PanelIcon.Close: Close(stroke, fill); break;
+            case PanelIcon.DragHandle: DragHandle(stroke, fill); break;
         }
     }
 
@@ -919,5 +921,15 @@ internal static class PanelIcons
     {
         Line(stroke, 4.0F, 4.0F, 12.0F, 12.0F);
         Line(stroke, 12.0F, 4.0F, 4.0F, 12.0F);
+    }
+
+    private static void DragHandle(GraphicsPath stroke, GraphicsPath fill)
+    {
+        Dot(fill, 5.8F, 4.2F, 0.9F);
+        Dot(fill, 10.2F, 4.2F, 0.9F);
+        Dot(fill, 5.8F, 8.0F, 0.9F);
+        Dot(fill, 10.2F, 8.0F, 0.9F);
+        Dot(fill, 5.8F, 11.8F, 0.9F);
+        Dot(fill, 10.2F, 11.8F, 0.9F);
     }
 }

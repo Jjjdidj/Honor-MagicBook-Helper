@@ -32,6 +32,50 @@ internal enum OverviewTileGroup
 internal static class OverviewTileLayout
 {
     internal const int MaxTiles = 8;
+    internal const int MinTileColumnWidth = 200;
+
+    internal static int ResolveColumnCount(
+        int tileCount,
+        int availableWidthPoints,
+        int minColumnWidthPoints = MinTileColumnWidth)
+    {
+        if (tileCount <= 1)
+            return 1;
+
+        var fit = Math.Max(1, availableWidthPoints / Math.Max(1, minColumnWidthPoints));
+        var desired = tileCount switch
+        {
+            <= 4 => 2,
+            <= 7 => 3,
+            _ => 4
+        };
+        return Math.Min(desired, fit);
+    }
+
+    internal static int? MoveFocusIndex(int index, int count, int columns, int rowDelta, int colDelta)
+    {
+        if (index < 0 || index >= count || columns <= 0)
+            return null;
+
+        var col = index % columns;
+        if (colDelta < 0)
+            return col > 0 ? index - 1 : null;
+        if (colDelta > 0)
+            return col + 1 < columns && index + 1 < count ? index + 1 : null;
+        if (rowDelta < 0)
+            return index - columns >= 0 ? index - columns : null;
+        if (rowDelta > 0)
+            return index + columns < count ? index + columns : null;
+        return null;
+    }
+
+    internal static int ComputeInsertDestination(int sourceVisibleIndex, int targetVisibleIndex, bool insertAfter)
+    {
+        var insertBefore = targetVisibleIndex + (insertAfter ? 1 : 0);
+        if (insertBefore == sourceVisibleIndex || insertBefore == sourceVisibleIndex + 1)
+            return sourceVisibleIndex;
+        return insertBefore > sourceVisibleIndex ? insertBefore - 1 : insertBefore;
+    }
 
     private static readonly Dictionary<string, OverviewTileKind> IdLookup = new(StringComparer.OrdinalIgnoreCase)
     {

@@ -9,6 +9,13 @@ namespace HonorMagicBookHelper;
 /// all. The tile stays the same panel; it only becomes focusable, answers Enter and Space,
 /// and draws a focus frame so the keyboard has something to show.
 /// </summary>
+internal enum TileDropEdge
+{
+    None,
+    Left,
+    Right
+}
+
 internal sealed class OverviewTile : Panel
 {
     /// <summary>What a click on the tile does; the keyboard path calls the same action.</summary>
@@ -19,20 +26,36 @@ internal sealed class OverviewTile : Panel
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Func<KeyEventArgs, bool>? KeyCommand { get; set; }
 
-    private bool _dropTarget;
+    private TileDropEdge _dropEdge;
+    private bool _justDropped;
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    internal bool DropTarget
+    internal TileDropEdge DropEdge
     {
-        get => _dropTarget;
+        get => _dropEdge;
         set
         {
-            if (_dropTarget == value)
+            if (_dropEdge == value)
                 return;
-            _dropTarget = value;
+            _dropEdge = value;
             Invalidate();
         }
     }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool JustDropped
+    {
+        get => _justDropped;
+        set
+        {
+            if (_justDropped == value)
+                return;
+            _justDropped = value;
+            Invalidate();
+        }
+    }
+
+    internal bool DropTarget => _dropEdge != TileDropEdge.None;
 
     internal OverviewTile()
     {
@@ -111,13 +134,23 @@ internal sealed class OverviewTile : Panel
         if (Width < 6 || Height < 6)
             return;
 
-        if (_dropTarget)
+        if (_dropEdge != TileDropEdge.None)
         {
-            // Draw top and bottom accent bars rather than a 4-sided outline: child labels and
-            // col-0 icons sit flush with the side edges, whereas top/bottom padding is always clear.
+            // Draw a vertical insertion line on the target edge so users see whether the
+            // dragged tile lands before or after the hovered tile.
             var stroke = Math.Max(2, FlatPaint.StrokeWidth(this) + 1);
+            var pad = Metrics.Scale(this, Metrics.Space4);
+            var lineHeight = Math.Max(4, Height - pad * 2);
+            var x = _dropEdge == TileDropEdge.Left ? 0 : Math.Max(0, Width - stroke);
             using var brush = new SolidBrush(AppTheme.Accent);
-            eventArgs.Graphics.FillRectangle(brush, 0, 0, Width, stroke);
+            eventArgs.Graphics.FillRectangle(brush, x, pad, stroke, lineHeight);
+            return;
+        }
+
+        if (_justDropped)
+        {
+            var stroke = Math.Max(2, FlatPaint.StrokeWidth(this));
+            using var brush = new SolidBrush(AppTheme.Accent);
             eventArgs.Graphics.FillRectangle(brush, 0, Math.Max(0, Height - stroke), Width, stroke);
             return;
         }

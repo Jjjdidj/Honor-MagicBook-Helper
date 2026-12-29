@@ -73,6 +73,7 @@ internal static class VerifyMain
         Run("Motion.NavPill", VerifyNavPillMotion);
         Run("NavItem.SelectionFade", VerifyNavSelectionFade);
         Run("Metrics.PanelDensity", VerifyPanelDensity);
+        Run("OverviewTileLayout.AdaptiveGrid", VerifyAdaptiveTileGrid);
         Run("DeviceState.BatteryPercent", VerifyBatteryPercent);
         Run("BatteryCapacityReader.ParseBatteryInformation", VerifyBatteryCapacityIoctl);
         Run("HardwareSensors.NormalizeFanRpm", VerifyFanRpmFilter);
@@ -5037,6 +5038,39 @@ internal static class VerifyMain
             "crossing lower threshold switches to compact");
         AssertEqual(Metrics.ResolvePanelDensity(551), PanelDensity.Compact, "initial midpoint below half is compact");
         AssertEqual(Metrics.ResolvePanelDensity(552), PanelDensity.Standard, "initial midpoint at half is standard");
+    }
+
+    private static void VerifyAdaptiveTileGrid()
+    {
+        AssertEqual(OverviewTileLayout.ResolveColumnCount(0, 800), 1, "zero tiles use 1 column");
+        AssertEqual(OverviewTileLayout.ResolveColumnCount(1, 800), 1, "single tile uses 1 column");
+        AssertEqual(OverviewTileLayout.ResolveColumnCount(2, 626), 2, "two tiles on wide float use 2 columns");
+        AssertEqual(OverviewTileLayout.ResolveColumnCount(4, 626), 2, "four tiles stay balanced in 2 columns");
+        AssertEqual(OverviewTileLayout.ResolveColumnCount(6, 486), 2, "six tiles on 620pt docked panel stay 2 columns");
+        AssertEqual(OverviewTileLayout.ResolveColumnCount(6, 626), 3, "six tiles on 760pt floating panel use 3x2");
+        AssertEqual(OverviewTileLayout.ResolveColumnCount(7, 626), 3, "seven tiles on wide float use 3 columns");
+        AssertEqual(OverviewTileLayout.ResolveColumnCount(8, 626), 3, "eight tiles on 760pt float cap at 3 columns");
+        AssertEqual(OverviewTileLayout.ResolveColumnCount(8, 820), 4, "eight tiles on ultra-wide float use 4 columns");
+        AssertEqual(OverviewTileLayout.ResolveColumnCount(6, 320), 1, "narrow width falls back to 1 column");
+
+        // 3-column focus movement on 5 tiles: [0,1,2 / 3,4]
+        AssertEqual(OverviewTileLayout.MoveFocusIndex(0, 5, 3, 0, -1), (int?)null, "left edge stops");
+        AssertEqual(OverviewTileLayout.MoveFocusIndex(0, 5, 3, 0, 1), (int?)1, "right moves inside row");
+        AssertEqual(OverviewTileLayout.MoveFocusIndex(2, 5, 3, 0, 1), (int?)null, "right edge of 3-col stops");
+        AssertEqual(OverviewTileLayout.MoveFocusIndex(3, 5, 3, 0, -1), (int?)null, "row-2 left edge stops");
+        AssertEqual(OverviewTileLayout.MoveFocusIndex(4, 5, 3, 0, 1), (int?)null, "last partial-row tile stops right");
+        AssertEqual(OverviewTileLayout.MoveFocusIndex(1, 5, 3, 1, 0), (int?)4, "down moves by column count");
+        AssertEqual(OverviewTileLayout.MoveFocusIndex(2, 5, 3, 1, 0), (int?)null, "down into empty slot stops");
+        AssertEqual(OverviewTileLayout.MoveFocusIndex(4, 5, 3, -1, 0), (int?)1, "up moves by column count");
+
+        // Insert edge destination rules
+        AssertEqual(OverviewTileLayout.ComputeInsertDestination(1, 1, false), 1, "same tile left is no-op");
+        AssertEqual(OverviewTileLayout.ComputeInsertDestination(1, 0, true), 1, "after previous tile is no-op");
+        AssertEqual(OverviewTileLayout.ComputeInsertDestination(1, 2, false), 1, "before next tile is no-op");
+        AssertEqual(OverviewTileLayout.ComputeInsertDestination(0, 2, false), 1, "drag 0 before 2 lands at 1");
+        AssertEqual(OverviewTileLayout.ComputeInsertDestination(0, 2, true), 2, "drag 0 after 2 lands at 2");
+        AssertEqual(OverviewTileLayout.ComputeInsertDestination(3, 1, false), 1, "drag 3 before 1 lands at 1");
+        AssertEqual(OverviewTileLayout.ComputeInsertDestination(3, 1, true), 2, "drag 3 after 1 lands at 2");
     }
 }
 '@
