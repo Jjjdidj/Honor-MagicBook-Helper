@@ -89,6 +89,9 @@ internal abstract class ControlPanelPage : Panel
     /// <summary>Re-reads the state without touching the per-action status lines.</summary>
     internal abstract void RefreshState();
 
+    /// <summary>Lets a page consume Escape (for example to leave an edit mode) before closing the panel.</summary>
+    internal virtual bool HandleEscape() => false;
+
     /// <summary>
     /// The page title and, when a caller passes one, a line under it.
     ///

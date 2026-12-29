@@ -241,7 +241,11 @@ internal sealed class BacklightScheduleService : IDisposable
         if (_disposed)
             return (HardwareApplyOutcome.Failed, null);
 
-        await _applyLock.WaitAsync();
+        if (!await _applyLock.WaitAsync(0))
+            return (HardwareApplyOutcome.Busy, L.T(
+                "Предыдущее изменение подсветки ещё выполняется.",
+                "The previous backlight change is still running.",
+                "上一项背光设置仍在应用中。"));
         try
         {
             if (_disposed)

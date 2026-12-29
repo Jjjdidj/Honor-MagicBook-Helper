@@ -43,7 +43,7 @@
 | Eye comfort | Eye comfort with 3 colour temperatures, e-book / comfort display, natural light, hourly schedule; detects HDR & auto colour management; BIOS factory colour profile recovery when missing | Panel, tray |
 | Touch | Press sensitivity, vibration strength, edge swipes for brightness/volume, two-finger panel gesture, corner press to minimise/close windows (closes only the current tab in tabbed browsers such as Edge and Chrome); dedicated touchscreen toggle | Panel, tray, F3 |
 | Audio & privacy keys | Five speaker profiles (Dynamic, Standard or Auto depending on the backend / Movie / Music / Game / Call), three microphone modes (Single / Group / Surroundings), call noise reduction; one-key mic & camera toggles | Panel, tray, F7 / F8 |
-| System status | CPU temp/load/power, fan speed, battery temp & charge/discharge power, memory, drive C free space, network speed, plus 4 quick-jump status tiles | Overview page, tray hover |
+| System status | CPU temp/load/power, fan speed, battery temp & charge/discharge power, memory, drive C free space, network speed, plus customizable shortcut tiles on the Overview page | Overview page, tray hover |
 | HONOR services | Stop or restore HONOR PC Manager background services and QiAnXin protection (risky actions ask for confirmation) | Panel, tray |
 | Drivers & BIOS | Look up BIOS and driver updates in HONOR's official catalogue, download with verification; export/import third-party driver backups | Drivers and BIOS window |
 | Utilities & settings | Hardware compatibility self-test, Windows dark/light mode & per-theme wallpaper, 3-language UI, notification cards, always-on-top, Updates & About, Uninstall cleanup | Settings page, tray |
@@ -51,6 +51,8 @@
 A feature only appears when your model supports it (for example, a model without a pressure-sensitive touchpad hides vibration settings). **Charge limit, keyboard backlight, and high performance mode** are the exception: they are always shown, and on unsupported models the BIOS rejects the change with the reason logged.
 
 **How to use**: Left-click the tray icon or press **F10** to toggle the control panel (**Esc** closes it). It opens centred above the taskbar or as a resizable floating window, with a top-right pin button for always-on-top and inline card status messages; right-click the tray icon for quick single toggles or hover for live sensor readings. The UI supports Simplified Chinese, English, and Russian, following Windows by default.
+
+The Quick access card on the Overview page shows four tiles by default: battery protection, keyboard backlight, refresh rate, and performance mode. Click a tile's body to switch or cycle its setting, or click the arrow button in its top-right corner to open the corresponding settings page. Click **Edit** in the card's top-right corner to drag tiles to reorder them, click a tile to move, replace, or remove it, press `Esc` to leave edit mode, add tiles (candidates appear according to your hardware's support, up to 8 tiles), remove hidden unavailable tiles that still occupy slots, or restore the defaults in one click. Clicking the refresh rate tile switches rates immediately and does not change the saved AC / battery rules for automatic switching, so the next switch between AC and battery still follows the saved rule.
 
 ## Getting started
 

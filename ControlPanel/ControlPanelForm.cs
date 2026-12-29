@@ -231,6 +231,8 @@ internal sealed class ControlPanelForm : Form
                 return;
 
             eventArgs.Handled = true;
+            if (_selected >= 0 && _pages[_selected]?.HandleEscape() == true)
+                return;
             Close();
         };
 

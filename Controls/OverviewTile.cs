@@ -15,6 +15,25 @@ internal sealed class OverviewTile : Panel
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Action? Activate { get; set; }
 
+    /// <summary>Optional pre-handler returning true when the key was consumed (e.g. edit-mode menu or arrow navigation).</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal Func<KeyEventArgs, bool>? KeyCommand { get; set; }
+
+    private bool _dropTarget;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool DropTarget
+    {
+        get => _dropTarget;
+        set
+        {
+            if (_dropTarget == value)
+                return;
+            _dropTarget = value;
+            Invalidate();
+        }
+    }
+
     internal OverviewTile()
     {
         SetStyle(
@@ -29,10 +48,18 @@ internal sealed class OverviewTile : Panel
     private bool _spaceHeld;
 
     protected override bool IsInputKey(Keys keyData)
-        => keyData is Keys.Enter or Keys.Space || base.IsInputKey(keyData);
+        => keyData is Keys.Enter or Keys.Space or Keys.Left or Keys.Right or Keys.Up or Keys.Down or Keys.Delete
+            || base.IsInputKey(keyData);
 
     protected override void OnKeyDown(KeyEventArgs eventArgs)
     {
+        if (KeyCommand is { } handler && handler(eventArgs))
+        {
+            eventArgs.Handled = true;
+            eventArgs.SuppressKeyPress = true;
+            return;
+        }
+
         if (eventArgs.KeyCode == Keys.Enter)
         {
             eventArgs.Handled = true;
@@ -81,13 +108,27 @@ internal sealed class OverviewTile : Panel
     protected override void OnPaint(PaintEventArgs eventArgs)
     {
         base.OnPaint(eventArgs);
-        if (!Focused || Width < 4 || Height < 4)
+        if (Width < 6 || Height < 6)
             return;
 
-        using var pen = new Pen(AppTheme.Accent)
+        if (_dropTarget)
         {
-            DashStyle = DashStyle.Dot
-        };
-        eventArgs.Graphics.DrawRectangle(pen, 1, 1, Width - 3, Height - 3);
+            // Draw top and bottom accent bars rather than a 4-sided outline: child labels and
+            // col-0 icons sit flush with the side edges, whereas top/bottom padding is always clear.
+            var stroke = Math.Max(2, FlatPaint.StrokeWidth(this) + 1);
+            using var brush = new SolidBrush(AppTheme.Accent);
+            eventArgs.Graphics.FillRectangle(brush, 0, 0, Width, stroke);
+            eventArgs.Graphics.FillRectangle(brush, 0, Math.Max(0, Height - stroke), Width, stroke);
+            return;
+        }
+
+        if (Focused)
+        {
+            using var pen = new Pen(AppTheme.Accent)
+            {
+                DashStyle = DashStyle.Dot
+            };
+            eventArgs.Graphics.DrawRectangle(pen, 1, 1, Width - 3, Height - 3);
+        }
     }
 }

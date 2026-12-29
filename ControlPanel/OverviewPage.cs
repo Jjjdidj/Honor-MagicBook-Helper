@@ -21,17 +21,15 @@ internal enum SensorHint
 }
 
 /// <summary>
-/// Overview: a strip of live sensor values and four tiles, each leading to its own page.
+/// Overview: a strip of live sensor values and customizable dual-action shortcut tiles.
 /// The values come from the same <see cref="DeviceState"/> as the tray tooltip, so
 /// there can be no discrepancy between the window and the icon. The operating-system
 /// values (load, memory, free space, network) come from <see cref="SystemSensors"/>, which
 /// is sampled while this page is on screen and not at all while it is not.
 ///
-/// The tiles are a 2×2 grid rather than four columns in a row. A quarter of the window
-/// is too narrow for a value with a caption and a meter: the sub-line wrapped into two
-/// lines and the tile grew taller than it was wide. Two columns leave room for the
-/// caption, the value, one line of context and the meter that shows where the value
-/// sits on its scale.
+/// Shortcut tiles fill a two-column grid row by row from <c>_configured</c>, hiding
+/// unsupported kinds without rewriting the persisted selection. Clicking the tile body
+/// switches or cycles the setting; the top-right button jumps to its settings page.
 /// </summary>
 internal sealed class OverviewPage : ControlPanelPage
 {
@@ -42,18 +40,15 @@ internal sealed class OverviewPage : ControlPanelPage
     // Rate-limits overview sensor refresh requests (the tray path passes force: true).
     private const int SensorRefreshRequestIntervalMilliseconds = 5_000;
 
-    private readonly Label _batteryValue;
-    private readonly Label _batterySub;
-    private readonly TileMeter _batteryMeter;
-    private readonly Label _backlightValue;
-    private readonly Label _backlightSub;
-    private readonly TileMeter _backlightMeter;
-    private readonly Label _displayValue;
-    private readonly Label _displaySub;
-    private readonly TileMeter _displayMeter;
-    private readonly Label _performanceValue;
-    private readonly Label _performanceSub;
-    private readonly TileMeter _performanceMeter;
+    private static readonly TimeSpan AsyncTileQueryMinInterval = TimeSpan.FromSeconds(2);
+
+    private static readonly EyeCareColorSpace[] AllColorSpaces =
+    [
+        EyeCareColorSpace.Native, EyeCareColorSpace.Srgb, EyeCareColorSpace.P3, EyeCareColorSpace.CinemaD65,
+        EyeCareColorSpace.CinemaDci, EyeCareColorSpace.Hdtv, EyeCareColorSpace.Sdtv, EyeCareColorSpace.Sdtv9300,
+        EyeCareColorSpace.SdtvPal, EyeCareColorSpace.GraphicDesign, EyeCareColorSpace.PhotographyPrinting,
+        EyeCareColorSpace.GamePro, EyeCareColorSpace.MagicP3, EyeCareColorSpace.MagicVivid
+    ];
 
     // Not readonly: the strip is built by BuildSensorCard, and a readonly field cannot be
     // assigned from a method the constructor calls.
@@ -87,12 +82,92 @@ internal sealed class OverviewPage : ControlPanelPage
     private readonly int _iconSize;
     private readonly int _captionTop;
     private readonly int _captionHeight;
+    private readonly int _buttonSize;
+    private readonly int _topButtonTop;
     private readonly int _valueTop;
     private readonly int _subTop;
     private readonly int _subHeight;
     private readonly int _meterTop;
     private readonly int _meterHeight;
     private readonly int _cellHeight;
+
+    // Shortcut tile grid and edit state.
+    private readonly Dictionary<OverviewTileKind, TileViewRefs> _visibleTileViews = new();
+    private readonly List<OverviewTileKind> _visibleOrder = new();
+    private IReadOnlyList<OverviewTileKind> _configured = Array.Empty<OverviewTileKind>();
+    private TableLayoutPanel _tileGrid = null!;
+    private Panel? _oddFiller;
+    private Label _emptyLabel = null!;
+    private Panel _editBar = null!;
+    private FlatActionButton _addTileButton = null!;
+    private FlatActionButton _resetTilesButton = null!;
+    private FlatActionButton _hiddenTilesButton = null!;
+    private FlatActionButton _editModeButton = null!;
+    private Label _statusLabel = null!;
+    private bool _isEditing;
+    private bool _statusIsEditHint;
+    private bool _suppressEditHint;
+
+    // Capture-based drag-and-drop reordering in edit mode (no OLE DoDragDrop).
+    private OverviewTileKind? _dragSourceKind;
+    private Point _dragStartScreen;
+    private bool _isDragging;
+    private OverviewTileKind? _dragTargetKind;
+    private bool _dragTargetFiller;
+    private bool _suppressNextBodyClick;
+
+    // Concurrency guards (all non-blocking, on the UI thread).
+    private readonly HashSet<OverviewTileKind> _busyTiles = new();
+    private bool _backlightSwitchBusy;
+    private bool _batterySwitchBusy;
+    private bool _eyeCareBusy;
+
+    // Display-mode facts refreshed only in RefreshState's single Query() block.
+    private bool _refreshRateSingleDisplay;
+    private bool _refreshRateAutoSupported;
+    private RefreshRateController.DisplayMode? _refreshDisplay;
+    private IReadOnlyList<uint> _refreshRates = Array.Empty<uint>();
+    private readonly bool _touchscreenSupported;
+
+    // Async state caches: written and read only on the UI thread.
+    private bool? _touchscreenEnabledCache;
+    private int _touchscreenQueryGen;
+    private DateTime _lastTouchscreenQueryUtc = DateTime.MinValue;
+
+    private AudioProfile? _speakerProfileCache;
+    private bool _speakerEverRead;
+    private int _speakerQueryGen;
+    private DateTime _lastSpeakerQueryUtc = DateTime.MinValue;
+
+    private MicrophoneScene? _micSceneCache;
+    private int _micQueryGen;
+    private DateTime _lastMicQueryUtc = DateTime.MinValue;
+
+    private bool? _callNoiseEnabledCache;
+    private int _callNoiseQueryGen;
+    private DateTime _lastCallNoiseQueryUtc = DateTime.MinValue;
+
+    // Late DTS write reconciliation (mirrors AudioPage's pending target tracking).
+    private AudioProfile? _pendingDtsProfile;
+    private int _pendingDtsGeneration;
+    private int _speakerWriteGen;
+
+    private sealed class TileViewRefs
+    {
+        internal OverviewTile Cell = null!;
+        internal Label Caption = null!;
+        internal Label Value = null!;
+        internal Label Sub = null!;
+        internal TileMeter Meter = null!;
+        internal PanelIconView IconView = null!;
+        internal FlatActionButton JumpButton = null!;
+        internal FlatActionButton RemoveButton = null!;
+        internal OverviewTileKind Kind;
+        internal int LeftInset;
+        internal int RightInset;
+        internal int TextLeft;
+        internal Action<bool> SetDropHighlight = _ => { };
+    }
 
     internal OverviewPage(ControlPanelForm owner) : base(owner)
     {
@@ -107,12 +182,32 @@ internal sealed class OverviewPage : ControlPanelPage
         // line is as high as the icon: otherwise the icon would reach into the value below.
         _captionHeight = Math.Max(legend, _iconSize);
         _captionTop = Owner.Scale(Metrics.TilePaddingTop);
-        _valueTop = _captionTop + _captionHeight + Owner.Scale(Metrics.Space2);
+        // Reserve vertical room for the top-right jump/remove icon button above the value row
+        // so the value always gets the full tile width at every DPI scale instead of shrinking
+        // by the button width + gutter.
+        _buttonSize = Owner.Scale(Metrics.OverviewJumpButtonSize);
+        _topButtonTop = Math.Max(Owner.Scale(Metrics.Space4), _captionTop + (_captionHeight - _buttonSize) / 2);
+        var topButtonBottom = _topButtonTop + _buttonSize;
+        _valueTop = Math.Max(
+            _captionTop + _captionHeight + Owner.Scale(Metrics.Space2),
+            topButtonBottom + Owner.Scale(Metrics.Space2));
         _subTop = _valueTop + AppTheme.ValueFont.Height + Owner.Scale(Metrics.Space2);
         _subHeight = legend + Owner.Scale(Metrics.Space2);
         _meterTop = _subTop + _subHeight + Owner.Scale(Metrics.TileMeterGap);
-        _meterHeight = Owner.Scale(Metrics.TileMeterHeight);
+        _meterHeight = Owner.Scale(Metrics.TileMeterControlHeight);
         _cellHeight = _meterTop + _meterHeight + Owner.Scale(Metrics.TilePaddingBottom);
+
+        // SetupAPI device-tree lookup runs once: built-in touchscreens are not hot-pluggable.
+        _touchscreenSupported = TouchscreenController.IsSupported();
+        try
+        {
+            _configured = OverviewTileLayout.ResolveConfigured(HardwareSettings.OverviewTilesRaw);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("Could not read configured overview tiles", exception);
+            _configured = OverviewTileLayout.ResolveConfigured(null);
+        }
 
         BuildSensorCard();
 
@@ -159,42 +254,103 @@ internal sealed class OverviewPage : ControlPanelPage
 
         Owner.Resize += OnOwnerResize;
 
-        var card = CreateSection(
+        var editText = L.T("Настроить", "Edit", "编辑");
+        var doneText = L.T("Готово", "Done", "完成");
+        _editModeButton = CreateActionButton(editText, Metrics.MinLabelWidth);
+        var editTextWidth = Math.Max(
+            TextRenderer.MeasureText(editText, _editModeButton.Font, new Size(int.MaxValue, 0), TextFormatFlags.NoPrefix).Width,
+            TextRenderer.MeasureText(doneText, _editModeButton.Font, new Size(int.MaxValue, 0), TextFormatFlags.NoPrefix).Width);
+        _editModeButton.Width = Math.Max(
+            Owner.Scale(Metrics.MinLabelWidth),
+            editTextWidth + Owner.Scale(Metrics.Space16 * 2));
+        _editModeButton.AccessibleName = editText;
+        _editModeButton.Click += (_, _) => RunGuarded(() => SetEditMode(!_isEditing));
+
+        var card = CreateSectionWithAction(
             L.T("Быстрый доступ", "Quick access", "快捷入口"),
             null,
-            out _,
-            PanelIcon.Overview);
-        var grid = new TableLayoutPanel
+            _editModeButton,
+            PanelIcon.Overview,
+            Owner.Scale(Metrics.Space4));
+        card.Margin = new Padding(card.Margin.Left, card.Margin.Top, card.Margin.Right, Owner.Scale(Metrics.OverviewSectionGap));
+
+        _tileGrid = new TableLayoutPanel
         {
             ColumnCount = 2,
-            RowCount = 2,
-            Height = _cellHeight * 2,
+            AutoSize = false,
             BackColor = AppTheme.Card,
             Margin = Padding.Empty
         };
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
-        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
+        _tileGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+        _tileGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
 
-        (_batteryValue, _batterySub, _batteryMeter) = AddTile(grid, 0, 0,
-            L.T("Батарея", "Battery", "电池"), PanelIcon.Battery, TileMeter.MeterKind.Range,
-            () => Owner.SelectPage(PanelPageKind.Power));
-        (_backlightValue, _backlightSub, _backlightMeter) = AddTile(grid, 1, 0,
-            L.T("Подсветка", "Backlight", "键盘背光"), PanelIcon.Backlight, TileMeter.MeterKind.Segments,
-            () => Owner.SelectPage(PanelPageKind.Keyboard));
-        (_displayValue, _displaySub, _displayMeter) = AddTile(grid, 0, 1,
-            L.T("Частота обновления", "Refresh rate", "刷新率"), PanelIcon.Display, TileMeter.MeterKind.Segments,
-            () => Owner.SelectPage(PanelPageKind.Display));
-        (_performanceValue, _performanceSub, _performanceMeter) = AddTile(grid, 1, 1,
-            L.T("Режим", "Mode", "性能模式"), PanelIcon.Bolt, TileMeter.MeterKind.Segments,
-            () => Owner.SelectPage(PanelPageKind.Power));
+        _emptyLabel = new Label
+        {
+            Font = AppTheme.LegendFont,
+            ForeColor = AppTheme.Muted,
+            BackColor = AppTheme.Card,
+            AutoSize = false,
+            AutoEllipsis = true,
+            Height = LineHeight(AppTheme.LegendFont),
+            Margin = new Padding(0, Owner.Scale(Metrics.Space8), 0, 0),
+            Text = L.T("Нет отображаемых плиток", "No tiles to show", "暂未显示快捷磁贴")
+        };
 
-        card.Controls.Add(grid);
+        _editBar = new Panel
+        {
+            AutoSize = false,
+            Height = Owner.Scale(Metrics.ActionButtonHeight),
+            BackColor = AppTheme.Card,
+            Margin = new Padding(0, Owner.Scale(Metrics.Space8), 0, 0)
+        };
+        _addTileButton = new FlatActionButton
+        {
+            Variant = ActionButtonVariant.Secondary,
+            Text = L.T("Добавить", "Add", "添加"),
+            AccessibleName = L.T("Добавить", "Add", "添加"),
+            Height = Owner.Scale(Metrics.ActionButtonHeight)
+        };
+        _resetTilesButton = new FlatActionButton
+        {
+            Variant = ActionButtonVariant.Secondary,
+            Text = L.T("Сбросить", "Restore defaults", "恢复默认"),
+            AccessibleName = L.T("Сбросить", "Restore defaults", "恢复默认"),
+            Height = Owner.Scale(Metrics.ActionButtonHeight)
+        };
+        _hiddenTilesButton = new FlatActionButton
+        {
+            Variant = ActionButtonVariant.Link,
+            Font = AppTheme.LegendFont,
+            BackColor = AppTheme.Card,
+            TextAlign = ContentAlignment.MiddleRight,
+            AutoSize = false,
+            Height = Owner.Scale(Metrics.ActionButtonHeight),
+            Visible = false
+        };
+        _addTileButton.Click += (_, _) => RunGuarded(ShowAddTileMenu);
+        _resetTilesButton.Click += (_, _) => RunGuarded(ConfirmResetToDefault);
+        _hiddenTilesButton.Click += (_, _) => RunGuarded(ShowHiddenTilesMenu);
+        _editBar.Controls.Add(_addTileButton);
+        _editBar.Controls.Add(_resetTilesButton);
+        _editBar.Controls.Add(_hiddenTilesButton);
+        _editBar.Resize += (_, _) => LayoutEditBar();
+
+        _statusLabel = CreateStatusLabel();
+        _statusLabel.BackColor = AppTheme.Card;
+        _statusLabel.Margin = new Padding(0, Owner.Scale(Metrics.Space4), 0, 0);
+
+        card.Controls.Add(_tileGrid);
+        card.Controls.Add(_emptyLabel);
+        card.Controls.Add(_editBar);
+        card.Controls.Add(_statusLabel);
         FitChildren(card);
 
         Owner.SlideCompleted += (_, _) => UpdateSystemSampling();
+
+        SubscribeServiceEvents();
         RefreshState();
+        RebuildVisibleGrid();
+        RefreshEditControls();
     }
 
     /// <summary>
@@ -206,12 +362,7 @@ internal sealed class OverviewPage : ControlPanelPage
     ///
     /// Two rows of three, one subject per cell: the processor with its temperature, load and
     /// package power, the fans, the battery with its temperature and power, then memory, the
-    /// system drive and the network. Four columns left about 90 points of text per cell and
-    /// cut off a pair of four-digit fan speeds and two network rates; three leave 120. The
-    /// load sits next to the temperature because the pair is what makes either number
-    /// meaningful - "62 °C" alone does not say whether the fan is spinning because of a load
-    /// or despite there being none - and the watts sit in the same cell for the same reason:
-    /// a temperature without the power behind it says nothing about the machine.
+    /// system drive and the network.
     /// </summary>
     private void BuildSensorCard()
     {
@@ -223,10 +374,7 @@ internal sealed class OverviewPage : ControlPanelPage
             out _sensorStale,
             out _sensorBindLink,
             PanelIcon.Activity);
-        // The dashes in the cells have a second possible reason: without the background
-        // task every privileged read is refused, and "sensors not refreshed" then describes
-        // a fault that is not there. The link says where to fix it and stops being shown
-        // as soon as the task is bound.
+        card.Margin = new Padding(card.Margin.Left, card.Margin.Top, card.Margin.Right, Owner.Scale(Metrics.OverviewSectionGap));
         _sensorBindLink.Text = SensorsNotAuthorized;
         _sensorBindLink.AccessibleName = SensorsNotAuthorized;
         _sensorBindLink.Click += (_, _) => Owner.OpenBackgroundAccess();
@@ -268,8 +416,6 @@ internal sealed class OverviewPage : ControlPanelPage
         _batterySensorValue = AddSensor(strip, 2, 0, L.T("Батарея", "Battery", "电池"), PanelIcon.Battery);
 
         _memoryValue = AddSensor(strip, 0, 2, L.T("Память", "Memory", "内存"), PanelIcon.Memory);
-        // The drive is named rather than described: "free space" alone does not say where,
-        // and the system volume is the only one the application has an opinion about.
         var systemRoot = Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\";
         var drive = systemRoot.TrimEnd('\\').TrimEnd(':');
         _diskValue = AddSensor(
@@ -331,136 +477,534 @@ internal sealed class OverviewPage : ControlPanelPage
         cell.Controls.Add(captionLabel);
         cell.Controls.Add(valueLabel);
         var rightPad = column < strip.ColumnCount - 1 ? Owner.Scale(Metrics.Space8) : 0;
-        cell.Resize += (_, _) =>
+        void LayoutSensorCell()
         {
-            iconView.Location = new Point(0, Math.Max(0, (cell.ClientSize.Height - iconSize) / 2));
+            var gap = Owner.Scale(Metrics.Space2);
+            var captionH = captionLabel.Height > 0 ? captionLabel.Height : AppTheme.LegendFont.Height;
+            var valueH = valueLabel.Height > 0 ? valueLabel.Height : AppTheme.ValueFont.Height;
+            var textBlockHeight = captionH + gap + valueH;
+            var textTop = Math.Max(0, (cell.ClientSize.Height - textBlockHeight) / 2);
+            var iconTop = Math.Max(0, (cell.ClientSize.Height - iconView.Height) / 2);
+            iconView.Top = iconTop;
+            captionLabel.Top = textTop;
+            valueLabel.Top = textTop + captionH + gap;
             var width = Math.Max(Owner.Scale(Metrics.MinLabelWidth), cell.ClientSize.Width - left - rightPad);
             captionLabel.Width = width;
             valueLabel.Width = width;
-        };
+        }
+        cell.Resize += (_, _) => LayoutSensorCell();
+        LayoutSensorCell();
 
         strip.Controls.Add(cell, column, row);
         return valueLabel;
     }
 
-    private (Label Value, Label Sub, TileMeter Meter) AddTile(
-        TableLayoutPanel grid, int column, int row, string caption, PanelIcon icon,
-        TileMeter.MeterKind kind, Action navigate)
+    private static string OnOffText(bool on) => on ? L.T("Включено", "On", "开") : L.T("Выключено", "Off", "关");
+
+    private static string GetTileTitle(OverviewTileKind kind) => kind switch
     {
-        // Manual layout instead of a nested table: rows with known heights are easier to
-        // keep in a fixed tile, while a table in AutoSize mode would clip the main value.
+        OverviewTileKind.Battery => L.T("Батарея", "Battery", "电池"),
+        OverviewTileKind.Backlight => L.T("Подсветка", "Backlight", "键盘背光"),
+        OverviewTileKind.RefreshRate => L.T("Частота обновления", "Refresh rate", "刷新率"),
+        OverviewTileKind.Performance => L.T("Высокая производительность", "High performance", "性能模式"),
+        OverviewTileKind.KeepAwake => L.T("Не усыплять", "Keep awake", "保持亮屏"),
+        OverviewTileKind.EyeCare => L.T("Защита зрения", "Eye comfort", "护眼模式"),
+        OverviewTileKind.WinKeyLock => L.T("Блокировка клавиши Windows", "Windows key lock", "Win 键锁"),
+        OverviewTileKind.BacklightSchedule => L.T("Расписание подсветки", "Backlight schedule", "背光定时"),
+        OverviewTileKind.FnLock => L.T("Режим Fn", "Fn mode", "Fn 锁"),
+        OverviewTileKind.LidOpenPowerOn => L.T("При открытии крышки", "On lid open", "开盖开机"),
+        OverviewTileKind.CallNoiseReduction => L.T("Шумоподавление звонков", "Call noise reduction", "通话降噪"),
+        OverviewTileKind.ExternalBrightness => L.T("Яркость мониторов", "External brightness", "外接亮度同步"),
+        OverviewTileKind.ColorMode => L.T("Цветовой режим", "Colour mode", "色彩模式"),
+        OverviewTileKind.Touchscreen => L.T("Сенсорный экран", "Touchscreen", "触摸屏"),
+        OverviewTileKind.EyeCareColorMode => L.T("Режимы экрана", "Screen modes", "显示模式"),
+        OverviewTileKind.NaturalLight => L.T("Природный свет", "Natural light", "类自然光护眼"),
+        OverviewTileKind.RefreshRateAutoSwitch => L.T("Следовать за питанием", "Follow the power source", "随电源自动切换"),
+        OverviewTileKind.FunctionHotkeys => L.T("Обрабатывать горячие клавиши", "Handle hardware shortcuts", "响应硬件快捷键"),
+        OverviewTileKind.LowChargerAlert => L.T("Предупреждение о зарядке", "Weak charger alert", "充电器功率不足时提醒"),
+        OverviewTileKind.LowBatteryAlert => L.T("Низкий заряд", "Low battery alert", "低电量提醒"),
+        OverviewTileKind.Notifications => L.T("Карточки уведомлений", "Notification cards", "通知卡片"),
+        OverviewTileKind.TouchpadGestureBrightness => L.T("Левый край меняет яркость", "Left edge adjusts brightness", "左侧边缘调亮度"),
+        OverviewTileKind.TouchpadGestureVolume => L.T("Правый край меняет громкость", "Right edge adjusts volume", "右侧边缘调音量"),
+        OverviewTileKind.TouchpadGestureControlCenter => L.T("Правый край открывает панель", "Right edge opens the panel", "右侧边缘打开面板"),
+        OverviewTileKind.TouchpadGestureWindowCorners => L.T("Углы закрывают или сворачивают", "Corners close or minimize", "角落关闭或最小化"),
+        OverviewTileKind.TouchpadPressure => L.T("Чувствительность нажатия", "Press sensitivity", "按压灵敏度"),
+        OverviewTileKind.TouchpadHaptics => L.T("Сила вибрации", "Vibration strength", "振动强度"),
+        OverviewTileKind.AutoStart => L.T("Запускать вместе с Windows", "Start with Windows", "开机自启动"),
+        OverviewTileKind.WindowTopMost => L.T("Окно поверх остальных", "Window above others", "窗口置顶"),
+        OverviewTileKind.SpeakerProfile => L.T("Воспроизведение", "Speaker playback", "扬声器播放效果"),
+        OverviewTileKind.MicScene => L.T("Микрофон", "Microphone", "麦克风拾音"),
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
+    };
+
+    private static PanelIcon GetTileIcon(OverviewTileKind kind) => kind switch
+    {
+        OverviewTileKind.Battery => PanelIcon.Battery,
+        OverviewTileKind.Backlight => PanelIcon.Backlight,
+        OverviewTileKind.RefreshRate => PanelIcon.RefreshRate,
+        OverviewTileKind.Performance => PanelIcon.Bolt,
+        OverviewTileKind.KeepAwake => PanelIcon.Awake,
+        OverviewTileKind.EyeCare => PanelIcon.Eye,
+        OverviewTileKind.WinKeyLock => PanelIcon.WinKey,
+        OverviewTileKind.BacklightSchedule => PanelIcon.Calendar,
+        OverviewTileKind.FnLock => PanelIcon.FnLock,
+        OverviewTileKind.LidOpenPowerOn => PanelIcon.Power,
+        OverviewTileKind.CallNoiseReduction => PanelIcon.Microphone,
+        OverviewTileKind.ExternalBrightness => PanelIcon.Sun,
+        OverviewTileKind.ColorMode => PanelIcon.Palette,
+        OverviewTileKind.Touchscreen => PanelIcon.Touchscreen,
+        OverviewTileKind.EyeCareColorMode => PanelIcon.Eye,
+        OverviewTileKind.NaturalLight => PanelIcon.Moon,
+        OverviewTileKind.RefreshRateAutoSwitch => PanelIcon.RefreshRate,
+        OverviewTileKind.FunctionHotkeys => PanelIcon.Keyboard,
+        OverviewTileKind.LowChargerAlert => PanelIcon.Plug,
+        OverviewTileKind.LowBatteryAlert => PanelIcon.Battery,
+        OverviewTileKind.Notifications => PanelIcon.Notifications,
+        OverviewTileKind.TouchpadGestureBrightness => PanelIcon.Sun,
+        OverviewTileKind.TouchpadGestureVolume => PanelIcon.Speaker,
+        OverviewTileKind.TouchpadGestureControlCenter => PanelIcon.ControlCenter,
+        OverviewTileKind.TouchpadGestureWindowCorners => PanelIcon.WindowCorner,
+        OverviewTileKind.TouchpadPressure => PanelIcon.Pressure,
+        OverviewTileKind.TouchpadHaptics => PanelIcon.Haptics,
+        OverviewTileKind.AutoStart => PanelIcon.Gear,
+        OverviewTileKind.WindowTopMost => PanelIcon.PinTop,
+        OverviewTileKind.SpeakerProfile => PanelIcon.Speaker,
+        OverviewTileKind.MicScene => PanelIcon.Microphone,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
+    };
+
+    private static string GetGroupTitle(OverviewTileGroup group) => group switch
+    {
+        OverviewTileGroup.BatteryAndPower => L.T("Питание и батарея", "Power & battery", "电池与电源"),
+        OverviewTileGroup.DisplayAndEyeCare => L.T("Экран и зрение", "Display & eye care", "显示与护眼"),
+        OverviewTileGroup.KeyboardAndKeys => L.T("Клавиатура и клавиши", "Keyboard & keys", "键盘与快捷键"),
+        OverviewTileGroup.TouchAndGestures => L.T("Касание и жесты", "Touch & gestures", "触控与手势"),
+        OverviewTileGroup.AudioAndSystem => L.T("Звук и система", "Audio & system", "音频与系统"),
+        _ => throw new ArgumentOutOfRangeException(nameof(group), group, null)
+    };
+
+    private static TouchpadEdgeGesture EdgeGestureOf(OverviewTileKind kind) => kind switch
+    {
+        OverviewTileKind.TouchpadGestureBrightness => TouchpadEdgeGesture.Brightness,
+        OverviewTileKind.TouchpadGestureVolume => TouchpadEdgeGesture.Volume,
+        OverviewTileKind.TouchpadGestureControlCenter => TouchpadEdgeGesture.ControlCenter,
+        OverviewTileKind.TouchpadGestureWindowCorners => TouchpadEdgeGesture.WindowCorners,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null)
+    };
+
+    private bool IsTileSupported(OverviewTileKind kind) => kind switch
+    {
+        OverviewTileKind.Battery
+            or OverviewTileKind.Backlight
+            or OverviewTileKind.RefreshRate
+            or OverviewTileKind.Performance
+            or OverviewTileKind.KeepAwake
+            or OverviewTileKind.EyeCare
+            or OverviewTileKind.WinKeyLock
+            or OverviewTileKind.BacklightSchedule
+            or OverviewTileKind.NaturalLight
+            or OverviewTileKind.FunctionHotkeys
+            or OverviewTileKind.LowChargerAlert
+            or OverviewTileKind.LowBatteryAlert
+            or OverviewTileKind.Notifications
+            or OverviewTileKind.AutoStart
+            or OverviewTileKind.WindowTopMost => true,
+        OverviewTileKind.FnLock => FnLockController.IsSupported(),
+        OverviewTileKind.LidOpenPowerOn => LidOpenPowerOnController.IsSupported(),
+        OverviewTileKind.CallNoiseReduction => CallNoiseReductionController.IsAvailableCached,
+        OverviewTileKind.ExternalBrightness => Owner.ExternalBrightness.HasExternalMonitors,
+        OverviewTileKind.ColorMode => OverviewTileLayout.IsColorModeSupported(
+            ColorModeController.IsSupported(),
+            ColorModeController.IsColorSpaceAvailable()),
+        OverviewTileKind.EyeCareColorMode => OverviewTileLayout.IsEyeCareColorModeSupported(
+            PixelTransformation.IsAvailable()),
+        OverviewTileKind.Touchscreen => _touchscreenSupported,
+        OverviewTileKind.RefreshRateAutoSwitch => _refreshRateAutoSupported,
+        OverviewTileKind.TouchpadGestureBrightness
+            or OverviewTileKind.TouchpadGestureVolume
+            or OverviewTileKind.TouchpadGestureControlCenter
+            or OverviewTileKind.TouchpadGestureWindowCorners => OverviewTileLayout.IsGestureTileSupported(
+            TouchpadHapticsController.IsSupported(),
+            TouchpadVendorLink.IsGestureSupported(EdgeGestureOf(kind))),
+        OverviewTileKind.TouchpadPressure
+            or OverviewTileKind.TouchpadHaptics => TouchpadHapticsController.IsSupported(),
+        OverviewTileKind.SpeakerProfile => SpeakerEffectController.IsAvailable,
+        OverviewTileKind.MicScene => MicrophoneSceneController.IsAvailableCached,
+        _ => false
+    };
+
+    private static List<EyeCareColorSpace> AvailableColorSpaces()
+        => AllColorSpaces.Where(ColorModeController.IsModeAvailable).ToList();
+
+    private void RebuildVisibleGrid()
+    {
+        if (IsDisposed || _tileGrid.IsDisposed)
+            return;
+
+        CancelTileDrag();
+        var previousVisible = new HashSet<OverviewTileKind>(_visibleOrder);
+        var old = _visibleTileViews.Values.ToList();
+        _visibleTileViews.Clear();
+        _visibleOrder.Clear();
+        _tileGrid.Controls.Clear();
+        foreach (var view in old)
+            view.Cell.Dispose();
+        _oddFiller?.Dispose();
+        _oddFiller = null;
+
+        var visibleKinds = _configured.Where(IsTileSupported).ToList();
+        var rows = Math.Max(1, (visibleKinds.Count + 1) / 2);
+        _tileGrid.RowCount = rows;
+        _tileGrid.RowStyles.Clear();
+        for (var row = 0; row < rows; row++)
+            _tileGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, _cellHeight));
+
+        _tileGrid.Height = rows * _cellHeight;
+        _tileGrid.Visible = visibleKinds.Count > 0;
+        _emptyLabel.Visible = visibleKinds.Count == 0;
+        if (visibleKinds.Count == 0)
+            _emptyLabel.Text = GetEmptyLabelText();
+        _editBar.Visible = _isEditing;
+
+        for (var index = 0; index < visibleKinds.Count; index++)
+        {
+            var kind = visibleKinds[index];
+            var view = CreateTileView(_tileGrid, kind, index);
+            _tileGrid.Controls.Add(view.Cell, index % 2, index / 2);
+            _visibleTileViews[kind] = view;
+            _visibleOrder.Add(kind);
+            UpdateTileChrome(view);
+            RefreshVisibleTileValuesOnly(kind);
+        }
+
+        // Complete the trailing crosshair border on odd tile counts (3, 5, 7) so the
+        // middle vertical line and bottom horizontal divider do not stop halfway.
+        if (visibleKinds.Count > 1 && visibleKinds.Count % 2 == 1)
+        {
+            var filler = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = AppTheme.Card,
+                Margin = Padding.Empty
+            };
+            filler.Paint += (_, paint) =>
+            {
+                using var pen = new Pen(AppTheme.Separator);
+                paint.Graphics.DrawLine(pen, 0, 0, 0, filler.Height);
+                paint.Graphics.DrawLine(pen, 0, 0, filler.Width, 0);
+                if (_dragTargetFiller && filler.Width >= 6 && filler.Height >= 6)
+                {
+                    var stroke = Math.Max(2, FlatPaint.StrokeWidth(filler) + 1);
+                    using var accent = new SolidBrush(AppTheme.Accent);
+                    paint.Graphics.FillRectangle(accent, 0, 0, filler.Width, stroke);
+                    paint.Graphics.FillRectangle(accent, 0, Math.Max(0, filler.Height - stroke), filler.Width, stroke);
+                }
+            };
+            _oddFiller = filler;
+            _tileGrid.Controls.Add(filler, 1, rows - 1);
+        }
+
+        if (previousVisible.Contains(OverviewTileKind.Touchscreen)
+            && !_visibleTileViews.ContainsKey(OverviewTileKind.Touchscreen))
+        {
+            _touchscreenEnabledCache = null;
+            ++_touchscreenQueryGen;
+        }
+
+        RefreshNewlyVisibleAsyncTiles(previousVisible);
+    }
+
+    private void RefreshNewlyVisibleAsyncTiles(HashSet<OverviewTileKind> previousVisible)
+    {
+        if (IsDisposed)
+            return;
+
+        foreach (var kind in _visibleOrder.ToArray())
+        {
+            if (previousVisible.Contains(kind))
+                continue;
+
+            switch (kind)
+            {
+                case OverviewTileKind.Touchscreen:
+                    _ = RunCacheRefreshSafeAsync(RefreshTouchscreenCacheAsync, true);
+                    break;
+                case OverviewTileKind.SpeakerProfile:
+                    _ = RunCacheRefreshSafeAsync(RefreshSpeakerCacheAsync, true);
+                    break;
+                case OverviewTileKind.MicScene:
+                    _ = RunCacheRefreshSafeAsync(RefreshMicSceneCacheAsync, true);
+                    break;
+                case OverviewTileKind.CallNoiseReduction:
+                    _ = RunCacheRefreshSafeAsync(RefreshCallNoiseCacheAsync, true);
+                    break;
+            }
+        }
+    }
+
+    private void UpdateTileChrome(TileViewRefs view)
+    {
+        view.RemoveButton.Visible = _isEditing;
+        view.Meter.Visible = !_isEditing;
+        view.JumpButton.Visible = !_isEditing && Owner.PageIndex(OverviewTileLayout.GetJumpPage(view.Kind)) >= 0;
+        LayoutCaptionAndTopButtons(view);
+
+        var cursor = _isEditing ? Cursors.SizeAll : Cursors.Hand;
+        view.Cell.Cursor = cursor;
+        view.Caption.Cursor = cursor;
+        view.Value.Cursor = cursor;
+        view.Sub.Cursor = cursor;
+        view.Meter.Cursor = cursor;
+        view.IconView.Cursor = cursor;
+    }
+
+    private void LayoutCaptionAndTopButtons(TileViewRefs view)
+    {
+        var cell = view.Cell;
+        var textLeft = view.TextLeft;
+        var contentRight = Math.Max(textLeft, cell.ClientSize.Width - view.RightInset);
+
+        var bx = Math.Max(textLeft, cell.ClientSize.Width - view.RightInset - view.JumpButton.Width);
+        view.JumpButton.SetBounds(bx, _topButtonTop, view.JumpButton.Width, view.JumpButton.Height);
+        view.RemoveButton.SetBounds(bx, _topButtonTop, view.RemoveButton.Width, view.RemoveButton.Height);
+
+        var topBtn = view.JumpButton.Visible ? view.JumpButton : (view.RemoveButton.Visible ? view.RemoveButton : null);
+        var gutter = Owner.Scale(Metrics.Space4);
+        // Any label sharing a horizontal band with the top-right button must stop before it,
+        // otherwise it stretches beneath the button, paints over its background and steals clicks.
+        int WidthBesideTopButton(int rowTop, int rowHeight, int rowLeft)
+        {
+            var overlaps = topBtn is not null && rowTop < topBtn.Bottom && rowTop + rowHeight > topBtn.Top;
+            var right = overlaps ? Math.Max(rowLeft, topBtn!.Left - gutter) : contentRight;
+            return Math.Max(0, right - rowLeft);
+        }
+
+        view.Caption.Width = WidthBesideTopButton(view.Caption.Top, view.Caption.Height, view.Caption.Left);
+        view.Value.Width = WidthBesideTopButton(view.Value.Top, view.Value.Height, view.Value.Left);
+        view.Sub.Width = WidthBesideTopButton(view.Sub.Top, view.Sub.Height, view.Sub.Left);
+        view.Meter.Width = WidthBesideTopButton(view.Meter.Top, view.Meter.Height, view.Meter.Left);
+    }
+
+    private TileViewRefs CreateTileView(TableLayoutPanel grid, OverviewTileKind kind, int index)
+    {
+        var capturedKind = kind;
+        var column = index % 2;
+        var row = index / 2;
+        var caption = GetTileTitle(capturedKind);
+        var normal = AppTheme.Card;
+        var hovered = AppTheme.Surface;
+        var pressed = AppTheme.Pressed(AppTheme.Surface);
+
         var cell = new OverviewTile
         {
             Dock = DockStyle.Fill,
-            BackColor = AppTheme.Card,
+            BackColor = normal,
             Margin = Padding.Empty,
-            Activate = navigate,
-            AccessibleName = caption
+            AccessibleName = caption,
+            AccessibleRole = AccessibleRole.PushButton,
+            Cursor = _isEditing ? Cursors.Default : Cursors.Hand
         };
 
-        var parts = new List<Control> { cell };
-
-        // The icon shares the caption line: the value below keeps the full width of the tile.
-        // Column 0 stays flush with the card's left edge and stops before the centre hairline;
-        // column 1 starts after the same inset so adjacent tile meters never visually fuse.
         var leftInset = column > 0 ? Owner.Scale(Metrics.TileColumnInset) : 0;
         var rightInset = column == 0 ? Owner.Scale(Metrics.TileColumnInset) : 0;
         var textLeft = leftInset + Owner.Scale(Metrics.CardTextLeft);
-        var iconView = new PanelIconView(icon)
+
+        var iconView = new PanelIconView(GetTileIcon(capturedKind))
         {
             Size = new Size(_iconSize, _iconSize),
             Location = new Point(leftInset, _captionTop + Math.Max(0, (_captionHeight - _iconSize) / 2)),
             ForeColor = AppTheme.Muted,
-            BackColor = AppTheme.Card,
+            BackColor = normal,
             Margin = Padding.Empty
         };
-        cell.Controls.Add(iconView);
-        parts.Add(iconView);
-
         var captionLabel = new Label
         {
             Text = caption,
             Font = AppTheme.LegendFont,
             ForeColor = AppTheme.Muted,
-            AutoSize = true,
-            Location = new Point(textLeft, _captionTop)
+            BackColor = normal,
+            AutoSize = false,
+            AutoEllipsis = true,
+            Height = _captionHeight,
+            Location = new Point(textLeft, _captionTop),
+            Margin = Padding.Empty
         };
         var valueLabel = new FadingLabel
         {
             Text = "—",
             Font = AppTheme.ValueFont,
             ForeColor = AppTheme.Foreground,
-            AutoSize = true,
-            Location = new Point(textLeft, _valueTop)
+            BackColor = normal,
+            AutoSize = false,
+            AutoEllipsis = true,
+            Height = AppTheme.ValueFont.Height,
+            Location = new Point(textLeft, _valueTop),
+            Margin = Padding.Empty
         };
         var subLabel = new FadingLabel
         {
             Text = string.Empty,
             Font = AppTheme.LegendFont,
             ForeColor = AppTheme.Muted,
+            BackColor = normal,
             AutoSize = false,
             Height = _subHeight,
             Location = new Point(textLeft, _subTop),
-            AutoEllipsis = true
+            AutoEllipsis = true,
+            Margin = Padding.Empty
         };
-        // Aligned with the tile's own icon edge while stopping clear of the centre divider.
-        var meter = new TileMeter(kind)
+        var meter = new TileMeter(capturedKind == OverviewTileKind.Battery
+            ? TileMeter.MeterKind.Range
+            : TileMeter.MeterKind.Segments)
         {
             Height = _meterHeight,
             Location = new Point(leftInset, _meterTop),
+            BackColor = normal,
             Margin = Padding.Empty
         };
 
-        // The chevron is the only sign that the whole tile is a button, and it costs
-        // nothing until the pointer is over it.
-        var chevron = new PanelIconView(PanelIcon.Chevron)
+        var buttonSize = _buttonSize;
+        var jumpButton = new FlatActionButton
         {
-            Size = new Size(_iconSize, _iconSize),
-            ForeColor = AppTheme.Muted,
-            BackColor = AppTheme.Card,
+            Variant = ActionButtonVariant.Icon,
+            Icon = PanelIcon.Chevron,
+            Text = string.Empty,
+            Size = new Size(buttonSize, buttonSize),
+            TabStop = true,
+            AccessibleRole = AccessibleRole.PushButton,
+            AccessibleName = caption,
+            BackColor = normal,
             Margin = Padding.Empty,
             Visible = false
         };
-        cell.Controls.Add(chevron);
-        parts.Add(chevron);
+        var removeButton = new FlatActionButton
+        {
+            Variant = ActionButtonVariant.Icon,
+            Icon = PanelIcon.Close,
+            Text = string.Empty,
+            Size = new Size(buttonSize, buttonSize),
+            TabStop = true,
+            AccessibleRole = AccessibleRole.PushButton,
+            AccessibleName = L.T("Убрать плитку", "Remove tile", "移除磁贴"),
+            BackColor = normal,
+            Margin = Padding.Empty,
+            Visible = false
+        };
 
+        cell.Controls.Add(iconView);
         cell.Controls.Add(captionLabel);
         cell.Controls.Add(valueLabel);
         cell.Controls.Add(subLabel);
         cell.Controls.Add(meter);
-        parts.Add(captionLabel);
-        parts.Add(valueLabel);
-        parts.Add(subLabel);
-        parts.Add(meter);
+        cell.Controls.Add(jumpButton);
+        cell.Controls.Add(removeButton);
+        // Controls[0] is topmost in WinForms: keep the top-right buttons above the labels.
+        jumpButton.BringToFront();
+        removeButton.BringToFront();
 
-        cell.Resize += (_, _) =>
+        var view = new TileViewRefs
         {
-            var contentRight = Math.Max(textLeft, cell.ClientSize.Width - rightInset);
-            subLabel.Width = Math.Max(Owner.Scale(Metrics.MinLabelWidth), contentRight - textLeft);
-            meter.Width = Math.Max(0, contentRight - leftInset);
-            chevron.SetBounds(
-                Math.Max(textLeft, contentRight - _iconSize),
-                _captionTop + Math.Max(0, (_captionHeight - _iconSize) / 2),
-                _iconSize,
-                _iconSize);
+            Cell = cell,
+            Caption = captionLabel,
+            Value = valueLabel,
+            Sub = subLabel,
+            Meter = meter,
+            IconView = iconView,
+            JumpButton = jumpButton,
+            RemoveButton = removeButton,
+            Kind = capturedKind,
+            LeftInset = leftInset,
+            RightInset = rightInset,
+            TextLeft = textLeft
         };
 
-        // The whole tile is one button: highlighting on hover and press
-        // shows this before the click. Previously the cursor was the only hint.
-        var normal = AppTheme.Card;
-        var hovered = AppTheme.Surface;
-        var pressed = AppTheme.Pressed(AppTheme.Surface);
+        cell.Resize += (_, _) => LayoutCaptionAndTopButtons(view);
+
+        var parts = new List<Control> { cell, iconView, captionLabel, valueLabel, subLabel, meter };
         void Tint(Color color)
         {
             foreach (var part in parts)
                 part.BackColor = color;
-            chevron.Visible = color != normal;
+            jumpButton.BackColor = color;
+            removeButton.BackColor = color;
+            jumpButton.Invalidate();
+            removeButton.Invalidate();
         }
-        Tint(normal);
 
-        // The separators are drawn rather than occupying a column: two equal columns
-        // are easier to keep as percentages. They run from edge to edge of the tile, as the
-        // hairline in the sensor card does across the whole strip.
+        bool pointerOver = false;
+        void RefreshTint()
+            => Tint(cell.Focused || cell.ContainsFocus || cell.DropTarget || pointerOver ? hovered : normal);
+        view.SetDropHighlight = active =>
+        {
+            cell.DropTarget = active;
+            RefreshTint();
+        };
+
+        EventHandler onEnter = (_, _) =>
+        {
+            pointerOver = true;
+            RefreshTint();
+        };
+        EventHandler onLeave = (_, _) =>
+        {
+            PostFromService(() =>
+            {
+                if (!IsDisposed && !cell.IsDisposed)
+                {
+                    pointerOver = cell.Visible && cell.RectangleToScreen(cell.ClientRectangle).Contains(Control.MousePosition);
+                    RefreshTint();
+                }
+            });
+        };
+
+        foreach (var target in parts)
+        {
+            target.MouseEnter += onEnter;
+            target.MouseLeave += onLeave;
+            target.MouseDown += (_, e) =>
+            {
+                if (e.Button != MouseButtons.Left)
+                    return;
+                _suppressNextBodyClick = false;
+                Tint(pressed);
+                if (_isEditing)
+                {
+                    _dragSourceKind = capturedKind;
+                    _dragStartScreen = Control.MousePosition;
+                    _isDragging = false;
+                }
+            };
+            target.MouseMove += (_, e) =>
+            {
+                if (!_isEditing || (e.Button & MouseButtons.Left) == 0 || _dragSourceKind != capturedKind)
+                    return;
+                HandleTileDragMove(capturedKind);
+            };
+            target.MouseUp += (_, e) =>
+            {
+                if (e.Button == MouseButtons.Left && _dragSourceKind == capturedKind)
+                    CompleteTileDrag(capturedKind);
+                if (!IsDisposed && !cell.IsDisposed)
+                    RefreshTint();
+            };
+            target.MouseCaptureChanged += (_, _) =>
+            {
+                if (_dragSourceKind == capturedKind && _isDragging)
+                    CancelTileDrag();
+            };
+        }
+        foreach (var button in new[] { jumpButton, removeButton })
+        {
+            button.MouseEnter += onEnter;
+            button.MouseLeave += onLeave;
+        }
+        cell.GotFocus += (_, _) => RefreshTint();
+        cell.LostFocus += (_, _) => RefreshTint();
+        jumpButton.GotFocus += (_, _) => RefreshTint();
+        jumpButton.LostFocus += (_, _) => RefreshTint();
+        removeButton.GotFocus += (_, _) => RefreshTint();
+        removeButton.LostFocus += (_, _) => RefreshTint();
+
         cell.Paint += (_, paint) =>
         {
             using var pen = new Pen(AppTheme.Separator);
@@ -470,27 +1014,107 @@ internal sealed class OverviewPage : ControlPanelPage
                 paint.Graphics.DrawLine(pen, 0, 0, cell.Width, 0);
         };
 
-        foreach (Control target in parts)
+        cell.Activate = () =>
         {
-            target.Cursor = Cursors.Hand;
-            target.Click += (_, _) => navigate();
-            target.MouseEnter += (_, _) => Tint(hovered);
-            target.MouseLeave += (_, _) => Tint(normal);
-            target.MouseDown += (_, eventArgs) =>
+            if (!_isEditing)
+                _ = SwitchTileAsync(capturedKind);
+        };
+        EventHandler onBodyClick = (_, _) =>
+        {
+            if (IsDisposed || cell.IsDisposed)
+                return;
+            if (_suppressNextBodyClick)
             {
-                if (eventArgs.Button == MouseButtons.Left)
-                    Tint(pressed);
-            };
-            target.MouseUp += (_, _) => Tint(hovered);
+                _suppressNextBodyClick = false;
+                return;
+            }
+            RunGuarded(() =>
+            {
+                if (_isEditing)
+                    ShowTileActionsMenu(capturedKind);
+                else
+                    _ = SwitchTileAsync(capturedKind);
+            });
+        };
+        cell.Click += onBodyClick;
+        captionLabel.Click += onBodyClick;
+        valueLabel.Click += onBodyClick;
+        subLabel.Click += onBodyClick;
+        meter.Click += onBodyClick;
+        iconView.Click += onBodyClick;
+
+        jumpButton.Click += (_, _) =>
+        {
+            if (IsDisposed)
+                return;
+            RunGuarded(() =>
+            {
+                var p = OverviewTileLayout.GetJumpPage(capturedKind);
+                if (Owner.PageIndex(p) >= 0)
+                    Owner.SelectPage(p);
+            });
+        };
+        removeButton.Click += (_, _) =>
+        {
+            if (IsDisposed)
+                return;
+            RunGuarded(() => RemoveConfiguredTile(capturedKind));
+        };
+        cell.KeyCommand = e => HandleTileKey(capturedKind, e);
+
+        LayoutCaptionAndTopButtons(view);
+        Tint(normal);
+        return view;
+    }
+
+    private bool HandleTileKey(OverviewTileKind kind, KeyEventArgs e)
+    {
+        int idx = _visibleOrder.IndexOf(kind);
+        if (idx < 0)
+            return false;
+
+        int? targetIndex = null;
+        switch (e.KeyCode)
+        {
+            case Keys.Left:
+                if (idx % 2 == 1)
+                    targetIndex = idx - 1;
+                break;
+            case Keys.Right:
+                if (idx % 2 == 0 && idx + 1 < _visibleOrder.Count)
+                    targetIndex = idx + 1;
+                break;
+            case Keys.Up:
+                if (idx - 2 >= 0)
+                    targetIndex = idx - 2;
+                break;
+            case Keys.Down:
+                if (idx + 2 < _visibleOrder.Count)
+                    targetIndex = idx + 2;
+                break;
+            case Keys.Delete:
+                if (_isEditing)
+                {
+                    RunGuarded(() => RemoveConfiguredTile(kind));
+                    return true;
+                }
+                return false;
+            case Keys.Enter:
+            case Keys.Space:
+                if (_isEditing)
+                {
+                    RunGuarded(() => ShowTileActionsMenu(kind));
+                    return true;
+                }
+                return false;
+            default:
+                return false;
         }
 
-        // The pointer and the keyboard share the same "this is a button" cue: the chevron
-        // appears on focus as well, and the focus frame is drawn by OverviewTile itself.
-        cell.GotFocus += (_, _) => Tint(hovered);
-        cell.LostFocus += (_, _) => Tint(normal);
-
-        grid.Controls.Add(cell, column, row);
-        return (valueLabel, subLabel, meter);
+        if (targetIndex is { } target)
+            if (_visibleTileViews.TryGetValue(_visibleOrder[target], out var targetView))
+                targetView.Cell.Focus();
+        return true;
     }
 
     internal override void RefreshState()
@@ -500,95 +1124,2214 @@ internal sealed class OverviewPage : ControlPanelPage
 
         var state = DeviceState.Read();
         _state = state;
-        var power = SystemInformation.PowerStatus;
-        var percent = DeviceState.BatteryPercent(power);
-        var percentText = percent is { } value ? $"{value}%" : "—";
 
-        _batteryValue.Text = percentText;
-        var batteryModeText = HardwareSettings.OneTimeFullChargeRestoreMode.HasValue
-            ? L.T("Разовый 100%", "100% once", "临时充满")
-            : ModeName(state.BatteryMode);
-        _batterySub.Text = $"{PowerWord(power)} · {batteryModeText}";
-        var range = state.ChargeStart.HasValue && state.ChargeEnd.HasValue
-            ? (Start: state.ChargeStart.Value, End: state.ChargeEnd.Value)
-            : DeviceState.NominalRange(state.BatteryMode) ?? (0, 100);
-        _batteryMeter.SetRange(range.Start, range.End, percent);
-
-        _backlightValue.Text = BacklightName(state.Backlight);
-        _backlightSub.Text = TimeoutName(state.KeyboardBacklightTimeout ?? HardwareSettings.KeyboardBacklightTimeout);
-        _backlightMeter.SetSegments(3, state.Backlight switch
-        {
-            KeyboardBacklightLevel.Off => 0,
-            KeyboardBacklightLevel.Low => 1,
-            KeyboardBacklightLevel.High => 2,
-            _ => null
-        });
-
+        // Single display-mode query per RefreshState: reused by both the refresh-rate tile
+        // values and the auto-switch support flag. Never runs in the one-second timer.
         if (RefreshRateController.Query() is { } display)
         {
-            var rates = RefreshRateController.AvailableRates(display);
-            // The refresh rate is the main value, the resolution goes into the caption:
-            // the string «3120×2080 @ 120 Hz» does not fit into half of the window.
-            _displayValue.Text = $"{display.Hertz} Hz";
-            var suffix = RefreshRateController.IsSingleDisplay()
-                ? (power.PowerLineStatus == PowerLineStatus.Online
-                    ? L.T("от сети", "on AC power", "接通电源")
-                    : L.T("от батареи", "on battery", "使用电池"))
-                : L.T("несколько экранов", "multi-display", "多屏显示");
-            _displaySub.Text = $"{display.Width}×{display.Height} · {suffix}";
-
-            var segments = Math.Max(2, rates.Count);
-            var activeIndex = -1;
-            for (var index = 0; index < rates.Count; index++)
-            {
-                if (rates[index] == display.Hertz)
-                {
-                    activeIndex = index;
-                    break;
-                }
-            }
-            _displayMeter.SetSegments(segments, activeIndex >= 0 ? activeIndex : null);
+            _refreshDisplay = display;
+            _refreshRates = RefreshRateController.AvailableRates(display);
+            _refreshRateSingleDisplay = RefreshRateController.IsSingleDisplay();
+            _refreshRateAutoSupported = OverviewTileLayout.IsAutoRefreshRateSupported(_refreshRates.Count);
         }
         else
         {
-            _displayValue.Text = "—";
-            _displaySub.Text = L.T("встроенный экран не найден", "no internal display", "未找到内置屏幕");
-            _displayMeter.SetSegments(2, null);
+            _refreshDisplay = null;
+            _refreshRates = Array.Empty<uint>();
+            _refreshRateSingleDisplay = false;
+            _refreshRateAutoSupported = false;
         }
 
-        if (state.HunterModeActive)
+        // Fast path for non-blocking cached audio properties (skipped while the tile is writing).
+        if (!_busyTiles.Contains(OverviewTileKind.MicScene))
+            _micSceneCache = AudioController.CachedMicrophone;
+        if (!_busyTiles.Contains(OverviewTileKind.CallNoiseReduction))
+            _callNoiseEnabledCache = AudioController.CachedCallNoiseReduction;
+
+        // Reconcile visibility before refreshing values so returning to Overview picks up
+        // changes such as BIOS ICC restore, display topology changes, or single-rate panels.
+        if (!ReconcileTilesIfNeeded())
         {
-            _performanceValue.Text = "HUNTER";
-            _performanceSub.Text = L.T(
-                "управляется HONOR PC Manager",
-                "controlled by HONOR PC Manager",
-                "由电脑管家控制");
+            foreach (var kind in _visibleOrder.ToArray())
+                RefreshVisibleTileValuesOnly(kind);
         }
-        else
-        {
-            _performanceValue.Text = state.PerformanceModeActive
-                ? L.T("производительный", "performance", "高性能")
-                : L.T("умный", "smart", "智能");
-            _performanceSub.Text = state.PerformanceModeActive
-                ? L.T("Fn+P выключает", "Fn+P turns it off", "Fn+P 可关闭")
-                : L.T("Fn+P включает", "Fn+P turns it on", "Fn+P 可开启");
-        }
-        // HUNTER is not one of the two segments the switch offers: the meter shows "not
-        // selectable here" rather than lighting the performance segment as if the panel
-        // had turned it on.
-        _performanceMeter.SetSegments(2,
-            state.HunterModeActive ? null : state.PerformanceModeActive ? 1 : 0);
+
+        // Throttled (2 s), visible-only background verification for the four cached tiles.
+        _ = RunCacheRefreshSafeAsync(RefreshTouchscreenCacheAsync, false);
+        _ = RunCacheRefreshSafeAsync(RefreshSpeakerCacheAsync, false);
+        _ = RunCacheRefreshSafeAsync(RefreshMicSceneCacheAsync, false);
+        _ = RunCacheRefreshSafeAsync(RefreshCallNoiseCacheAsync, false);
 
         // Opening or switching to the page is also what starts the one-second sampling;
         // the first sample only establishes the CPU and network baselines.
         UpdateSystemSampling();
-        // Which sentence the title row carries depends on whether a background task exists
-        // to read the sensors at all, so the question is asked as soon as the answer can
-        // differ - with values on screen it changes nothing.
         if (!state.HasHardwareState)
             RequestTaskBindingCheck();
         UpdateSensorValues();
     }
+
+    // Switch tiles light one blue segment only while on; off (or unknown) leaves the whole
+    // track in Separator. Setting Tone.Muted on segment 0 instead would paint a bright gray
+    // highlight bar, which still reads as active at a glance.
+    private static void SetSwitchMeter(TileMeter meter, bool? on)
+        => meter.SetSegments(2, on == true ? 1 : (int?)null);
+
+    private void RefreshVisibleTileValuesOnly(OverviewTileKind kind)
+    {
+        if (IsDisposed || !_visibleTileViews.TryGetValue(kind, out var view) || view.Cell.IsDisposed)
+            return;
+
+        switch (kind)
+        {
+            case OverviewTileKind.Battery:
+            {
+                var power = SystemInformation.PowerStatus;
+                var percent = DeviceState.BatteryPercent(power);
+                view.Value.Text = percent is { } value ? $"{value}%" : "—";
+                var batteryModeText = HardwareSettings.OneTimeFullChargeRestoreMode.HasValue
+                    ? L.T("Разовый 100%", "100% once", "临时充满")
+                    : ModeName(_state.BatteryMode);
+                view.Sub.Text = $"{PowerWord(power)} · {batteryModeText}";
+                var range = _state.ChargeStart.HasValue && _state.ChargeEnd.HasValue
+                    ? (Start: _state.ChargeStart.Value, End: _state.ChargeEnd.Value)
+                    : DeviceState.NominalRange(_state.BatteryMode) ?? (0, 100);
+                view.Meter.SetRange(range.Start, range.End, percent);
+                break;
+            }
+            case OverviewTileKind.Backlight:
+                view.Value.Text = BacklightName(_state.Backlight);
+                view.Sub.Text = TimeoutName(_state.KeyboardBacklightTimeout ?? HardwareSettings.KeyboardBacklightTimeout);
+                view.Meter.SetSegments(3, _state.Backlight switch
+                {
+                    KeyboardBacklightLevel.Off => (int?)null,
+                    KeyboardBacklightLevel.Low => 1,
+                    KeyboardBacklightLevel.High => 2,
+                    _ => (int?)null
+                });
+                break;
+            case OverviewTileKind.RefreshRate:
+                if (_refreshDisplay is { } display)
+                {
+                    view.Value.Text = $"{display.Hertz} Hz";
+                    var suffix = _refreshRateSingleDisplay
+                        ? (SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Online
+                            ? L.T("от сети", "on AC power", "接通电源")
+                            : L.T("от батареи", "on battery", "使用电池"))
+                        : L.T("несколько экранов", "multi-display", "多屏显示");
+                    view.Sub.Text = $"{display.Width}×{display.Height} · {suffix}";
+                    var segments = Math.Clamp(_refreshRates.Count, 2, 6);
+                    var activeIndex = -1;
+                    for (var index = 0; index < _refreshRates.Count; index++)
+                    {
+                        if (_refreshRates[index] == display.Hertz)
+                        {
+                            activeIndex = index;
+                            break;
+                        }
+                    }
+                    int? selectedSegment = activeIndex < 0
+                        ? null
+                        : _refreshRates.Count <= segments
+                            ? activeIndex
+                            : (int)Math.Round(activeIndex * (segments - 1) / (double)(_refreshRates.Count - 1));
+                    view.Meter.SetSegments(segments, selectedSegment);
+                }
+                else
+                {
+                    view.Value.Text = "—";
+                    view.Sub.Text = L.T("встроенный экран не найден", "no internal display", "未找到内置屏幕");
+                    view.Meter.SetSegments(2, null);
+                }
+                break;
+            case OverviewTileKind.Performance:
+                if (_state.HunterModeActive)
+                {
+                    view.Value.Text = "HUNTER";
+                    view.Sub.Text = L.T(
+                        "управляется HONOR PC Manager",
+                        "controlled by HONOR PC Manager",
+                        "由电脑管家控制");
+                }
+                else
+                {
+                    view.Value.Text = _state.PerformanceModeActive
+                        ? L.T("производительный", "performance", "高性能")
+                        : L.T("умный", "smart", "智能");
+                    view.Sub.Text = _state.PerformanceModeActive
+                        ? L.T("Fn+P выключает", "Fn+P turns it off", "Fn+P 可关闭")
+                        : L.T("Fn+P включает", "Fn+P turns it on", "Fn+P 可开启");
+                }
+                view.Meter.SetSegments(2,
+                    _state.HunterModeActive ? null : _state.PerformanceModeActive ? 1 : 0);
+                break;
+            case OverviewTileKind.KeepAwake:
+            {
+                var on = Owner.KeepAwake.IsActive;
+                view.Value.Text = OnOffText(on);
+                view.Sub.Text = Owner.KeepAwake.FormatStatus();
+                SetSwitchMeter(view.Meter, on);
+                break;
+            }
+            case OverviewTileKind.EyeCare:
+            {
+                var on = HardwareSettings.EyeCareEnabled;
+                view.Value.Text = OnOffText(on);
+                view.Sub.Text = on
+                    ? HardwareSettings.EyeCareTemperature switch
+                    {
+                        EyeCareTemperature.Cool => L.T("Холодный", "Cool", "冷"),
+                        EyeCareTemperature.Standard => L.T("Нейтральный", "Neutral", "标准"),
+                        EyeCareTemperature.Warm => L.T("Тёплый", "Warm", "暖"),
+                        _ => ""
+                    }
+                    : L.T("Выключено", "Off", "已关闭");
+                SetSwitchMeter(view.Meter, on);
+                break;
+            }
+            case OverviewTileKind.WinKeyLock:
+            {
+                var mode = Owner.WinKeyLock.Mode;
+                view.Value.Text = OnOffText(mode != WinKeyLockMode.Normal);
+                view.Sub.Text = WinKeyLockService.ModeName(mode);
+                SetSwitchMeter(view.Meter, mode != WinKeyLockMode.Normal);
+                break;
+            }
+            case OverviewTileKind.BacklightSchedule:
+            {
+                var on = HardwareSettings.BacklightScheduleEnabled;
+                view.Value.Text = OnOffText(on);
+                view.Sub.Text = $"{L.T("Вкл", "On", "开")} {HardwareSettings.BacklightOnHour:00}:00 · {L.T("Выкл", "Off", "关")} {HardwareSettings.BacklightOffHour:00}:00";
+                SetSwitchMeter(view.Meter, on);
+                break;
+            }
+            case OverviewTileKind.FnLock:
+            {
+                var mode = _state.FnLock;
+                view.Value.Text = mode switch
+                {
+                    FnLockMode.Multimedia => L.T("Мультимедиа", "Media keys", "多媒体键"),
+                    FnLockMode.FunctionKeys => L.T("Функциональные", "Fn keys", "Fn 键"),
+                    _ => "—"
+                };
+                view.Sub.Text = mode switch
+                {
+                    FnLockMode.Multimedia => L.T("Клавиши F1–F12", "Press F1–F12", "F1–F12 直接触发"),
+                    FnLockMode.FunctionKeys => L.T("Fn + F1–F12", "Press Fn + F1–F12", "Fn + F1–F12 触发"),
+                    _ => ""
+                };
+                view.Meter.SetSegments(2, mode == FnLockMode.Multimedia ? 0 : mode == FnLockMode.FunctionKeys ? 1 : (int?)null);
+                break;
+            }
+            case OverviewTileKind.LidOpenPowerOn:
+            {
+                var lid = _state.LidOpenPowerOn ?? HardwareSettings.LidOpenPowerOn;
+                view.Value.Text = lid is { } v ? OnOffText(v) : "—";
+                view.Sub.Text = L.T("При открытии крышки", "On lid open", "开盖时开机");
+                SetSwitchMeter(view.Meter, lid);
+                break;
+            }
+            case OverviewTileKind.CallNoiseReduction:
+            {
+                var callNoise = _callNoiseEnabledCache;
+                view.Value.Text = callNoise is { } b ? OnOffText(b) : "—";
+                view.Sub.Text = L.T("Шумоподавление", "Noise reduction", "通话降噪");
+                SetSwitchMeter(view.Meter, callNoise);
+                break;
+            }
+            case OverviewTileKind.ExternalBrightness:
+            {
+                var on = HardwareSettings.ExternalBrightnessSync;
+                view.Value.Text = OnOffText(on);
+                view.Sub.Text = L.T("Синхронизация с экраном", "Sync with display", "随亮度调节联动");
+                SetSwitchMeter(view.Meter, on);
+                break;
+            }
+            case OverviewTileKind.ColorMode:
+                view.Value.Text = ColorModeController.ModeName(HardwareSettings.EyeCareColorSpace);
+                view.Sub.Text = L.T("Цветовая калибровка", "Colour calibration", "色彩校准");
+                SetSwitchMeter(view.Meter, HardwareSettings.EyeCareColorSpace != EyeCareColorSpace.Native);
+                break;
+            case OverviewTileKind.Touchscreen:
+            {
+                var touch = _touchscreenEnabledCache;
+                view.Value.Text = touch is { } v ? OnOffText(v) : "—";
+                view.Sub.Text = L.T("Сенсорный экран", "Touchscreen", "触摸屏");
+                SetSwitchMeter(view.Meter, touch);
+                break;
+            }
+            case OverviewTileKind.EyeCareColorMode:
+            {
+                var mode = HardwareSettings.EyeCareColorMode;
+                view.Value.Text = mode switch
+                {
+                    EyeCareColorMode.Off => L.T("Выключено", "Off", "关闭"),
+                    EyeCareColorMode.Ebook => L.T("Электронная книга", "E-book", "电子书"),
+                    EyeCareColorMode.Comfort => L.T("Комфортный показ", "Comfort display", "舒视显示"),
+                    _ => "—"
+                };
+                view.Sub.Text = L.T("Оттенок экрана", "Screen tone", "护眼色调");
+                view.Meter.SetSegments(3, mode switch
+                {
+                    EyeCareColorMode.Ebook => 1,
+                    EyeCareColorMode.Comfort => 2,
+                    _ => (int?)null
+                });
+                break;
+            }
+            case OverviewTileKind.NaturalLight:
+            {
+                var on = HardwareSettings.EyeCareNaturalLight;
+                view.Value.Text = OnOffText(on);
+                view.Sub.Text = L.T("Ритм яркости", "Brightness rhythm", "亮度节律");
+                SetSwitchMeter(view.Meter, on);
+                break;
+            }
+            case OverviewTileKind.RefreshRateAutoSwitch:
+            {
+                var on = HardwareSettings.RefreshRateSwitch;
+                view.Value.Text = OnOffText(on);
+                view.Sub.Text = L.T("Правила питания", "Power rules", "电源规则");
+                SetSwitchMeter(view.Meter, on);
+                break;
+            }
+            case OverviewTileKind.FunctionHotkeys:
+            {
+                var on = HardwareSettings.FunctionHotkeysEnabled;
+                view.Value.Text = OnOffText(on);
+                view.Sub.Text = L.T("Быстрые клавиши Fn", "Fn shortcuts", "Fn 快捷键");
+                SetSwitchMeter(view.Meter, on);
+                break;
+            }
+            case OverviewTileKind.LowChargerAlert:
+            {
+                var on = HardwareSettings.LowPowerChargerAlertEnabled;
+                view.Value.Text = OnOffText(on);
+                view.Sub.Text = L.T("При подключении сети", "On AC plug-in", "接电时检测");
+                SetSwitchMeter(view.Meter, on);
+                break;
+            }
+            case OverviewTileKind.LowBatteryAlert:
+            {
+                var on = HardwareSettings.LowBatteryAlertEnabled;
+                view.Value.Text = OnOffText(on);
+                view.Sub.Text = $"{HardwareSettings.LowBatteryAlertPercent}%";
+                SetSwitchMeter(view.Meter, on);
+                break;
+            }
+            case OverviewTileKind.Notifications:
+            {
+                var on = HardwareSettings.NotificationsEnabled;
+                view.Value.Text = OnOffText(on);
+                view.Sub.Text = L.T("Уведомления панели", "App notifications", "应用通知");
+                SetSwitchMeter(view.Meter, on);
+                break;
+            }
+            case OverviewTileKind.TouchpadGestureBrightness:
+            case OverviewTileKind.TouchpadGestureVolume:
+            case OverviewTileKind.TouchpadGestureControlCenter:
+            case OverviewTileKind.TouchpadGestureWindowCorners:
+            {
+                var on = HardwareSettings.GetTouchpadEdgeGesture(EdgeGestureOf(kind)) ?? true;
+                view.Value.Text = OnOffText(on);
+                view.Sub.Text = L.T("Жест тачпада", "Touchpad gesture", "触控板手势");
+                SetSwitchMeter(view.Meter, on);
+                break;
+            }
+            case OverviewTileKind.TouchpadPressure:
+                view.Value.Text = HardwareSettings.TouchpadPressure switch
+                {
+                    TouchpadPressureSensitivity.Low => L.T("Низкая", "Low", "低"),
+                    TouchpadPressureSensitivity.High => L.T("Высокая", "High", "高"),
+                    _ => "—"
+                };
+                view.Sub.Text = HardwareSettings.TouchpadPressure is null
+                    ? L.T("По умолчанию", "Factory default", "出厂默认")
+                    : L.T("Настроено вручную", "Set manually", "手动设置");
+                view.Meter.SetSegments(2, HardwareSettings.TouchpadPressure switch
+                {
+                    TouchpadPressureSensitivity.Low => 0,
+                    TouchpadPressureSensitivity.High => 1,
+                    _ => (int?)null
+                });
+                break;
+            case OverviewTileKind.TouchpadHaptics:
+                view.Value.Text = HardwareSettings.TouchpadHaptics switch
+                {
+                    TouchpadHapticsLevel.Low => L.T("Низкая", "Low", "低"),
+                    TouchpadHapticsLevel.Medium => L.T("Умеренная", "Medium", "中"),
+                    TouchpadHapticsLevel.High => L.T("Высокая", "High", "高"),
+                    _ => "—"
+                };
+                view.Sub.Text = HardwareSettings.TouchpadHaptics is null
+                    ? L.T("По умолчанию", "Factory default", "出厂默认")
+                    : L.T("Настроено вручную", "Set manually", "手动设置");
+                view.Meter.SetSegments(3, HardwareSettings.TouchpadHaptics switch
+                {
+                    TouchpadHapticsLevel.Low => 0,
+                    TouchpadHapticsLevel.Medium => 1,
+                    TouchpadHapticsLevel.High => 2,
+                    _ => (int?)null
+                });
+                break;
+            case OverviewTileKind.AutoStart:
+            {
+                var on = StartupManager.IsEnabled;
+                view.Value.Text = OnOffText(on);
+                view.Sub.Text = L.T("Вместе с Windows", "With Windows", "随 Windows 启动");
+                SetSwitchMeter(view.Meter, on);
+                break;
+            }
+            case OverviewTileKind.WindowTopMost:
+            {
+                var on = Owner.TopMostEnabled;
+                view.Value.Text = OnOffText(on);
+                view.Sub.Text = L.T("Только свободное окно", "Floating window only", "仅浮动窗口生效");
+                SetSwitchMeter(view.Meter, on);
+                break;
+            }
+            case OverviewTileKind.SpeakerProfile:
+            {
+                view.Value.Text = _speakerProfileCache is { } p ? SpeakerEffectController.Name(p) : "—";
+                view.Sub.Text = L.T("Профиль звука", "Sound profile", "音效模式");
+                var profiles = SpeakerEffectController.Profiles;
+                var currentIndex = -1;
+                for (var i = 0; i < profiles.Length; i++)
+                {
+                    if (profiles[i] == _speakerProfileCache)
+                    {
+                        currentIndex = i;
+                        break;
+                    }
+                }
+                if (profiles.Length >= 1 && profiles.Length <= 6)
+                    view.Meter.SetSegments(profiles.Length, currentIndex >= 0 && currentIndex < profiles.Length ? currentIndex : (int?)null);
+                else
+                    view.Meter.SetSegments(5, null);
+                break;
+            }
+            case OverviewTileKind.MicScene:
+                view.Value.Text = _micSceneCache is { } m ? MicrophoneSceneController.Name(m) : "—";
+                view.Sub.Text = L.T("Режим микрофона", "Mic mode", "拾音模式");
+                view.Meter.SetSegments(3, _micSceneCache switch
+                {
+                    MicrophoneScene.Single => 0,
+                    MicrophoneScene.Group => 1,
+                    MicrophoneScene.Ambient => 2,
+                    _ => (int?)null
+                });
+                break;
+        }
+    }
+
+    private async Task SwitchTileAsync(OverviewTileKind kind)
+    {
+        if (IsDisposed || _isEditing)
+            return;
+
+        try
+        {
+            switch (kind)
+            {
+                case OverviewTileKind.Battery:
+                    await ToggleBatteryTileAsync();
+                    break;
+                case OverviewTileKind.Performance:
+                    await TogglePerformanceTileAsync();
+                    break;
+                case OverviewTileKind.Backlight:
+                    await ToggleBacklightTileAsync();
+                    break;
+                case OverviewTileKind.RefreshRate:
+                    await CycleRefreshRateTileAsync();
+                    break;
+                case OverviewTileKind.KeepAwake:
+                    ToggleKeepAwakeTile();
+                    break;
+                case OverviewTileKind.EyeCare:
+                    await ApplyEyeCareTileAsync(kind, () => Owner.EyeCare.SetEnabledAsync(!HardwareSettings.EyeCareEnabled), colorSpace: false);
+                    break;
+                case OverviewTileKind.WinKeyLock:
+                    ToggleWinKeyLockTile();
+                    break;
+                case OverviewTileKind.BacklightSchedule:
+                    await ToggleBacklightScheduleTileAsync();
+                    break;
+                case OverviewTileKind.FnLock:
+                    await ToggleFnLockTileAsync();
+                    break;
+                case OverviewTileKind.LidOpenPowerOn:
+                    await ToggleLidOpenPowerOnTileAsync();
+                    break;
+                case OverviewTileKind.CallNoiseReduction:
+                    if (!CallNoiseReductionController.IsAvailableCached)
+                        ShowUnavailableTileStatus(kind);
+                    else
+                        await ToggleCallNoiseTileAsync();
+                    break;
+                case OverviewTileKind.ExternalBrightness:
+                    ToggleExternalBrightnessTile();
+                    break;
+                case OverviewTileKind.ColorMode:
+                {
+                    if (!OverviewTileLayout.IsColorModeSupported(
+                        ColorModeController.IsSupported(),
+                        ColorModeController.IsColorSpaceAvailable()))
+                    {
+                        ShowUnavailableTileStatus(kind);
+                        break;
+                    }
+                    var available = AvailableColorSpaces();
+                    var next = OverviewTileLayout.NextColorSpace(HardwareSettings.EyeCareColorSpace, available);
+                    if (next == HardwareSettings.EyeCareColorSpace)
+                    {
+                        ShowUnavailableTileStatus(kind);
+                        break;
+                    }
+                    await ApplyEyeCareTileAsync(kind, () => Owner.EyeCare.SetColorSpaceAsync(next), colorSpace: true);
+                    break;
+                }
+                case OverviewTileKind.Touchscreen:
+                    if (!_touchscreenEnabledCache.HasValue)
+                    {
+                        ShowUnavailableTileStatus(kind);
+                        _ = RunCacheRefreshSafeAsync(RefreshTouchscreenCacheAsync, false);
+                    }
+                    else
+                    {
+                        await ToggleTouchscreenTileAsync();
+                    }
+                    break;
+                case OverviewTileKind.EyeCareColorMode:
+                {
+                    if (!OverviewTileLayout.IsEyeCareColorModeSupported(PixelTransformation.IsAvailable()))
+                    {
+                        ShowUnavailableTileStatus(kind);
+                        break;
+                    }
+                    var next = OverviewTileLayout.NextEyeCareColorMode(HardwareSettings.EyeCareColorMode);
+                    await ApplyEyeCareTileAsync(kind, () => Owner.EyeCare.SetColorModeAsync(next), colorSpace: false);
+                    break;
+                }
+                case OverviewTileKind.NaturalLight:
+                    await ApplyEyeCareTileAsync(kind, () => Owner.EyeCare.SetNaturalLightAsync(!HardwareSettings.EyeCareNaturalLight), colorSpace: false);
+                    break;
+                case OverviewTileKind.RefreshRateAutoSwitch:
+                    await ToggleRefreshRateAutoSwitchTileAsync();
+                    break;
+                case OverviewTileKind.FunctionHotkeys:
+                    ToggleRegistrySwitchTile(kind, () =>
+                    {
+                        try { HardwareSettings.FunctionHotkeysEnabled = !HardwareSettings.FunctionHotkeysEnabled; ShowTileApplied(kind); }
+                        catch (Exception ex) { AppLog.Error("Could not toggle function hotkeys", ex); ShowTileStatus(kind, DescribeOutcome(HardwareApplyOutcome.Failed, ex.Message), AppTheme.Danger); }
+                    });
+                    break;
+                case OverviewTileKind.LowChargerAlert:
+                    ToggleRegistrySwitchTile(kind, () =>
+                    {
+                        try { HardwareSettings.LowPowerChargerAlertEnabled = !HardwareSettings.LowPowerChargerAlertEnabled; ShowTileApplied(kind); }
+                        catch (Exception ex) { AppLog.Error("Could not toggle charger alert", ex); ShowTileStatus(kind, DescribeOutcome(HardwareApplyOutcome.Failed, ex.Message), AppTheme.Danger); }
+                    });
+                    break;
+                case OverviewTileKind.LowBatteryAlert:
+                    ToggleRegistrySwitchTile(kind, () =>
+                    {
+                        try { HardwareSettings.LowBatteryAlertEnabled = !HardwareSettings.LowBatteryAlertEnabled; ShowTileApplied(kind); }
+                        catch (Exception ex) { AppLog.Error("Could not toggle battery alert", ex); ShowTileStatus(kind, DescribeOutcome(HardwareApplyOutcome.Failed, ex.Message), AppTheme.Danger); }
+                    });
+                    break;
+                case OverviewTileKind.Notifications:
+                    ToggleRegistrySwitchTile(kind, () =>
+                    {
+                        try { HardwareSettings.NotificationsEnabled = !HardwareSettings.NotificationsEnabled; ShowTileApplied(kind); }
+                        catch (Exception ex) { AppLog.Error("Could not toggle notifications", ex); ShowTileStatus(kind, DescribeOutcome(HardwareApplyOutcome.Failed, ex.Message), AppTheme.Danger); }
+                    });
+                    break;
+                case OverviewTileKind.TouchpadGestureBrightness:
+                case OverviewTileKind.TouchpadGestureVolume:
+                case OverviewTileKind.TouchpadGestureControlCenter:
+                case OverviewTileKind.TouchpadGestureWindowCorners:
+                    if (!OverviewTileLayout.IsGestureTileSupported(
+                        TouchpadHapticsController.IsSupported(),
+                        TouchpadVendorLink.IsGestureSupported(EdgeGestureOf(kind))))
+                        ShowUnavailableTileStatus(kind);
+                    else
+                        await ToggleGestureTileAsync(EdgeGestureOf(kind), _statusLabel);
+                    break;
+                case OverviewTileKind.TouchpadPressure:
+                    if (!TouchpadHapticsController.IsSupported())
+                        ShowUnavailableTileStatus(kind);
+                    else
+                        await ApplyTouchpadTileAsync(kind, () => TouchpadApplyService.ApplyPressureAsync(OverviewTileLayout.NextTouchpadPressure(HardwareSettings.TouchpadPressure)));
+                    break;
+                case OverviewTileKind.TouchpadHaptics:
+                    if (!TouchpadHapticsController.IsSupported())
+                        ShowUnavailableTileStatus(kind);
+                    else
+                        await ApplyTouchpadTileAsync(kind, () => TouchpadApplyService.ApplyHapticsAsync(OverviewTileLayout.NextTouchpadHaptics(HardwareSettings.TouchpadHaptics)));
+                    break;
+                case OverviewTileKind.AutoStart:
+                    ToggleRegistrySwitchTile(kind, () =>
+                    {
+                        try { StartupManager.SetEnabled(!StartupManager.IsEnabled); ShowTileApplied(kind); }
+                        catch (Exception ex) { AppLog.Error("Could not change autostart", ex); ShowTileStatus(kind, DescribeOutcome(HardwareApplyOutcome.Failed, ex.Message), AppTheme.Danger); }
+                    });
+                    break;
+                case OverviewTileKind.WindowTopMost:
+                    ToggleRegistrySwitchTile(kind, () =>
+                    {
+                        Owner.SetTopMost(!Owner.TopMostEnabled);
+                        ShowTileApplied(kind);
+                    });
+                    break;
+                case OverviewTileKind.SpeakerProfile:
+                    if (!SpeakerEffectController.IsAvailable)
+                        ShowUnavailableTileStatus(kind);
+                    else
+                        await ToggleSpeakerProfileAsync(_statusLabel);
+                    break;
+                case OverviewTileKind.MicScene:
+                    if (!MicrophoneSceneController.IsAvailableCached)
+                        ShowUnavailableTileStatus(kind);
+                    else
+                        await ToggleMicSceneTileAsync();
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error($"Overview tile switch failed for {kind}", ex);
+            if (!IsDisposed)
+                ShowTileStatus(kind, DescribeOutcome(HardwareApplyOutcome.Failed, ex.Message), AppTheme.Danger);
+        }
+    }
+
+    private void ShowUnavailableTileStatus(OverviewTileKind kind)
+        => ShowTileStatus(kind, L.T("Сейчас недоступно", "Currently unavailable", "当前不可用"), null);
+
+    private void ShowTileStatus(OverviewTileKind kind, string text, Color? color = null)
+    {
+        _statusIsEditHint = false;
+        SetStatus(_statusLabel, $"{GetTileTitle(kind)} · {text}", color);
+    }
+
+    private void ShowTileApplied(OverviewTileKind kind)
+    {
+        _statusIsEditHint = false;
+        if (_statusLabel is StatusLine line)
+            line.ShowTransient($"{GetTileTitle(kind)} · {L.T("Применено", "Applied", "已应用")}", AppTheme.Accent);
+        else
+            SetApplied(_statusLabel);
+    }
+
+    private void ShowHardwareOutcome(Label statusLabel, OverviewTileKind kind, HardwareApplyOutcome outcome, string? error)
+    {
+        if (outcome == HardwareApplyOutcome.Applied)
+            ShowTileApplied(kind);
+        else
+            ShowTileStatus(kind, DescribeOutcome(outcome, error), outcome == HardwareApplyOutcome.Declined ? null : AppTheme.Danger);
+    }
+
+    private async Task ToggleBatteryTileAsync()
+    {
+        var kind = OverviewTileKind.Battery;
+        if (_busyTiles.Contains(kind))
+            return;
+        if (_batterySwitchBusy)
+        {
+            SetStatus(_statusLabel, L.T("Настройки питания применяются", "Power settings are being applied", "正在应用电源设置"), null);
+            return;
+        }
+
+        _busyTiles.Add(kind);
+        _batterySwitchBusy = true;
+        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        try
+        {
+            var next = OverviewTileLayout.NextBatteryMode(_state.BatteryMode);
+            var (outcome, error) = await BatteryApplyService.ApplyBatteryModeAsync(next);
+            if (IsDisposed)
+                return;
+            ShowHardwareOutcome(_statusLabel, kind, outcome, error);
+        }
+        finally
+        {
+            _batterySwitchBusy = false;
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+                RefreshState();
+        }
+    }
+
+    private async Task TogglePerformanceTileAsync()
+    {
+        var statusLabel = _statusLabel;
+        if (_state.HunterModeActive)
+        {
+            SetStatus(statusLabel, L.T("управляется HONOR PC Manager", "controlled by HONOR PC Manager", "由电脑管家控制"), null);
+            return;
+        }
+
+        var kind = OverviewTileKind.Performance;
+        if (_busyTiles.Contains(kind))
+            return;
+        if (_batterySwitchBusy)
+        {
+            SetStatus(statusLabel, L.T("Настройки питания применяются", "Power settings are being applied", "正在应用电源设置"), null);
+            return;
+        }
+
+        // Match BatteryPage's manual switch pre-check: only gate enabling, never turning performance off.
+        // Give the exact AC / 20% battery policy reason inline instead of writing EC first and rolling back.
+        var enablePerformance = !_state.PerformanceModeActive;
+        if (enablePerformance && !PerformanceModePolicy.CanEnable(out var reason))
+        {
+            SetStatus(statusLabel, reason, AppTheme.Danger);
+            return;
+        }
+
+        _busyTiles.Add(kind);
+        _batterySwitchBusy = true;
+        SetBusy(statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        try
+        {
+            var result = await PerformanceApplyService.ApplyPerformanceAsync(
+                enablePerformance, null, "panel", true, Owner.NotifyPerformanceModeChanged);
+            if (IsDisposed)
+                return;
+            ShowPerformanceResult(statusLabel, null, result);
+        }
+        finally
+        {
+            _batterySwitchBusy = false;
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+                RefreshState();
+        }
+    }
+
+    private void ShowPerformanceResult(Label label, Label? secondaryLabel, PerformanceApplyResult result)
+    {
+        var kind = OverviewTileKind.Performance;
+        switch (result.Kind)
+        {
+            case PerformanceApplyKind.Applied:
+                ShowTileApplied(kind);
+                if (secondaryLabel is not null) SetStatus(secondaryLabel, string.Empty);
+                break;
+            case PerformanceApplyKind.PowerModeSyncFailed:
+                ShowTileStatus(kind, L.T("Не удалось применить режим питания.", "Could not apply the power mode.", "无法应用电源模式。"), AppTheme.Danger);
+                if (secondaryLabel is not null) SetStatus(secondaryLabel, string.Empty);
+                break;
+            case PerformanceApplyKind.ConditionsChanged:
+                ShowTileStatus(kind, L.T("Условия изменились, режим не применён.", "Conditions changed; mode was not applied.", "条件已变化，未应用高性能模式。"), AppTheme.Danger);
+                break;
+            default: // PerformanceApplyKind.Rejected
+                ShowTileStatus(kind, DescribeOutcome(result.Outcome, result.Error),
+                    result.Outcome == HardwareApplyOutcome.Declined ? null : AppTheme.Danger);
+                break;
+        }
+    }
+
+    private async Task ToggleBacklightTileAsync()
+    {
+        var kind = OverviewTileKind.Backlight;
+        if (_busyTiles.Contains(kind))
+            return;
+        if (_backlightSwitchBusy)
+        {
+            SetStatus(_statusLabel, L.T("Настройки подсветки применяются", "Backlight settings are being applied", "正在应用背光设置"), null);
+            return;
+        }
+
+        _busyTiles.Add(kind);
+        _backlightSwitchBusy = true;
+        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        try
+        {
+            var next = OverviewTileLayout.NextBacklightLevel(_state.Backlight);
+            var (outcome, error) = await KeyboardApplyService.ApplyBacklightLevelAsync(next, Owner.BacklightSchedule);
+            if (IsDisposed)
+                return;
+            ShowHardwareOutcome(_statusLabel, kind, outcome, error);
+        }
+        finally
+        {
+            _backlightSwitchBusy = false;
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+                RefreshState();
+        }
+    }
+
+    private async Task CycleRefreshRateTileAsync()
+    {
+        var statusLabel = _statusLabel;
+        if (!_refreshRateSingleDisplay)
+        {
+            SetStatus(statusLabel, L.T("Частота не меняется при нескольких экранах", "Refresh rate is not changed with multiple displays", "多屏显示时不切换刷新率"), null);
+            return;
+        }
+        if (_busyTiles.Contains(OverviewTileKind.RefreshRate))
+            return;
+
+        _busyTiles.Add(OverviewTileKind.RefreshRate);
+        SetBusy(statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        try
+        {
+            var (outcome, _, _) = await Owner.CycleRefreshRateAsync();
+            if (IsDisposed)
+                return;
+            switch (outcome)
+            {
+                case RefreshRateApplyOutcome.Applied:
+                    ShowTileApplied(OverviewTileKind.RefreshRate);
+                    Owner.RefreshOverview();
+                    RefreshState();
+                    break;
+                case RefreshRateApplyOutcome.NoChange:
+                    _statusIsEditHint = false;
+                    SetStatus(statusLabel, null);
+                    RefreshState();
+                    break;
+                case RefreshRateApplyOutcome.Skipped:
+                    ShowTileStatus(OverviewTileKind.RefreshRate, L.T("Нет другой частоты", "No other refresh rate", "没有其他可切换的刷新率"), null);
+                    RefreshState();
+                    break;
+                case RefreshRateApplyOutcome.SkippedMultiDisplay:
+                    ShowTileStatus(OverviewTileKind.RefreshRate, L.T("Частота не меняется при нескольких экранах", "Refresh rate is not changed with multiple displays", "多屏显示时不切换刷新率"), null);
+                    RefreshState();
+                    break;
+                case RefreshRateApplyOutcome.Busy:
+                    ShowTileStatus(OverviewTileKind.RefreshRate, L.T("Другое изменение экрана ещё выполняется", "Another display change is still running", "另一项显示设置正在应用"), null);
+                    RefreshState();
+                    break;
+                default:
+                    ShowTileStatus(OverviewTileKind.RefreshRate, L.T("Не удалось изменить частоту обновления", "Could not change refresh rate", "无法更改刷新率"), AppTheme.Danger);
+                    RefreshState();
+                    break;
+            }
+        }
+        finally
+        {
+            _busyTiles.Remove(OverviewTileKind.RefreshRate);
+            if (!IsDisposed)
+                RefreshState();
+        }
+    }
+
+    private void ToggleKeepAwakeTile()
+    {
+        var kind = OverviewTileKind.KeepAwake;
+        if (_busyTiles.Contains(kind))
+            return;
+        _busyTiles.Add(kind);
+        try
+        {
+            var expected = !Owner.KeepAwake.IsActive;
+            Owner.KeepAwake.Toggle();
+            var actual = Owner.KeepAwake.IsActive;
+            if (actual == expected)
+            {
+                _statusIsEditHint = false;
+                SetStatus(_statusLabel, null);
+            }
+            else
+                ShowTileStatus(kind, L.T("Не удалось переключить режим бодрствования", "Could not toggle keep-awake", "无法切换保持亮屏状态"), AppTheme.Danger);
+        }
+        finally
+        {
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+                RefreshState();
+        }
+    }
+
+    private async Task ApplyEyeCareTileAsync(OverviewTileKind kind, Func<Task<EyeCareOutcome?>> apply, bool colorSpace)
+    {
+        if (_busyTiles.Contains(kind))
+            return;
+        if (_eyeCareBusy)
+        {
+            SetStatus(_statusLabel, L.T("Настройки экрана применяются", "Display settings are being applied", "正在应用护眼设置"), null);
+            return;
+        }
+
+        _busyTiles.Add(kind);
+        _eyeCareBusy = true;
+        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        try
+        {
+            var r = await apply();
+            if (IsDisposed)
+                return;
+            if (r is { } o)
+            {
+                if (colorSpace)
+                    ShowColorOutcome(kind, o);
+                else
+                    ShowEyeCareOutcome(kind, o);
+            }
+            else
+            {
+                _statusIsEditHint = false;
+                SetStatus(_statusLabel, null);
+            }
+        }
+        finally
+        {
+            _eyeCareBusy = false;
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+                RefreshState();
+        }
+    }
+
+    private void ShowColorOutcome(OverviewTileKind kind, EyeCareOutcome outcome)
+    {
+        if (outcome.Error is { } error) { ShowTileStatus(kind, error, AppTheme.Danger); return; }
+        if (outcome.Applied) ShowTileApplied(kind); else ShowTileStatus(kind, L.T("Родной режим восстановлен.", "Native mode restored.", "已恢复原生模式。"));
+    }
+
+    private void ShowEyeCareOutcome(OverviewTileKind kind, EyeCareOutcome outcome)
+    {
+        if (outcome.Error is { } error) ShowTileStatus(kind, error, AppTheme.Danger);
+        else if (outcome.Applied) ShowTileApplied(kind);
+        else { _statusIsEditHint = false; SetStatus(_statusLabel, null); }
+    }
+
+    private void ToggleWinKeyLockTile()
+    {
+        var kind = OverviewTileKind.WinKeyLock;
+        if (_busyTiles.Contains(kind))
+            return;
+        _busyTiles.Add(kind);
+        try
+        {
+            var target = OverviewTileLayout.NextWinKeyLockMode(Owner.WinKeyLock.Mode);
+            if (Owner.WinKeyLock.TrySetMode(target, showNotification: true, out var error))
+                ShowTileApplied(kind);
+            else
+                ShowTileStatus(kind, string.IsNullOrEmpty(error) ? L.T("Не удалось изменить режим клавиши Windows", "Could not change Windows key mode", "无法更改 Windows 键状态") : error, AppTheme.Danger);
+        }
+        finally
+        {
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+                RefreshState();
+        }
+    }
+
+    private async Task ToggleBacklightScheduleTileAsync()
+    {
+        var kind = OverviewTileKind.BacklightSchedule;
+        if (_busyTiles.Contains(kind))
+            return;
+        if (_backlightSwitchBusy)
+        {
+            SetStatus(_statusLabel, L.T("Настройки подсветки применяются", "Backlight settings are being applied", "正在应用背光设置"), null);
+            return;
+        }
+
+        _busyTiles.Add(kind);
+        _backlightSwitchBusy = true;
+        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        try
+        {
+            var (outcome, error) = await Owner.BacklightSchedule.SetEnabledInlineAsync(!HardwareSettings.BacklightScheduleEnabled);
+            if (IsDisposed)
+                return;
+            ShowHardwareOutcome(_statusLabel, kind, outcome, error);
+        }
+        finally
+        {
+            _backlightSwitchBusy = false;
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+                RefreshState();
+        }
+    }
+
+    private async Task ToggleFnLockTileAsync()
+    {
+        var kind = OverviewTileKind.FnLock;
+        if (_busyTiles.Contains(kind))
+            return;
+
+        _busyTiles.Add(kind);
+        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        try
+        {
+            var next = OverviewTileLayout.NextFnLockMode(_state.FnLock);
+            var (outcome, error) = await KeyboardApplyService.ApplyFnLockAsync(
+                next, m => Owner.Notify(FnLockController.NotificationText(m), PanelIcon.FnLock));
+            if (IsDisposed)
+                return;
+            ShowHardwareOutcome(_statusLabel, kind, outcome, error);
+        }
+        finally
+        {
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+                RefreshState();
+        }
+    }
+
+    private async Task ToggleLidOpenPowerOnTileAsync()
+    {
+        var kind = OverviewTileKind.LidOpenPowerOn;
+        if (_busyTiles.Contains(kind))
+            return;
+        if ((_state.LidOpenPowerOn ?? HardwareSettings.LidOpenPowerOn) is not { } current)
+        {
+            ShowTileStatus(kind, L.T(
+                "Не удалось прочитать текущее состояние",
+                "Could not read the current state",
+                "无法读取当前状态"), AppTheme.Danger);
+            return;
+        }
+        if (_batterySwitchBusy)
+        {
+            SetStatus(_statusLabel, L.T("Настройки питания применяются", "Power settings are being applied", "正在应用电源设置"), null);
+            return;
+        }
+
+        _busyTiles.Add(kind);
+        _batterySwitchBusy = true;
+        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        try
+        {
+            var target = !current;
+            var (outcome, error) = await BatteryApplyService.ApplyLidOpenPowerOnAsync(target);
+            if (IsDisposed)
+                return;
+            ShowHardwareOutcome(_statusLabel, kind, outcome, error);
+        }
+        finally
+        {
+            _batterySwitchBusy = false;
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+                RefreshState();
+        }
+    }
+
+    private async Task ToggleCallNoiseTileAsync()
+    {
+        var kind = OverviewTileKind.CallNoiseReduction;
+        if (_busyTiles.Contains(kind))
+            return;
+
+        ++_callNoiseQueryGen;
+        _busyTiles.Add(kind);
+        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        try
+        {
+            bool target;
+            if (_callNoiseEnabledCache is { } cur)
+            {
+                target = !cur;
+            }
+            else
+            {
+                var live = await Task.Run(() => AudioController.CallNoiseReduction);
+                if (IsDisposed)
+                    return;
+                if (live is { } l)
+                {
+                    _callNoiseEnabledCache = l;
+                    target = !l;
+                }
+                else
+                {
+                    SetStatus(_statusLabel, L.T("Не удалось прочитать текущее шумоподавление", "Could not read current noise reduction", "无法读取当前通话降噪状态"), AppTheme.Danger);
+                    return;
+                }
+            }
+
+            var (outcome, error) = await AudioController.ApplyCallNoiseReductionAsync(target);
+            if (IsDisposed)
+                return;
+            if (outcome == HardwareApplyOutcome.Applied)
+            {
+                _callNoiseEnabledCache = target;
+                RefreshVisibleTileValuesOnly(kind);
+                ShowTileApplied(kind);
+            }
+            else
+            {
+                ShowHardwareOutcome(_statusLabel, kind, outcome, error);
+            }
+        }
+        finally
+        {
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+            {
+                await RunCacheRefreshSafeAsync(RefreshCallNoiseCacheAsync, true);
+                if (!IsDisposed)
+                    RefreshState();
+            }
+        }
+    }
+
+    private void ToggleExternalBrightnessTile()
+    {
+        if (!Owner.ExternalBrightness.HasExternalMonitors
+            || !Owner.ExternalBrightness.Monitors.Any(m => m.SupportsBrightness))
+        {
+            ShowUnavailableTileStatus(OverviewTileKind.ExternalBrightness);
+            return;
+        }
+
+        var kind = OverviewTileKind.ExternalBrightness;
+        if (_busyTiles.Contains(kind))
+            return;
+        _busyTiles.Add(kind);
+        try
+        {
+            Owner.ExternalBrightness.UpdateSyncSetting(!HardwareSettings.ExternalBrightnessSync);
+            ShowTileApplied(kind);
+            RefreshState();
+        }
+        finally
+        {
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+                RefreshState();
+        }
+    }
+
+    private async Task ToggleTouchscreenTileAsync()
+    {
+        var kind = OverviewTileKind.Touchscreen;
+        if (_busyTiles.Contains(kind))
+            return;
+
+        var current = _touchscreenEnabledCache;
+        if (current is not { } on)
+        {
+            ShowUnavailableTileStatus(kind);
+            return;
+        }
+
+        ++_touchscreenQueryGen;
+        _busyTiles.Add(kind);
+        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        try
+        {
+            var off = on;
+            var (outcome, error) = await TouchpadApplyService.ApplyTouchscreenOffAsync(off);
+            if (IsDisposed)
+                return;
+            if (outcome == HardwareApplyOutcome.Applied)
+            {
+                _touchscreenEnabledCache = !off;
+                RefreshVisibleTileValuesOnly(kind);
+                ShowTileApplied(kind);
+            }
+            else
+            {
+                ShowHardwareOutcome(_statusLabel, kind, outcome, error);
+            }
+        }
+        finally
+        {
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+            {
+                await RunCacheRefreshSafeAsync(RefreshTouchscreenCacheAsync, true);
+                if (!IsDisposed)
+                    RefreshState();
+            }
+        }
+    }
+
+    private async Task ToggleRefreshRateAutoSwitchTileAsync()
+    {
+        var kind = OverviewTileKind.RefreshRateAutoSwitch;
+        var statusLabel = _statusLabel;
+        if (_busyTiles.Contains(kind))
+            return;
+
+        _busyTiles.Add(kind);
+        SetBusy(statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        try
+        {
+            // Keep RefreshRateSwitch as the user's persistent preference (DisplayPage DI-D3):
+            // never revert it on Busy/Failed, and never promise next power-event switch when off.
+            HardwareSettings.RefreshRateSwitch = !HardwareSettings.RefreshRateSwitch;
+            var outcome = await Owner.ApplyRefreshRateSetting(false);
+            if (IsDisposed)
+                return;
+
+            switch (outcome)
+            {
+                case RefreshRateApplyOutcome.Applied:
+                case RefreshRateApplyOutcome.NoChange:
+                    ShowTileApplied(kind);
+                    break;
+                case RefreshRateApplyOutcome.SkippedMultiDisplay:
+                    ShowTileStatus(kind, L.T(
+                        "Сохранено. Автопереключение сработает при работе только со встроенным экраном.",
+                        "Saved. Automatic switching will resume when using the built-in screen alone.",
+                        "已保存。将在仅使用内置屏幕时自动切换。"));
+                    break;
+                case RefreshRateApplyOutcome.Busy:
+                    ShowTileStatus(kind, L.T(
+                        "Переключение уже выполняется…",
+                        "A switch is already in progress…",
+                        "正在切换刷新率…"));
+                    break;
+                case RefreshRateApplyOutcome.Failed:
+                    ShowTileStatus(kind, L.T(
+                        "Не удалось переключить частоту, подробности в журнале.",
+                        "Could not switch the refresh rate. See the log for details.",
+                        "无法切换刷新率，详情见日志。"), AppTheme.Danger);
+                    break;
+                default:
+                    // RefreshRateApplyOutcome.Skipped (feature off short-circuit or fullscreen app).
+                    if (!HardwareSettings.RefreshRateSwitch)
+                    {
+                        ShowTileStatus(kind, L.T(
+                            "Сохранено. Автопереключение выключено.",
+                            "Saved. Automatic switching is off.",
+                            "已保存，自动切换已关闭。"));
+                    }
+                    else
+                    {
+                        ShowTileStatus(kind, L.T(
+                            "Сохранено. Частота изменится при следующем событии питания.",
+                            "Saved. The rate will follow on the next power event.",
+                            "已保存。将在下次电源变化时切换刷新率。"));
+                    }
+                    break;
+            }
+        }
+        finally
+        {
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+                RefreshState();
+        }
+    }
+
+    private void ToggleRegistrySwitchTile(OverviewTileKind kind, Action write)
+    {
+        if (_busyTiles.Contains(kind))
+            return;
+        _busyTiles.Add(kind);
+        try
+        {
+            write();
+        }
+        finally
+        {
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+                RefreshState();
+        }
+    }
+
+    private async Task ToggleGestureTileAsync(TouchpadEdgeGesture gesture, Label statusLabel)
+    {
+        var kind = gesture switch
+        {
+            TouchpadEdgeGesture.Brightness => OverviewTileKind.TouchpadGestureBrightness,
+            TouchpadEdgeGesture.Volume => OverviewTileKind.TouchpadGestureVolume,
+            TouchpadEdgeGesture.ControlCenter => OverviewTileKind.TouchpadGestureControlCenter,
+            _ => OverviewTileKind.TouchpadGestureWindowCorners
+        };
+        if (_busyTiles.Contains(kind))
+            return;
+
+        _busyTiles.Add(kind);
+        SetBusy(statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        try
+        {
+            var on = HardwareSettings.GetTouchpadEdgeGesture(gesture) ?? true;
+            var (outcome, error) = await TouchpadApplyService.ApplyGestureAsync(gesture, !on);
+            if (IsDisposed)
+                return;
+            ShowHardwareOutcome(statusLabel, kind, outcome, error);
+        }
+        finally
+        {
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+                RefreshState();
+        }
+    }
+
+    private async Task ApplyTouchpadTileAsync(OverviewTileKind kind, Func<Task<(HardwareApplyOutcome Outcome, string? Error)>> apply)
+    {
+        if (_busyTiles.Contains(kind))
+            return;
+
+        _busyTiles.Add(kind);
+        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        try
+        {
+            var (outcome, error) = await apply();
+            if (IsDisposed)
+                return;
+            ShowHardwareOutcome(_statusLabel, kind, outcome, error);
+        }
+        finally
+        {
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+                RefreshState();
+        }
+    }
+
+    private async Task ToggleSpeakerProfileAsync(Label statusLabel)
+    {
+        var kind = OverviewTileKind.SpeakerProfile;
+        if (_isEditing || _busyTiles.Contains(kind))
+            return;
+        var profiles = SpeakerEffectController.Profiles;
+        if (profiles.Length == 0)
+        {
+            ShowUnavailableTileStatus(kind);
+            return;
+        }
+
+        _busyTiles.Add(kind);
+        ++_speakerQueryGen; // Invalidate all in-flight status queries issued before this click.
+        var generation = ++_speakerWriteGen;
+        var previousPendingProfile = _pendingDtsProfile;
+        var isDts = SpeakerEffectController.ActiveBackend == SpeakerBackendKind.DtsXUltra;
+        SetBusy(statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        try
+        {
+            var currentProfile = _speakerProfileCache;
+            if (currentProfile is null)
+            {
+                currentProfile = await Task.Run(() => AudioController.Current);
+                if (IsDisposed || generation != _speakerWriteGen)
+                    return;
+                if (currentProfile is not { } readProfile)
+                {
+                    _speakerEverRead = false;
+                    ShowTileStatus(kind, L.T(
+                        "Не удалось прочитать текущий профиль звука",
+                        "Could not read current sound profile",
+                        "无法读取当前音效模式"), AppTheme.Danger);
+                    return;
+                }
+                _speakerProfileCache = readProfile;
+                _speakerEverRead = true;
+                RefreshVisibleTileValuesOnly(kind);
+            }
+
+            if (OverviewTileLayout.NextSpeakerProfile(currentProfile, profiles) is not { } target)
+                return;
+
+            if (isDts)
+            {
+                // Preset before await so a fast native notification cannot arrive before tracking is armed.
+                _pendingDtsProfile = target;
+                _pendingDtsGeneration = generation;
+            }
+
+            HardwareApplyOutcome outcome;
+            string? error;
+            try
+            {
+                (outcome, error) = await AudioController.ApplyAsync(target);
+            }
+            catch (Exception exception)
+            {
+                AppLog.Error($"Unexpected overview audio profile error for {target}", exception);
+                outcome = HardwareApplyOutcome.Failed;
+                error = L.T("Не удалось применить звуковой профиль.", "Could not apply the audio profile.", "无法应用音效模式。");
+            }
+
+            if (IsDisposed || generation != _speakerWriteGen)
+                return;
+
+            if (outcome == HardwareApplyOutcome.Applied)
+            {
+                if (_pendingDtsGeneration == generation)
+                    _pendingDtsProfile = null;
+                _speakerProfileCache = target;
+                _speakerEverRead = true;
+                RefreshVisibleTileValuesOnly(kind);
+                ShowTileApplied(kind);
+            }
+            else
+            {
+                if (outcome == HardwareApplyOutcome.Busy && isDts)
+                {
+                    // An immediate Busy refusal must not displace an earlier timed-out write's record.
+                    var inFlight = AudioController.InFlightDtsProfile;
+                    if (inFlight == target)
+                    {
+                        _pendingDtsProfile = target;
+                        _pendingDtsGeneration = generation;
+                    }
+                    else if (previousPendingProfile is { } prior && (inFlight is null || inFlight == prior))
+                    {
+                        _pendingDtsProfile = prior;
+                        _pendingDtsGeneration = generation;
+                    }
+                    else if (inFlight is { } activeProfile)
+                    {
+                        _pendingDtsProfile = activeProfile;
+                        _pendingDtsGeneration = generation;
+                    }
+                    else
+                    {
+                        _pendingDtsProfile = null;
+                    }
+                }
+                else if (_pendingDtsGeneration == generation)
+                {
+                    _pendingDtsProfile = null;
+                }
+
+                ShowTileStatus(kind, DescribeOutcome(outcome, error),
+                    outcome == HardwareApplyOutcome.Declined ? null : AppTheme.Danger);
+            }
+        }
+        finally
+        {
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+                await RunCacheRefreshSafeAsync(RefreshSpeakerCacheAsync, true);
+        }
+    }
+
+    private async Task ToggleMicSceneTileAsync()
+    {
+        var kind = OverviewTileKind.MicScene;
+        if (_busyTiles.Contains(kind))
+            return;
+
+        ++_micQueryGen;
+        _busyTiles.Add(kind);
+        SetBusy(_statusLabel, L.T("Применяется…", "Applying…", "正在应用…"));
+        try
+        {
+            var currentScene = _micSceneCache;
+            if (currentScene is null)
+            {
+                currentScene = await Task.Run(() => AudioController.Microphone);
+                if (IsDisposed)
+                    return;
+                if (currentScene is not { } readScene)
+                {
+                    ShowTileStatus(kind, L.T(
+                        "Не удалось прочитать текущий режим микрофона",
+                        "Could not read current microphone mode",
+                        "无法读取当前拾音模式"), AppTheme.Danger);
+                    return;
+                }
+                _micSceneCache = readScene;
+                RefreshVisibleTileValuesOnly(kind);
+            }
+
+            var next = OverviewTileLayout.NextMicrophoneScene(currentScene);
+            var (outcome, error) = await AudioController.ApplyMicrophoneAsync(next);
+            if (IsDisposed)
+                return;
+            if (outcome == HardwareApplyOutcome.Applied)
+            {
+                _micSceneCache = next;
+                RefreshVisibleTileValuesOnly(kind);
+                ShowTileApplied(kind);
+            }
+            else
+            {
+                ShowHardwareOutcome(_statusLabel, kind, outcome, error);
+            }
+        }
+        finally
+        {
+            _busyTiles.Remove(kind);
+            if (!IsDisposed)
+            {
+                await RunCacheRefreshSafeAsync(RefreshMicSceneCacheAsync, true);
+                if (!IsDisposed)
+                    RefreshState();
+            }
+        }
+    }
+
+    private async Task RunCacheRefreshSafeAsync(Func<bool, Task> refreshAsync, bool force)
+    {
+        try
+        {
+            await refreshAsync(force);
+        }
+        catch (Exception exception)
+        {
+            // A refresh after apply must never overwrite the already-reported apply outcome,
+            // and fire-and-forget callers must never leak an unobserved task exception.
+            AppLog.Error("Overview cached tile refresh failed", exception);
+        }
+    }
+
+    private async Task RefreshTouchscreenCacheAsync(bool force)
+    {
+        if (IsDisposed)
+            return;
+        if (!_visibleTileViews.ContainsKey(OverviewTileKind.Touchscreen))
+            return;
+        var now = DateTime.UtcNow;
+        if (!force && now - _lastTouchscreenQueryUtc < AsyncTileQueryMinInterval)
+            return;
+        _lastTouchscreenQueryUtc = now;
+        var gen = ++_touchscreenQueryGen;
+        bool? read;
+        try
+        {
+            read = await Task.Run(() => TouchscreenController.IsEnabled());
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Overview touchscreen state query failed", ex);
+            read = null;
+        }
+        if (IsDisposed || gen != _touchscreenQueryGen || _busyTiles.Contains(OverviewTileKind.Touchscreen))
+            return;
+        // Clear stale state on null or exception so a failed query never authorizes a device write.
+        _touchscreenEnabledCache = read;
+        RefreshVisibleTileValuesOnly(OverviewTileKind.Touchscreen);
+    }
+
+    private async Task RefreshSpeakerCacheAsync(bool force)
+    {
+        if (IsDisposed)
+            return;
+        if (!_visibleTileViews.ContainsKey(OverviewTileKind.SpeakerProfile))
+            return; // Never run DtsAudioRpc.Read() for tiles not shown in the grid.
+        var now = DateTime.UtcNow;
+        if (!force && now - _lastSpeakerQueryUtc < AsyncTileQueryMinInterval)
+            return;
+        _lastSpeakerQueryUtc = now;
+        var gen = ++_speakerQueryGen;
+        AudioProfile? read;
+        try
+        {
+            read = await Task.Run(() => AudioController.Current);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Overview speaker state query failed", ex);
+            return;
+        }
+        if (IsDisposed || gen != _speakerQueryGen || _busyTiles.Contains(OverviewTileKind.SpeakerProfile))
+            return;
+        _speakerProfileCache = read;
+        _speakerEverRead = read is not null;
+        RefreshVisibleTileValuesOnly(OverviewTileKind.SpeakerProfile);
+    }
+
+    private async Task RefreshMicSceneCacheAsync(bool force)
+    {
+        if (IsDisposed)
+            return;
+        if (!_visibleTileViews.ContainsKey(OverviewTileKind.MicScene))
+            return;
+        var now = DateTime.UtcNow;
+        if (!force && now - _lastMicQueryUtc < AsyncTileQueryMinInterval)
+            return;
+        _lastMicQueryUtc = now;
+        var gen = ++_micQueryGen;
+        MicrophoneScene? read;
+        try
+        {
+            read = await Task.Run(() => AudioController.Microphone);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Overview microphone state query failed", ex);
+            return;
+        }
+        if (IsDisposed || gen != _micQueryGen || _busyTiles.Contains(OverviewTileKind.MicScene))
+            return;
+        _micSceneCache = read;
+        RefreshVisibleTileValuesOnly(OverviewTileKind.MicScene);
+    }
+
+    private async Task RefreshCallNoiseCacheAsync(bool force)
+    {
+        if (IsDisposed)
+            return;
+        if (!_visibleTileViews.ContainsKey(OverviewTileKind.CallNoiseReduction))
+            return;
+        var now = DateTime.UtcNow;
+        if (!force && now - _lastCallNoiseQueryUtc < AsyncTileQueryMinInterval)
+            return;
+        _lastCallNoiseQueryUtc = now;
+        var gen = ++_callNoiseQueryGen;
+        bool? read;
+        try
+        {
+            read = await Task.Run(() => AudioController.CallNoiseReduction);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Overview call noise state query failed", ex);
+            return;
+        }
+        if (IsDisposed || gen != _callNoiseQueryGen || _busyTiles.Contains(OverviewTileKind.CallNoiseReduction))
+            return;
+        if (read is { } v)
+        {
+            _callNoiseEnabledCache = v;
+            RefreshVisibleTileValuesOnly(OverviewTileKind.CallNoiseReduction);
+        }
+        else if (_callNoiseEnabledCache is null)
+        {
+            RefreshVisibleTileValuesOnly(OverviewTileKind.CallNoiseReduction);
+        }
+    }
+
+    internal override bool HandleEscape()
+    {
+        if (!_isEditing)
+            return false;
+        CancelTileDrag();
+        SetEditMode(false);
+        return true;
+    }
+
+    private string GetEmptyLabelText()
+    {
+        if (_configured.Count > 0)
+        {
+            var hiddenCount = _configured.Count(k => !IsTileSupported(k));
+            return L.T(
+                "Настроенные плитки сейчас недоступны",
+                "Configured tiles are unavailable right now",
+                $"当前配置的 {hiddenCount} 张磁贴暂不可用");
+        }
+        return _isEditing
+            ? L.T(
+                "Нет плиток, нажмите Добавить или Сбросить",
+                "No tiles yet, click Add or Restore defaults",
+                "暂无快捷磁贴，点击下方添加或恢复默认")
+            : L.T("Нет отображаемых плиток", "No tiles to show", "暂未显示快捷磁贴");
+    }
+
+    private void LayoutEditBar()
+    {
+        if (_editBar.IsDisposed || _addTileButton.IsDisposed || _resetTilesButton.IsDisposed || _hiddenTilesButton.IsDisposed)
+            return;
+        var gap = Owner.Scale(Metrics.ActionButtonGap);
+        var total = _editBar.ClientSize.Width;
+        var hiddenWidth = 0;
+        if (_hiddenTilesButton.Visible)
+        {
+            var measured = TextRenderer.MeasureText(
+                _hiddenTilesButton.Text, _hiddenTilesButton.Font, new Size(int.MaxValue, 0), TextFormatFlags.NoPrefix).Width;
+            hiddenWidth = Math.Min(Math.Max(Owner.Scale(Metrics.MinLabelWidth), measured + Owner.Scale(Metrics.Space8)), Math.Max(0, total / 2));
+        }
+
+        var reserved = hiddenWidth > 0 ? hiddenWidth + gap : 0;
+        var pairSpace = Math.Max(0, total - reserved - gap);
+        var w = Math.Max(
+            Math.Min(Owner.Scale(Metrics.ActionButtonMinWidth), pairSpace / 2),
+            Math.Min(Owner.Scale(Metrics.ActionButtonDefaultWidth), pairSpace / 2));
+        var maxX = Math.Max(0, total - reserved - w);
+        _addTileButton.SetBounds(0, 0, w, _addTileButton.Height);
+        _resetTilesButton.SetBounds(Math.Min(w + gap, maxX), 0, w, _resetTilesButton.Height);
+        if (_hiddenTilesButton.Visible)
+            _hiddenTilesButton.SetBounds(Math.Max(0, total - hiddenWidth), 0, hiddenWidth, _hiddenTilesButton.Height);
+    }
+
+    private void HandleTileDragMove(OverviewTileKind sourceKind)
+    {
+        var currentScreen = Control.MousePosition;
+        if (!_isDragging)
+        {
+            var dragSize = SystemInformation.DragSize;
+            if (Math.Abs(currentScreen.X - _dragStartScreen.X) < dragSize.Width / 2
+                && Math.Abs(currentScreen.Y - _dragStartScreen.Y) < dragSize.Height / 2)
+                return;
+            _isDragging = true;
+            _suppressNextBodyClick = true;
+        }
+
+        if (_tileGrid.IsDisposed)
+            return;
+        var client = _tileGrid.PointToClient(currentScreen);
+        OverviewTileKind? hitKind = null;
+        var hitFiller = false;
+        foreach (var (kind, view) in _visibleTileViews)
+        {
+            if (view.Cell.Visible && view.Cell.Bounds.Contains(client))
+            {
+                hitKind = kind;
+                break;
+            }
+        }
+        if (hitKind is null && _oddFiller is { Visible: true } filler && filler.Bounds.Contains(client))
+            hitFiller = true;
+
+        if (hitKind == sourceKind)
+            hitKind = null;
+        SetDragTarget(hitKind, hitFiller);
+    }
+
+    private void SetDragTarget(OverviewTileKind? targetKind, bool targetFiller)
+    {
+        if (_dragTargetKind == targetKind && _dragTargetFiller == targetFiller)
+            return;
+
+        if (_dragTargetKind is { } oldKind && _visibleTileViews.TryGetValue(oldKind, out var oldView) && !oldView.Cell.IsDisposed)
+            oldView.SetDropHighlight(false);
+        if (_dragTargetFiller && _oddFiller is { IsDisposed: false } oldFiller)
+        {
+            _dragTargetFiller = false;
+            oldFiller.Invalidate();
+        }
+
+        _dragTargetKind = targetKind;
+        _dragTargetFiller = targetFiller;
+        if (targetKind is { } newKind && _visibleTileViews.TryGetValue(newKind, out var newView) && !newView.Cell.IsDisposed)
+            newView.SetDropHighlight(true);
+        if (targetFiller && _oddFiller is { IsDisposed: false } newFiller)
+            newFiller.Invalidate();
+    }
+
+    private void CompleteTileDrag(OverviewTileKind sourceKind)
+    {
+        var wasDragging = _isDragging;
+        var targetKind = _dragTargetKind;
+        var targetFiller = _dragTargetFiller;
+        CancelTileDrag();
+
+        if (!wasDragging || !_isEditing)
+            return;
+
+        OverviewTileKind? resolvedTarget = targetKind;
+        if (resolvedTarget is null && targetFiller && _visibleOrder.Count > 0)
+            resolvedTarget = _visibleOrder[^1];
+        if (resolvedTarget is not { } destKind || destKind == sourceKind)
+            return;
+
+        var fromRaw = IndexOfConfigured(sourceKind);
+        var toRaw = IndexOfConfigured(destKind);
+        if (fromRaw < 0 || toRaw < 0)
+            return;
+
+        var next = OverviewTileLayout.MoveVisibleTo(_configured, fromRaw, toRaw, IsTileSupported);
+        if (next.SequenceEqual(_configured))
+            return;
+        _suppressEditHint = false;
+        SetStatus(_statusLabel, null);
+        ApplyConfiguredChange(next, focusKind: sourceKind);
+    }
+
+    private void CancelTileDrag()
+    {
+        SetDragTarget(null, false);
+        _dragSourceKind = null;
+        _isDragging = false;
+    }
+
+    private int IndexOfConfigured(OverviewTileKind kind)
+    {
+        for (var i = 0; i < _configured.Count; i++)
+            if (_configured[i] == kind)
+                return i;
+        return -1;
+    }
+
+    private OverviewTileKind? FocusedTileKind()
+    {
+        foreach (var (kind, view) in _visibleTileViews)
+            if (!view.Cell.IsDisposed && (view.Cell.Focused || view.Cell.ContainsFocus))
+                return kind;
+        return null;
+    }
+
+    private void RestoreTileFocus(OverviewTileKind? preferredKind, int preferredVisibleIndex = -1)
+    {
+        if (IsDisposed)
+            return;
+        if (preferredKind is { } kind && _visibleTileViews.TryGetValue(kind, out var view) && !view.Cell.IsDisposed)
+        {
+            view.Cell.Focus();
+            return;
+        }
+        if (preferredVisibleIndex >= 0 && _visibleOrder.Count > 0)
+        {
+            var clamped = Math.Clamp(preferredVisibleIndex, 0, _visibleOrder.Count - 1);
+            if (_visibleTileViews.TryGetValue(_visibleOrder[clamped], out var neighbor) && !neighbor.Cell.IsDisposed)
+            {
+                neighbor.Cell.Focus();
+                return;
+            }
+        }
+        if (_visibleOrder.Count > 0 && _visibleTileViews.TryGetValue(_visibleOrder[0], out var first) && !first.Cell.IsDisposed)
+        {
+            first.Cell.Focus();
+            return;
+        }
+        _editModeButton.Focus();
+    }
+
+    private void SetEditMode(bool editing)
+    {
+        if (_isEditing == editing)
+            return;
+        CancelTileDrag();
+        _suppressNextBodyClick = false;
+        _suppressEditHint = false;
+        _isEditing = editing;
+        var text = editing ? L.T("Готово", "Done", "完成") : L.T("Настроить", "Edit", "编辑");
+        _editModeButton.Text = text;
+        _editModeButton.AccessibleName = text;
+        _editModeButton.Invalidate();
+        _statusIsEditHint = false;
+        SetStatus(_statusLabel, null);
+        RebuildVisibleGrid();
+        RefreshEditControls();
+    }
+
+    private void RefreshEditControls()
+    {
+        if (_addTileButton.IsDisposed)
+            return;
+        var hiddenCount = _configured.Count(k => !IsTileSupported(k));
+        _addTileButton.Enabled = _configured.Count < OverviewTileLayout.MaxTiles;
+        _resetTilesButton.Enabled = !_configured.SequenceEqual(OverviewTileLayout.DefaultIds);
+        _hiddenTilesButton.Visible = _isEditing && hiddenCount > 0;
+        if (_hiddenTilesButton.Visible)
+        {
+            var hiddenText = L.T($"Скрыто {hiddenCount}", $"{hiddenCount} hidden", $"未显示 {hiddenCount} 张");
+            _hiddenTilesButton.Text = hiddenText;
+            _hiddenTilesButton.AccessibleName = hiddenText;
+        }
+        LayoutEditBar();
+
+        if (!_isEditing)
+        {
+            if (_statusIsEditHint)
+            {
+                _statusIsEditHint = false;
+                SetStatus(_statusLabel, null);
+            }
+            return;
+        }
+
+        if (_busyTiles.Count > 0 || _suppressEditHint)
+            return;
+
+        string? hint;
+        if (_configured.Count >= OverviewTileLayout.MaxTiles)
+        {
+            hint = hiddenCount > 0
+                ? L.T(
+                    "Достигнут лимит 8 плиток, есть скрытые",
+                    "Limit of 8 tiles reached, some are hidden",
+                    $"已达 8 张上限，另有 {hiddenCount} 张未显示")
+                : L.T(
+                    "Достигнут лимит 8 плиток",
+                    "Limit of 8 tiles reached",
+                    "已达 8 张上限");
+        }
+        else if (_visibleOrder.Count > 0)
+        {
+            hint = L.T(
+                "Перетащите для порядка или нажмите для правки",
+                "Drag to reorder or click a tile to edit",
+                "拖动调整顺序，点击磁贴移动或替换");
+        }
+        else
+        {
+            hint = null;
+        }
+
+        _statusIsEditHint = hint is not null;
+        SetStatus(_statusLabel, hint, null);
+    }
+
+    private bool ReconcileTilesIfNeeded()
+    {
+        if (IsDisposed)
+            return false;
+
+        foreach (var kind in _visibleOrder.ToArray())
+            if (_visibleTileViews.TryGetValue(kind, out var view))
+                UpdateTileChrome(view);
+
+        var desired = _configured.Where(IsTileSupported).ToList();
+        var rebuilt = false;
+        if (!_visibleOrder.SequenceEqual(desired))
+        {
+            var hadFocus = _tileGrid.ContainsFocus;
+            var focusedKind = hadFocus ? FocusedTileKind() : null;
+            var focusedPos = focusedKind is { } fk ? _visibleOrder.IndexOf(fk) : -1;
+            RebuildVisibleGrid();
+            if (hadFocus)
+                RestoreTileFocus(focusedKind, focusedPos);
+            rebuilt = true;
+        }
+        RefreshEditControls();
+        return rebuilt;
+    }
+
+    private void ApplyConfiguredChange(
+        IReadOnlyList<OverviewTileKind> nextList,
+        OverviewTileKind? focusKind = null,
+        int focusVisibleIndex = -1)
+    {
+        var changed = !nextList.SequenceEqual(_configured);
+        _configured = nextList.ToList();
+        string? persistError = null;
+        if (changed)
+        {
+            try
+            {
+                HardwareSettings.OverviewTilesRaw = OverviewTileLayout.Serialize(_configured);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("Could not save overview tiles", ex);
+                persistError = ex.Message;
+            }
+        }
+
+        var hadFocusInGrid = _tileGrid.ContainsFocus;
+        var priorFocusKind = focusKind ?? (hadFocusInGrid ? FocusedTileKind() : null);
+        var priorFocusPos = focusVisibleIndex >= 0
+            ? focusVisibleIndex
+            : priorFocusKind is { } pk ? _visibleOrder.IndexOf(pk) : -1;
+        RebuildVisibleGrid();
+        if (!IsDisposed && hadFocusInGrid)
+            RestoreTileFocus(priorFocusKind, priorFocusPos);
+        if (persistError is { } err)
+        {
+            _suppressEditHint = true;
+            _statusIsEditHint = false;
+            SetStatus(_statusLabel, DescribeOutcome(HardwareApplyOutcome.Failed, err), AppTheme.Danger);
+        }
+        else
+        {
+            _suppressEditHint = false;
+        }
+        RefreshEditControls();
+    }
+
+    private void AddConfiguredTile(OverviewTileKind kind)
+    {
+        var before = _configured;
+        var next = OverviewTileLayout.Add(before, kind);
+        var changed = !next.SequenceEqual(before);
+        if (changed)
+        {
+            _suppressEditHint = false;
+            SetStatus(_statusLabel, null);
+        }
+        ApplyConfiguredChange(next, focusKind: changed ? kind : null);
+    }
+
+    private void RemoveConfiguredTile(OverviewTileKind kind)
+    {
+        var rawIndex = IndexOfConfigured(kind);
+        if (rawIndex < 0)
+            return;
+        var visIndex = _visibleOrder.IndexOf(kind);
+        var next = OverviewTileLayout.RemoveAt(_configured, rawIndex);
+        _suppressEditHint = false;
+        SetStatus(_statusLabel, null);
+        ApplyConfiguredChange(next, focusKind: null, focusVisibleIndex: visIndex);
+    }
+
+    private void ReplaceConfiguredAt(OverviewTileKind currentKind, OverviewTileKind newKind)
+    {
+        var rawIndex = IndexOfConfigured(currentKind);
+        if (rawIndex < 0)
+            return;
+        var next = OverviewTileLayout.ReplaceAt(_configured, rawIndex, newKind);
+        if (next.SequenceEqual(_configured))
+            return;
+        _suppressEditHint = false;
+        SetStatus(_statusLabel, null);
+        ApplyConfiguredChange(next, focusKind: newKind);
+    }
+
+    private void MoveConfiguredByKind(OverviewTileKind kind, int direction)
+    {
+        var rawIndex = IndexOfConfigured(kind);
+        if (rawIndex < 0)
+            return;
+        var next = OverviewTileLayout.MoveVisible(_configured, rawIndex, direction, IsTileSupported);
+        if (next.SequenceEqual(_configured))
+            return;
+        _suppressEditHint = false;
+        SetStatus(_statusLabel, null);
+        ApplyConfiguredChange(next, focusKind: kind);
+    }
+
+    private void ConfirmResetToDefault()
+    {
+        if (_configured.SequenceEqual(OverviewTileLayout.DefaultIds))
+            return;
+        if (MessageBox.Show(Owner,
+            L.T("Вернуть четыре плитки по умолчанию? Текущий выбор будет заменён.",
+                "Restore the four default tiles? Your current selection will be replaced.",
+                "恢复默认的 4 张磁贴？当前的自定义选择将被替换。"),
+            "Honor MagicBook Helper", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
+        _suppressEditHint = false;
+        SetStatus(_statusLabel, null);
+        ApplyConfiguredChange(OverviewTileLayout.ResetToDefault());
+    }
+
+    private void ShowHiddenTilesMenu()
+    {
+        var hidden = _configured.Where(k => !IsTileSupported(k)).ToList();
+        if (hidden.Count == 0)
+            return;
+
+        using var menu = new NativePopupMenu();
+        menu.AddItem(L.T("Нажмите, чтобы убрать", "Click to remove", "点击即可移除"), null, enabled: false);
+        menu.AddSeparator();
+        foreach (var kind in hidden)
+        {
+            var captured = kind;
+            menu.AddItem(GetTileTitle(captured), onClick: () => RunGuarded(() => RemoveConfiguredTile(captured)));
+        }
+
+        var screenPos = _hiddenTilesButton.PointToScreen(new Point(0, _hiddenTilesButton.Height));
+        var commandId = menu.Show(Owner.Handle, screenPos);
+        menu.GetCallback(commandId)?.Invoke();
+    }
+
+    private void FillCandidateSubmenus(NativePopupMenu parent, IReadOnlyList<OverviewTileKind> excluded, Action<OverviewTileKind> onPick)
+    {
+        var groups = OverviewTileLayout.CandidatesGrouped(excluded, IsTileSupported);
+        for (int gi = 0; gi < groups.Count; gi++)
+        {
+            var sub = parent.AddSubMenu(GetGroupTitle(groups[gi].Group));
+            foreach (var kind in groups[gi].Kinds)
+            {
+                var captured = kind;
+                sub.AddItem(GetTileTitle(captured), onClick: () => RunGuarded(() => onPick(captured)));
+            }
+        }
+    }
+
+    private void ShowAddTileMenu()
+    {
+        var groups = OverviewTileLayout.CandidatesGrouped(_configured, IsTileSupported);
+        var actionableCount = groups.Sum(g => g.Kinds.Count);
+        if (actionableCount == 0)
+        {
+            _suppressEditHint = true;
+            _statusIsEditHint = false;
+            SetStatus(_statusLabel, L.T("Нет доступных плиток для добавления", "No available tiles to add", "没有更多可添加的磁贴"), null);
+            return;
+        }
+
+        using var menu = new NativePopupMenu();
+        FillCandidateSubmenus(menu, _configured, kind => AddConfiguredTile(kind));
+        var screenPos = _addTileButton.PointToScreen(new Point(0, _addTileButton.Height));
+        var commandId = menu.Show(Owner.Handle, screenPos);
+        menu.GetCallback(commandId)?.Invoke();
+    }
+
+    private void ShowTileActionsMenu(OverviewTileKind kind)
+    {
+        if (!_isEditing || !_visibleTileViews.TryGetValue(kind, out var view))
+            return;
+
+        var rawIndex = IndexOfConfigured(kind);
+        if (rawIndex < 0)
+            return;
+
+        var visibleRawIndices = new List<int>();
+        for (int i = 0; i < _configured.Count; i++)
+            if (IsTileSupported(_configured[i]))
+                visibleRawIndices.Add(i);
+        int pos = visibleRawIndices.IndexOf(rawIndex);
+        bool canMoveUp = pos > 0;
+        bool canMoveDown = pos >= 0 && pos < visibleRawIndices.Count - 1;
+
+        using var menu = new NativePopupMenu();
+        menu.AddItem(L.T("Переместить раньше", "Move earlier", "前移一位"),
+            () => RunGuarded(() => MoveConfiguredByKind(kind, -1)), enabled: canMoveUp);
+        menu.AddItem(L.T("Переместить позже", "Move later", "后移一位"),
+            () => RunGuarded(() => MoveConfiguredByKind(kind, 1)), enabled: canMoveDown);
+
+        var actionableCount = OverviewTileLayout.CandidatesGrouped(_configured, IsTileSupported).Sum(g => g.Kinds.Count);
+        if (actionableCount > 0)
+        {
+            menu.AddSeparator();
+            var replaceMenu = menu.AddSubMenu(L.T("Заменить на", "Replace with", "替换为"));
+            FillCandidateSubmenus(replaceMenu, _configured, kindToReplace =>
+                RunGuarded(() => ReplaceConfiguredAt(kind, kindToReplace)));
+        }
+
+        menu.AddSeparator();
+        menu.AddItem(L.T("Убрать плитку", "Remove tile", "移除磁贴"),
+            onClick: () => RunGuarded(() => RemoveConfiguredTile(kind)), enabled: true);
+
+        var screenPos = view.Cell.PointToScreen(new Point(0, view.Cell.Height));
+        var commandId = menu.Show(Owner.Handle, screenPos);
+        menu.GetCallback(commandId)?.Invoke();
+    }
+
+    private void RunGuarded(Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("Overview shortcut edit action failed", exception);
+            if (!IsDisposed)
+                SetStatus(_statusLabel, DescribeOutcome(HardwareApplyOutcome.Failed, exception.Message), AppTheme.Danger);
+        }
+    }
+
+    private void PostFromService(Action action)
+    {
+        if (IsDisposed || !IsHandleCreated)
+            return;
+        try
+        {
+            BeginInvoke(() =>
+            {
+                if (!IsDisposed)
+                    action();
+            });
+        }
+        catch (InvalidOperationException)
+        {
+            // Handle destroyed concurrently during window close; drop the refresh.
+        }
+    }
+
+    private void SubscribeServiceEvents()
+    {
+        Owner.KeepAwake.Changed += OnKeepAwakeChanged;
+        Owner.WinKeyLock.StateChanged += OnWinKeyLockStateChanged;
+        Owner.EyeCare.ScheduleBoundaryChanged += OnEyeCareScheduleBoundaryChanged;
+        Owner.ExternalBrightness.Changed += OnExternalBrightnessChanged;
+        CallNoiseReductionController.BackendResolved += OnAudioBackendAvailabilityChanged;
+        CallNoiseReductionController.BackgroundProbeFailed += OnAudioBackendAvailabilityChanged;
+        MicrophoneSceneController.BackendResolved += OnAudioBackendAvailabilityChanged;
+        DtsAudioRpc.BackendResolved += OnAudioBackendAvailabilityChanged;
+        TouchpadVendorLink.CapabilitiesChanged += OnTouchpadCapabilitiesChanged;
+        AudioController.DtsWriteCompleted += OnOverviewDtsWriteCompleted;
+        AudioController.CallNoiseWriteCompleted += OnOverviewCallNoiseWriteCompleted;
+    }
+
+    private void UnsubscribeServiceEvents()
+    {
+        Owner.KeepAwake.Changed -= OnKeepAwakeChanged;
+        Owner.WinKeyLock.StateChanged -= OnWinKeyLockStateChanged;
+        Owner.EyeCare.ScheduleBoundaryChanged -= OnEyeCareScheduleBoundaryChanged;
+        Owner.ExternalBrightness.Changed -= OnExternalBrightnessChanged;
+        CallNoiseReductionController.BackendResolved -= OnAudioBackendAvailabilityChanged;
+        CallNoiseReductionController.BackgroundProbeFailed -= OnAudioBackendAvailabilityChanged;
+        MicrophoneSceneController.BackendResolved -= OnAudioBackendAvailabilityChanged;
+        DtsAudioRpc.BackendResolved -= OnAudioBackendAvailabilityChanged;
+        TouchpadVendorLink.CapabilitiesChanged -= OnTouchpadCapabilitiesChanged;
+        AudioController.DtsWriteCompleted -= OnOverviewDtsWriteCompleted;
+        AudioController.CallNoiseWriteCompleted -= OnOverviewCallNoiseWriteCompleted;
+    }
+
+    private void OnKeepAwakeChanged()
+        => PostFromService(() =>
+        {
+            if (IsDisposed) return;
+            RefreshVisibleTileValuesOnly(OverviewTileKind.KeepAwake);
+        });
+
+    private void OnWinKeyLockStateChanged()
+        => PostFromService(() =>
+        {
+            if (IsDisposed) return;
+            RefreshVisibleTileValuesOnly(OverviewTileKind.WinKeyLock);
+        });
+
+    private void OnEyeCareScheduleBoundaryChanged()
+        => PostFromService(() =>
+        {
+            if (IsDisposed) return;
+            RefreshState();
+        });
+
+    private void OnExternalBrightnessChanged()
+        => PostFromService(() =>
+        {
+            if (IsDisposed) return;
+            ReconcileTilesIfNeeded();
+            RefreshVisibleTileValuesOnly(OverviewTileKind.ExternalBrightness);
+        });
+
+    private void OnAudioBackendAvailabilityChanged()
+        => PostFromService(HandleAudioBackendAvailabilityChanged);
+
+    private void HandleAudioBackendAvailabilityChanged()
+    {
+        if (IsDisposed) return;
+        ReconcileTilesIfNeeded();
+        RefreshState();
+    }
+
+    private void OnTouchpadCapabilitiesChanged()
+        => PostFromService(() =>
+        {
+            if (IsDisposed) return;
+            ReconcileTilesIfNeeded();
+            RefreshState();
+        });
+
+    private void OnOverviewDtsWriteCompleted(AudioProfile profile, SpeakerWriteStatus status)
+        => PostFromService(() => HandleDtsWriteCompletedOnUi(profile, status));
+
+    private void HandleDtsWriteCompletedOnUi(AudioProfile profile, SpeakerWriteStatus status)
+    {
+        if (IsDisposed || _pendingDtsProfile != profile)
+            return; // Only track the write this page is waiting for; never overwrite status for tray/page writes.
+        _pendingDtsProfile = null;
+        if (_busyTiles.Contains(OverviewTileKind.SpeakerProfile))
+            return; // A newer write from this page is in flight: release the pointer without touching its message.
+
+        if (status == SpeakerWriteStatus.Applied)
+        {
+            _speakerProfileCache = profile;
+            _speakerEverRead = true;
+            ShowTileApplied(OverviewTileKind.SpeakerProfile);
+        }
+        else if (status == SpeakerWriteStatus.NeedsElevation)
+        {
+            ShowTileStatus(OverviewTileKind.SpeakerProfile, DescribeOutcome(HardwareApplyOutcome.Failed,
+                L.T("Для применения профиля DTS:X Ultra требуются права администратора.",
+                    "Administrator rights are required to apply the DTS:X Ultra profile.",
+                    "应用该 DTS:X Ultra 音效模式需要管理员权限。")), AppTheme.Danger);
+        }
+        else
+        {
+            ShowTileStatus(OverviewTileKind.SpeakerProfile, DescribeOutcome(HardwareApplyOutcome.Failed,
+                L.T("Служба DTS:X Ultra не приняла профиль звука.",
+                    "DTS:X Ultra did not accept the audio profile.",
+                    "DTS:X Ultra 没有接受该音效模式。")), AppTheme.Danger);
+        }
+
+        RefreshVisibleTileValuesOnly(OverviewTileKind.SpeakerProfile);
+        _ = RunCacheRefreshSafeAsync(RefreshSpeakerCacheAsync, true);
+    }
+
+    private void OnOverviewCallNoiseWriteCompleted(bool enabled, CallNoiseReductionWriteStatus status)
+        => PostFromService(() =>
+        {
+            if (IsDisposed || _busyTiles.Contains(OverviewTileKind.CallNoiseReduction))
+                return;
+            _callNoiseEnabledCache = AudioController.CachedCallNoiseReduction ?? _callNoiseEnabledCache;
+            RefreshVisibleTileValuesOnly(OverviewTileKind.CallNoiseReduction);
+            _ = RunCacheRefreshSafeAsync(RefreshCallNoiseCacheAsync, true);
+        });
 
     /// <summary>
     /// Starts or stops the one-second sampling with the page's visibility. <c>Visible</c>
@@ -638,15 +3381,10 @@ internal sealed class OverviewPage : ControlPanelPage
         UpdateSystemSampling();
         if (Visible)
             RequestSensorRefreshIfStale();
+        else
+            CancelTileDrag();
     }
 
-    /// <summary>
-    /// Asks the tray for a privileged read when the snapshot behind the strip is too old.
-    /// The tray polls the sensors when the application starts and while the pointer rests
-    /// on its icon; a panel opened from a function key or from the touchpad gesture never
-    /// touches that icon, so without this the strip would show "not refreshed" and wait
-    /// for a coincidence.
-    /// </summary>
     private void RequestSensorRefreshIfStale()
     {
         if (IsDisposed || _sensorRefreshPending)
@@ -655,9 +3393,6 @@ internal sealed class OverviewPage : ControlPanelPage
         if (HasFreshSnapshot(_state.HasHardwareState, _state.SampledAt, DateTime.UtcNow))
             return;
 
-        // OnVisibleChanged fires before ControlPanelForm.ShowPage calls RefreshState(),
-        // so re-read the cached snapshot first to avoid skipping an expired one or asking
-        // unnecessarily when the tray already refreshed while another page was open.
         _state = DeviceState.Read();
         if (_state.HasHardwareState)
             return;
@@ -668,31 +3403,20 @@ internal sealed class OverviewPage : ControlPanelPage
 
         _lastSensorRefreshRequest = now;
         _sensorRefreshPending = true;
-        // Painted before the request, not after it: the task answers in a second or two,
-        // and the strip must not say "not refreshed" while the read is already under way.
         UpdateSensorValues();
         Owner.RequestSensorRefresh();
     }
 
-    /// <summary>
-    /// The tray's read has finished. A failed or skipped one only clears the waiting
-    /// state - there is no fresh snapshot to paint either way. Page switching is what asks
-    /// again: a retry from here would hammer the privileged task while it keeps failing.
-    /// </summary>
     internal void OnSensorsFinished(bool succeeded)
     {
         if (!_sensorRefreshPending && !succeeded)
             return;
 
         _sensorRefreshPending = false;
+        ReconcileTilesIfNeeded();
         RefreshState();
     }
 
-    /// <summary>
-    /// The background task has just been bound on the settings page. The dashes were caused
-    /// by missing rights, so the read is asked for now instead of waiting for the next page
-    /// switch, and the title row stops offering a binding that already exists.
-    /// </summary>
     internal void OnBackgroundTaskBound()
     {
         _taskBound = true;
@@ -702,35 +3426,22 @@ internal sealed class OverviewPage : ControlPanelPage
         Owner.RequestSensorRefresh();
     }
 
-    /// <summary>
-    /// Paints the values from the two snapshots: the firmware one (CPU and battery
-    /// temperature, fans) and the operating-system one (load, power, memory, free space,
-    /// network). A stale firmware snapshot only blanks the firmware part of a cell - the
-    /// system values keep updating, because they do not depend on the privileged task at all.
-    /// </summary>
     private void UpdateSensorValues()
     {
         var system = SystemSensors.Current;
         var state = ExpireIfStale(_state, DateTime.UtcNow);
 
-        // The firmware readings are null when the snapshot is stale and each cell writes its
-        // own dash for them; the system readings beside them stay live.
         _cpuValue.Text = FormatProcessor(
             state.CpuTemperature,
             system.CpuLoadPercent,
             system.CpuPackageWatts);
         _fanValue.Text = FormatFans(state.Fan1Rpm, state.Fan2Rpm);
-        // The sign is the whole meaning here: the same number is a drain on battery and a
-        // charge on AC, and the cell has no room for the sentence that would say so.
         _batterySensorValue.Text = FormatBattery(state.BatteryTemperature, system.BatteryPowerWatts);
 
         var hint = ResolveSensorHint(state.HasHardwareState, _sensorRefreshPending, _taskBound);
         if (hint == SensorHint.Values)
             _sensorRefreshPending = false;
 
-        // The reason is written once, in the title row: cells full of dashes and no
-        // sentence read as if the machine had no sensors. "Not authorized" is the one
-        // reason a person can act on, so it takes the place with a link.
         ShowBindHint(hint == SensorHint.NotAuthorized);
         if (hint != SensorHint.NotAuthorized)
         {
@@ -742,9 +3453,6 @@ internal sealed class OverviewPage : ControlPanelPage
             };
             if (_sensorStale.Text != text)
             {
-                // Reading is not a fault, so it stays in the muted colour the warning would
-                // contradict. The colour goes in first: the title status fades in from the
-                // background, and the fade starts with whatever colour the label has.
                 _sensorStale.ForeColor = hint == SensorHint.Reading ? AppTheme.Muted : AppTheme.Danger;
                 _sensorStale.Text = text;
             }
@@ -757,12 +3465,6 @@ internal sealed class OverviewPage : ControlPanelPage
         _networkValue.Text = FormatNetwork(system.NetworkDownBytesPerSecond, system.NetworkUpBytesPerSecond);
     }
 
-    /// <summary>
-    /// Picks the sentence for the title row. The order is the meaning: a snapshot with
-    /// values overrides everything, a read under way outranks the missing binding it would
-    /// hide, and "not authorized" is only said when the check actually answered no - an
-    /// unanswered or failed check must not accuse the installation of anything.
-    /// </summary>
     internal static bool HasFreshSnapshot(bool hasHardwareState, DateTime? sampledAt, DateTime utcNow)
         => hasHardwareState && sampledAt is { } at && HardwareSensorSnapshot.IsFreshAt(at, utcNow);
 
@@ -797,11 +3499,6 @@ internal sealed class OverviewPage : ControlPanelPage
         _sensorStale.Visible = !show;
     }
 
-    /// <summary>
-    /// Asks, off the interface thread, whether the privileged task is bound to this file.
-    /// The inspection opens the task scheduler and compares paths, which is far too slow to
-    /// run between two repaints of a page that samples once a second.
-    /// </summary>
     private void RequestTaskBindingCheck()
     {
         if (_taskCheckRunning || IsDisposed)
@@ -820,8 +3517,6 @@ internal sealed class OverviewPage : ControlPanelPage
         }
         catch (Exception exception)
         {
-            // A failed inspection is not a missing task: claiming "not authorized" there
-            // would send people to a binding they may already have.
             AppLog.Error("Checking the privileged background task failed", exception);
         }
         finally
@@ -836,13 +3531,6 @@ internal sealed class OverviewPage : ControlPanelPage
         UpdateSensorValues();
     }
 
-    /// <summary>
-    /// Temperature, load and package power share the processor cell: any one of them alone
-    /// says little - the same 62 °C is idle next to a stopped fan and busy next to a
-    /// spinning one, and the watts are what the temperature is made of. The power is left
-    /// out rather than written as a dash on machines without the RAPL counters and on the
-    /// first sample, which only establishes their baseline.
-    /// </summary>
     private static string FormatProcessor(int? temperature, int? load, double? watts)
         => (temperature is { } value ? $"{value} °C" : "—")
             + " · "
@@ -854,19 +3542,12 @@ internal sealed class OverviewPage : ControlPanelPage
             + " · "
             + FormatPower(watts, withSign: true);
 
-    /// <summary>
-    /// One decimal of watts. The battery keeps its sign: "+12,3 Вт" while charging and
-    /// "-9,9 Вт" while discharging is the only thing that tells the two apart inside one
-    /// cell, and it is the same convention the tooltip uses. Zero is written without a sign
-    /// because the charge limit holds the battery at its threshold and no current flows -
-    /// a bare "+0,0" was read as a broken reading (issue #14).
-    /// </summary>
     private static string FormatPower(double? watts, bool withSign)
     {
         if (watts is not { } value)
             return "—";
 
-        var unit = L.T(" Вт", " W", " 瓦");
+        var unit = " W";
         if (Math.Abs(value) < 0.05)
             return "0" + unit;
 
@@ -874,14 +3555,12 @@ internal sealed class OverviewPage : ControlPanelPage
         if (!withSign)
             return number + unit;
 
-        // The sign is added here, so the number is formatted without its own: a negative
-        // value already carries one, and prefixing another printed "--6.8".
         return (value > 0 ? "+" : "-") + Math.Abs(value).ToString("0.0", CultureInfo.CurrentCulture) + unit;
     }
 
     private string FormatFans(int? first, int? second)
     {
-        var unit = L.T("об/мин", "RPM", "转/分");
+        var unit = "RPM";
         return first is { } left && second is { } right
             ? $"{left} / {right} {unit}"
             : (first ?? second) is { } fan
@@ -894,11 +3573,6 @@ internal sealed class OverviewPage : ControlPanelPage
     private static string Gigabytes(long bytes, string format)
         => (bytes / 1024d / 1024d / 1024d).ToString(format, CultureInfo.CurrentCulture);
 
-    /// <summary>
-    /// Both directions in one cell. The arrows are the only thing that tells them apart, and
-    /// the unit is written once when both share it: "↓12,3 ↑1,2 МБ/с" is the same two
-    /// numbers as "↓12,3 МБ/с ↑1,2 МБ/с" without the second unit.
-    /// </summary>
     private static string FormatNetwork(long? down, long? up)
     {
         if (down is not { } downBytes || up is not { } upBytes)
@@ -912,7 +3586,6 @@ internal sealed class OverviewPage : ControlPanelPage
                 + $" ↑{RateValue(upBytes, upMegabytes)}{RateUnit(upMegabytes)}";
     }
 
-    /// <summary>Megabytes per second from one up, kilobytes below it: "0,4 МБ/с" reads worse than "410 КБ/с".</summary>
     private static bool IsMegabytes(long bytesPerSecond) => bytesPerSecond / (1024d * 1024d) >= 1;
 
     private static string RateValue(long bytesPerSecond, bool megabytes)
@@ -930,7 +3603,9 @@ internal sealed class OverviewPage : ControlPanelPage
     {
         if (disposing)
         {
+            CancelTileDrag();
             Owner.Resize -= OnOwnerResize;
+            UnsubscribeServiceEvents();
             _systemTimer.Dispose();
         }
         base.Dispose(disposing);

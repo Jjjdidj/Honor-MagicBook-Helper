@@ -4579,6 +4579,22 @@ internal static class VerifyMain
             0,
             "PascalCase enum names that are not mere case variants of IDs are rejected");
 
+        // MaxTiles cap applies when loading tampered/oversized registry values, while still skipping
+        // unknown and duplicate tokens before reaching the cap.
+        var oversizedRaw = "unknown,battery,battery,backlight,refresh_rate,performance,keep_awake,eye_care,win_key_lock,fn_lock,lid_open_power_on,touchscreen";
+        var capped = OverviewTileLayout.ResolveConfigured(oversizedRaw);
+        AssertIds(
+            new[]
+            {
+                OverviewTileKind.Battery, OverviewTileKind.Backlight, OverviewTileKind.RefreshRate,
+                OverviewTileKind.Performance, OverviewTileKind.KeepAwake, OverviewTileKind.EyeCare,
+                OverviewTileKind.WinKeyLock, OverviewTileKind.FnLock
+            },
+            capped,
+            "ResolveConfigured caps loaded tiles at MaxTiles (8) after skipping unknowns and duplicates");
+        AssertEqual(OverviewTileLayout.Parse(oversizedRaw).Count, OverviewTileLayout.MaxTiles,
+            "Parse enforces MaxTiles cap");
+
         var serializedDefault = OverviewTileLayout.Serialize(OverviewTileLayout.DefaultIds);
         AssertEqual(serializedDefault, "battery,backlight,refresh_rate,performance", "default IDs serialize without spaces");
         AssertIds(OverviewTileLayout.DefaultIds, OverviewTileLayout.ResolveConfigured(serializedDefault), "default Serialize/ResolveConfigured roundtrip");
@@ -4759,6 +4775,35 @@ internal static class VerifyMain
         AssertEqual(OverviewTileLayout.RemoveAt(eight, 0).Count, 7, "RemoveAt works on full 8-item list");
         AssertIds(OverviewTileLayout.DefaultIds, OverviewTileLayout.ResetToDefault(), "ResetToDefault returns fresh default list");
         AssertEqual(!ReferenceEquals(OverviewTileLayout.ResetToDefault(), OverviewTileLayout.ResetToDefault()), true, "ResetToDefault returns new list each call");
+
+        // Drag-and-drop reorder helper (MoveVisibleTo) shifts visible items across hidden slots without moving hidden entries.
+        var shiftedForward = OverviewTileLayout.MoveVisibleTo(configured, 0, 4, isVisible);
+        AssertIds(
+            new[] { OverviewTileKind.Backlight, OverviewTileKind.ExternalBrightness, OverviewTileKind.EyeCare, OverviewTileKind.FnLock, OverviewTileKind.Battery },
+            shiftedForward,
+            "MoveVisibleTo shifts first visible to last visible while keeping hidden indices");
+        AssertEqual(shiftedForward[1], OverviewTileKind.ExternalBrightness, "MoveVisibleTo preserves hidden slot 1");
+        AssertEqual(shiftedForward[3], OverviewTileKind.FnLock, "MoveVisibleTo preserves hidden slot 3");
+        var shiftedBackward = OverviewTileLayout.MoveVisibleTo(shiftedForward, 4, 0, isVisible);
+        AssertIds(configured, shiftedBackward, "MoveVisibleTo roundtrips last visible back to first visible");
+        AssertIds(configured, OverviewTileLayout.MoveVisibleTo(configured, 1, 2, isVisible), "MoveVisibleTo from hidden slot is a no-op");
+        AssertIds(configured, OverviewTileLayout.MoveVisibleTo(configured, 0, 3, isVisible), "MoveVisibleTo to hidden slot is a no-op");
+        AssertIds(configured, OverviewTileLayout.MoveVisibleTo(configured, 0, 0, isVisible), "MoveVisibleTo same slot is a no-op");
+        AssertIds(configured, OverviewTileLayout.MoveVisibleTo(configured, -1, 2, isVisible), "MoveVisibleTo negative index is a no-op");
+        AssertIds(configured, OverviewTileLayout.MoveVisibleTo(configured, 0, 99, isVisible), "MoveVisibleTo out-of-range index is a no-op");
+
+        // Support gating parity rules.
+        AssertEqual(OverviewTileLayout.IsGestureTileSupported(false, true), false, "gesture tile hidden when touchpad hardware absent even if capability is unknown");
+        AssertEqual(OverviewTileLayout.IsGestureTileSupported(true, false), false, "gesture tile hidden when firmware capability reports unsupported");
+        AssertEqual(OverviewTileLayout.IsGestureTileSupported(true, true), true, "gesture tile shown only when both touchpad and capability are true");
+        AssertEqual(OverviewTileLayout.IsEyeCareColorModeSupported(false), false, "screen modes tile hidden without PixelTransformation");
+        AssertEqual(OverviewTileLayout.IsEyeCareColorModeSupported(true), true, "screen modes tile shown with PixelTransformation");
+        AssertEqual(OverviewTileLayout.IsColorModeSupported(true, true), true, "colour mode tile follows DisplayPage gating without requiring HonorNative.icc");
+        AssertEqual(OverviewTileLayout.IsColorModeSupported(true, false), false, "colour mode tile hidden without any available colour space");
+        AssertEqual(OverviewTileLayout.IsColorModeSupported(false, true), false, "colour mode tile hidden when ColorModeController unsupported");
+        AssertEqual(OverviewTileLayout.IsAutoRefreshRateSupported(0), false, "auto refresh rate unsupported with 0 rates");
+        AssertEqual(OverviewTileLayout.IsAutoRefreshRateSupported(1), false, "auto refresh rate unsupported with single rate");
+        AssertEqual(OverviewTileLayout.IsAutoRefreshRateSupported(2), true, "auto refresh rate supported with 2+ rates");
     }
 
     private static void VerifyOverviewTileCycles()

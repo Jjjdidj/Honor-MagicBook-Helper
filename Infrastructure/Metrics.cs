@@ -207,11 +207,17 @@ internal static class Metrics
 
     // ---- Overview tiles -------------------------------------------------------
     internal const int TilePaddingTop = 12;
-    internal const int TilePaddingBottom = 16;
+    internal const int TilePaddingBottom = 12;
     internal const int TileColumnInset = 12;
     internal const int TileMeterGap = 12;
     internal const int TileMeterHeight = 4;
     internal const int TileMeterSegmentGap = 3;
+    /// <summary>Control height of the overview tile meter; the 4pt track stays vertically centered inside it.</summary>
+    internal const int TileMeterControlHeight = 8;
+    /// <summary>Bottom margin between the overview cards.</summary>
+    internal const int OverviewSectionGap = 12;
+    /// <summary>Square edge length of the overview tile jump and remove icon buttons.</summary>
+    internal const int OverviewJumpButtonSize = 28;
 
     // ---- Charge range bar -----------------------------------------------------
     internal const int RangeBarTopPadding = 10;

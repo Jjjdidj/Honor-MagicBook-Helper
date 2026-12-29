@@ -181,6 +181,8 @@ internal static class OverviewTileLayout
         var seen = new HashSet<OverviewTileKind>();
         foreach (var segment in raw.Split(','))
         {
+            if (result.Count >= MaxTiles)
+                break;
             var id = segment.Trim();
             if (id.Length == 0)
                 continue;
@@ -250,6 +252,55 @@ internal static class OverviewTileLayout
         int a = visibleIndices[pos];
         int b = visibleIndices[targetPos];
         (result[a], result[b]) = (result[b], result[a]);
+        return result;
+    }
+
+    internal static bool IsGestureTileSupported(bool touchpadSupported, bool gestureCapable)
+        => touchpadSupported && gestureCapable;
+
+    internal static bool IsEyeCareColorModeSupported(bool pixelTransformationAvailable)
+        => pixelTransformationAvailable;
+
+    internal static bool IsColorModeSupported(bool colorModeSupported, bool anyColorSpaceAvailable)
+        => colorModeSupported && anyColorSpaceAvailable;
+
+    internal static bool IsAutoRefreshRateSupported(int rateCount)
+        => rateCount > 1;
+
+    internal static IReadOnlyList<OverviewTileKind> MoveVisibleTo(
+        IReadOnlyList<OverviewTileKind> configured,
+        int fromRawIndex,
+        int toRawIndex,
+        Func<OverviewTileKind, bool> isVisible)
+    {
+        var result = new List<OverviewTileKind>(configured);
+        if (fromRawIndex < 0 || fromRawIndex >= result.Count
+            || toRawIndex < 0 || toRawIndex >= result.Count
+            || fromRawIndex == toRawIndex || isVisible is null)
+            return result;
+
+        var visibleIndices = new List<int>();
+        for (var i = 0; i < result.Count; i++)
+            if (isVisible(result[i]))
+                visibleIndices.Add(i);
+
+        var fromPos = visibleIndices.IndexOf(fromRawIndex);
+        var toPos = visibleIndices.IndexOf(toRawIndex);
+        if (fromPos < 0 || toPos < 0 || fromPos == toPos)
+            return result;
+
+        // Shift only visible items across the visible slots so every hidden item keeps its exact raw index.
+        var visibleItems = new List<OverviewTileKind>(visibleIndices.Count);
+        foreach (var idx in visibleIndices)
+            visibleItems.Add(result[idx]);
+
+        var moved = visibleItems[fromPos];
+        visibleItems.RemoveAt(fromPos);
+        visibleItems.Insert(toPos, moved);
+
+        for (var pos = 0; pos < visibleIndices.Count; pos++)
+            result[visibleIndices[pos]] = visibleItems[pos];
+
         return result;
     }
 

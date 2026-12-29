@@ -171,10 +171,13 @@ internal sealed class NativePopupMenu : IDisposable
         NativeMethods.InsertMenuItem(Handle, (uint)index, true, ref info);
     }
 
-    internal int Show(IntPtr owner)
+    internal int Show(IntPtr owner) => ShowAt(owner, Control.MousePosition);
+
+    internal int Show(IntPtr owner, Point screenPosition) => ShowAt(owner, screenPosition);
+
+    private int ShowAt(IntPtr owner, Point pos)
     {
         NativeMethods.SetForegroundWindow(owner);
-        var pos = Control.MousePosition;
         _activeMenu = this;
         _state.Scale = ResolveScale(owner, pos);
         try
