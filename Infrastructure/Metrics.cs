@@ -229,19 +229,32 @@ internal static class Metrics
     internal const float SensorColumnThird = 30F;
 
     // ---- Overview tiles -------------------------------------------------------
+    internal const int TileRadius = 6;
+    internal const int TileGap = 8;
+    internal const int TilePaddingX = 12;
     internal const int TilePaddingTop = 12;
-    internal const int TilePaddingBottom = 12;
-    internal const int TileColumnInset = 12;
-    internal const int TileMeterGap = 12;
-    internal const int TileMeterHeight = 4;
-    internal const int TileMeterSegmentGap = 3;
-    /// <summary>Control height of the overview tile meter; the 4pt track stays vertically centered inside it.</summary>
-    internal const int TileMeterControlHeight = 8;
+    internal const int TilePaddingBottom = 8;
+    internal const int TileMeterGap = 8;
+    internal const int TileMeterHeight = 3;
+    internal const int TileMeterSegmentGap = 4;
+    /// <summary>Control height of the overview tile meter; accommodates the rounded battery marker.</summary>
+    internal const int TileMeterControlHeight = 12;
+    internal const int TileMeterMarkerWidth = 3;
+    internal const int TileMeterMarkerHeight = 10;
+    internal const int TileLevelBarWidth = 18;
+    internal const int TileLevelBarHeight = 4;
+    internal const int TileDotSize = 5;
+    internal const int TileDotPillWidth = 14;
+    internal const int TileDotGap = 5;
+    internal const int TileSwitchWidth = 30;
+    internal const int TileSwitchHeight = 16;
+    internal const int TileSwitchKnobSize = 10;
+    internal const int TileEditButtonHeight = 28;
     /// <summary>Bottom margin between the overview cards.</summary>
     internal const int OverviewSectionGap = 12;
     internal const int OverviewSectionGapCompact = 8;
     /// <summary>Square edge length of the overview tile jump and remove icon buttons.</summary>
-    internal const int OverviewJumpButtonSize = 28;
+    internal const int OverviewJumpButtonSize = 24;
 
     // ---- Charge range bar -----------------------------------------------------
     internal const int RangeBarTopPadding = 10;

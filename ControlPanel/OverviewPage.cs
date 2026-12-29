@@ -102,8 +102,8 @@ internal sealed class OverviewPage : ControlPanelPage
     private readonly Dictionary<OverviewTileKind, TileViewRefs> _visibleTileViews = new();
     private readonly List<OverviewTileKind> _visibleOrder = new();
     private IReadOnlyList<OverviewTileKind> _configured = Array.Empty<OverviewTileKind>();
-    private TableLayoutPanel _tileGrid = null!;
-    private readonly List<Panel> _trailingFillers = new();
+    private Panel _tileGrid = null!;
+    private Panel? _dropTailSlot;
     private int _tileColumns = 2;
     private Label _emptyLabel = null!;
     private Panel _editBar = null!;
@@ -237,6 +237,84 @@ internal sealed class OverviewPage : ControlPanelPage
         }
     }
 
+    private sealed class OverviewMiniSwitch : Control
+    {
+        private bool _isOn;
+
+        internal OverviewMiniSwitch()
+        {
+            SetStyle(
+                ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint
+                    | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw,
+                true);
+            TabStop = false;
+            Visible = false;
+            BackColor = AppTheme.TileSurface;
+        }
+
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        internal bool IsOn
+        {
+            get => _isOn;
+            set
+            {
+                if (_isOn == value)
+                    return;
+                _isOn = value;
+                Invalidate();
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs paint)
+        {
+            var graphics = paint.Graphics;
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            graphics.Clear(BackColor);
+
+            var width = Metrics.Scale(this, Metrics.TileSwitchWidth);
+            var height = Metrics.Scale(this, Metrics.TileSwitchHeight);
+            var knobSize = Metrics.Scale(this, Metrics.TileSwitchKnobSize);
+            var x = Math.Max(0, (Width - width) / 2);
+            var y = Math.Max(0, (Height - height) / 2);
+            var radius = height / 2F;
+
+            if (_isOn)
+            {
+                using (var trackBrush = new SolidBrush(AppTheme.Accent))
+                using (var trackPath = FlatPaint.RoundedRect(new RectangleF(x, y, width, height), radius))
+                    graphics.FillPath(trackBrush, trackPath);
+
+                var inset = (height - knobSize) / 2F;
+                var knobColor = AppTheme.IsDark ? Color.FromArgb(20, 24, 28) : Color.White;
+                using var knobBrush = new SolidBrush(knobColor);
+                graphics.FillEllipse(knobBrush, x + width - knobSize - inset, y + inset, knobSize, knobSize);
+            }
+            else
+            {
+                var stroke = FlatPaint.StrokeWidth(this);
+                var prevOffset = graphics.PixelOffsetMode;
+                graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                try
+                {
+                    var half = stroke / 2F;
+                    using var trackPath = FlatPaint.RoundedRect(
+                        new RectangleF(x + half, y + half, Math.Max(1F, width - stroke), Math.Max(1F, height - stroke)),
+                        Math.Max(0F, radius - half));
+                    using var pen = new Pen(AppTheme.Muted, stroke);
+                    graphics.DrawPath(pen, trackPath);
+                }
+                finally
+                {
+                    graphics.PixelOffsetMode = prevOffset;
+                }
+
+                var inset = (height - knobSize) / 2F;
+                using var knobBrush = new SolidBrush(AppTheme.Muted);
+                graphics.FillEllipse(knobBrush, x + inset, y + inset, knobSize, knobSize);
+            }
+        }
+    }
+
     private sealed class TileViewRefs
     {
         internal OverviewTile Cell = null!;
@@ -245,16 +323,18 @@ internal sealed class OverviewPage : ControlPanelPage
         internal FadingLabel Sub = null!;
         internal TileSpinner Spinner = null!;
         internal TileMeter Meter = null!;
+        internal OverviewMiniSwitch MiniSwitch = null!;
         internal PanelIconView IconView = null!;
         internal PanelIconView DragHandle = null!;
         internal FlatActionButton JumpButton = null!;
         internal FlatActionButton RemoveButton = null!;
         internal OverviewTileKind Kind;
-        internal int LeftInset;
-        internal int RightInset;
+        internal int InnerX;
         internal int TextLeft;
         internal string BaseSubText = string.Empty;
         internal bool SpinnerShown;
+        internal bool MeterShown = true;
+        internal bool MiniSwitchShown;
         internal Action<TileDropEdge> SetDropEdge = _ => { };
         internal Action<bool> SetJustDropped = _ => { };
     }
@@ -267,7 +347,7 @@ internal sealed class OverviewPage : ControlPanelPage
         // Row heights are computed from the actual fonts: at 225 % the caption
         // takes 36 points, and a hard-coded design value would cut everything off.
         var legend = AppTheme.LegendFont.Height;
-        _iconSize = Owner.Scale(Metrics.IconTile);
+        _iconSize = Owner.Scale(Metrics.IconInline);
         // The icon shares the caption line and is taller than the caption text, so the
         // line is as high as the icon: otherwise the icon would reach into the value below.
         _captionHeight = Math.Max(legend, _iconSize);
@@ -279,10 +359,10 @@ internal sealed class OverviewPage : ControlPanelPage
         _topButtonTop = Math.Max(Owner.Scale(Metrics.Space4), _captionTop + (_captionHeight - _buttonSize) / 2);
         var topButtonBottom = _topButtonTop + _buttonSize;
         _valueTop = Math.Max(
-            _captionTop + _captionHeight + Owner.Scale(Metrics.Space2),
-            topButtonBottom + Owner.Scale(Metrics.Space2));
+            _captionTop + _captionHeight + Owner.Scale(Metrics.Space4),
+            topButtonBottom);
         _subTop = _valueTop + AppTheme.ValueFont.Height + Owner.Scale(Metrics.Space2);
-        _subHeight = legend + Owner.Scale(Metrics.Space2);
+        _subHeight = legend;
         _meterTop = _subTop + _subHeight + Owner.Scale(Metrics.TileMeterGap);
         _meterHeight = Owner.Scale(Metrics.TileMeterControlHeight);
         _cellHeight = _meterTop + _meterHeight + Owner.Scale(Metrics.TilePaddingBottom);
@@ -350,12 +430,14 @@ internal sealed class OverviewPage : ControlPanelPage
         var editText = L.T("Настроить", "Edit", "编辑");
         var doneText = L.T("Готово", "Done", "完成");
         _editModeButton = CreateActionButton(editText, Metrics.MinLabelWidth);
+        _editModeButton.Font = AppTheme.LegendFont;
+        _editModeButton.Height = Owner.Scale(Metrics.TileEditButtonHeight);
         var editTextWidth = Math.Max(
             TextRenderer.MeasureText(editText, _editModeButton.Font, new Size(int.MaxValue, 0), TextFormatFlags.NoPrefix).Width,
             TextRenderer.MeasureText(doneText, _editModeButton.Font, new Size(int.MaxValue, 0), TextFormatFlags.NoPrefix).Width);
         _editModeButton.Width = Math.Max(
             Owner.Scale(Metrics.MinLabelWidth),
-            editTextWidth + Owner.Scale(Metrics.Space16 * 2));
+            editTextWidth + Owner.Scale(Metrics.Space12 * 2));
         _editModeButton.AccessibleName = editText;
         _editModeButton.Click += (_, _) => RunGuarded(() => SetEditMode(!_isEditing));
 
@@ -364,20 +446,18 @@ internal sealed class OverviewPage : ControlPanelPage
             null,
             _editModeButton,
             PanelIcon.Overview,
-            Owner.Scale(Metrics.Space4));
+            Owner.Scale(Metrics.Space8));
         _tilesCard = card;
         card.Margin = new Padding(card.Margin.Left, card.Margin.Top, card.Margin.Right, OverviewGapFor(Owner.Density));
         card.Resize += OnOwnerResize;
 
-        _tileGrid = new TableLayoutPanel
+        _tileGrid = new Panel
         {
-            ColumnCount = 2,
             AutoSize = false,
             BackColor = AppTheme.Card,
             Margin = Padding.Empty
         };
-        _tileGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-        _tileGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+        _tileGrid.Resize += (_, _) => LayoutTileGrid();
 
         _emptyLabel = new Label
         {
@@ -790,25 +870,19 @@ internal sealed class OverviewPage : ControlPanelPage
         _tileGrid.Controls.Clear();
         foreach (var view in old)
             view.Cell.Dispose();
-        foreach (var filler in _trailingFillers)
-            filler.Dispose();
-        _trailingFillers.Clear();
+        if (_dropTailSlot is not null)
+        {
+            _dropTailSlot.Dispose();
+            _dropTailSlot = null;
+        }
 
         var visibleKinds = _configured.Where(IsTileSupported).ToList();
         var columns = ComputeDesiredTileColumns(visibleKinds.Count);
         _tileColumns = columns;
-        _tileGrid.ColumnCount = columns;
-        _tileGrid.ColumnStyles.Clear();
-        for (var col = 0; col < columns; col++)
-            _tileGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / columns));
-
         var rows = Math.Max(1, (visibleKinds.Count + columns - 1) / columns);
-        _tileGrid.RowCount = rows;
-        _tileGrid.RowStyles.Clear();
-        for (var row = 0; row < rows; row++)
-            _tileGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, _cellHeight));
+        var gap = Owner.Scale(Metrics.TileGap);
 
-        _tileGrid.Height = rows * _cellHeight;
+        _tileGrid.Height = rows * _cellHeight + (rows - 1) * gap;
         _tileGrid.Visible = visibleKinds.Count > 0;
         _emptyLabel.Visible = visibleKinds.Count == 0;
         if (visibleKinds.Count == 0)
@@ -818,8 +892,8 @@ internal sealed class OverviewPage : ControlPanelPage
         for (var index = 0; index < visibleKinds.Count; index++)
         {
             var kind = visibleKinds[index];
-            var view = CreateTileView(_tileGrid, kind, index, columns);
-            _tileGrid.Controls.Add(view.Cell, index % columns, index / columns);
+            var view = CreateTileView(kind);
+            _tileGrid.Controls.Add(view.Cell);
             _visibleTileViews[kind] = view;
             _visibleOrder.Add(kind);
             UpdateTileChrome(view);
@@ -828,37 +902,36 @@ internal sealed class OverviewPage : ControlPanelPage
                 view.SetJustDropped(true);
         }
 
-        // Complete trailing crosshair borders on partial last rows so vertical and horizontal
-        // dividers align across every column regardless of the active column count.
+        // Invisible trailing drop zone on partial last rows so edit-mode drag can still land
+        // at the end without drawing empty divider boxes.
         var remainder = visibleKinds.Count % columns;
         if (visibleKinds.Count > 1 && remainder != 0)
         {
-            for (var col = remainder; col < columns; col++)
+            var tailSlot = new Panel
             {
-                var isFirstFiller = col == remainder;
-                var filler = new Panel
+                BackColor = AppTheme.Card,
+                Margin = Padding.Empty
+            };
+            tailSlot.Paint += (_, paint) =>
+            {
+                if (_dragTargetFiller && tailSlot.Width >= 6 && tailSlot.Height >= 6)
                 {
-                    Dock = DockStyle.Fill,
-                    BackColor = AppTheme.Card,
-                    Margin = Padding.Empty
-                };
-                filler.Paint += (_, paint) =>
-                {
-                    using var pen = new Pen(AppTheme.Separator);
-                    paint.Graphics.DrawLine(pen, 0, 0, 0, filler.Height);
-                    paint.Graphics.DrawLine(pen, 0, 0, filler.Width, 0);
-                    if (isFirstFiller && _dragTargetFiller && filler.Width >= 6 && filler.Height >= 6)
-                    {
-                        var stroke = Math.Max(2, FlatPaint.StrokeWidth(filler) + 1);
-                        var pad = Metrics.Scale(filler, Metrics.Space4);
-                        using var accent = new SolidBrush(AppTheme.Accent);
-                        paint.Graphics.FillRectangle(accent, 0, pad, stroke, Math.Max(4, filler.Height - pad * 2));
-                    }
-                };
-                _trailingFillers.Add(filler);
-                _tileGrid.Controls.Add(filler, col, rows - 1);
-            }
+                    var graphics = paint.Graphics;
+                    graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    var stroke = Math.Max(2, FlatPaint.StrokeWidth(tailSlot) + 1);
+                    var pad = Metrics.Scale(tailSlot, Metrics.TileRadius);
+                    using var accent = new SolidBrush(AppTheme.Accent);
+                    using var path = FlatPaint.RoundedRect(
+                        new RectangleF(0, pad, stroke, Math.Max(4, tailSlot.Height - pad * 2)),
+                        stroke / 2F);
+                    graphics.FillPath(accent, path);
+                }
+            };
+            _dropTailSlot = tailSlot;
+            _tileGrid.Controls.Add(tailSlot);
         }
+
+        LayoutTileGrid();
 
         if (previousVisible.Contains(OverviewTileKind.Touchscreen)
             && !_visibleTileViews.ContainsKey(OverviewTileKind.Touchscreen))
@@ -890,6 +963,59 @@ internal sealed class OverviewPage : ControlPanelPage
 
         EnsureTileAnimTimer();
         RefreshNewlyVisibleAsyncTiles(previousVisible);
+    }
+
+    private void LayoutTileGrid()
+    {
+        if (IsDisposed || _tileGrid.IsDisposed || _visibleOrder.Count == 0)
+            return;
+
+        var columns = Math.Max(1, _tileColumns);
+        var gap = Owner.Scale(Metrics.TileGap);
+        var gridWidth = Math.Max(0, _tileGrid.ClientSize.Width);
+        if (gridWidth <= 0)
+            return;
+
+        var totalGap = gap * (columns - 1);
+        var usable = Math.Max(columns, gridWidth - totalGap);
+        var baseWidth = usable / columns;
+        var extra = usable - baseWidth * columns;
+
+        var colLeft = new int[columns];
+        var colWidth = new int[columns];
+        var x = 0;
+        for (var col = 0; col < columns; col++)
+        {
+            var width = baseWidth + (col < extra ? 1 : 0);
+            colLeft[col] = x;
+            colWidth[col] = width;
+            x += width + gap;
+        }
+
+        for (var index = 0; index < _visibleOrder.Count; index++)
+        {
+            var kind = _visibleOrder[index];
+            if (!_visibleTileViews.TryGetValue(kind, out var view) || view.Cell.IsDisposed)
+                continue;
+            var col = index % columns;
+            var row = index / columns;
+            view.Cell.SetBounds(colLeft[col], row * (_cellHeight + gap), colWidth[col], _cellHeight);
+        }
+
+        var rows = (_visibleOrder.Count + columns - 1) / columns;
+        var expectedHeight = rows * _cellHeight + (rows - 1) * gap;
+        if (_tileGrid.Height != expectedHeight)
+            _tileGrid.Height = expectedHeight;
+
+        if (_dropTailSlot is { IsDisposed: false } tailSlot)
+        {
+            var remainder = _visibleOrder.Count % columns;
+            if (remainder != 0)
+            {
+                var left = colLeft[remainder];
+                tailSlot.SetBounds(left, (rows - 1) * (_cellHeight + gap), Math.Max(0, gridWidth - left), _cellHeight);
+            }
+        }
     }
 
     private void RefreshNewlyVisibleAsyncTiles(HashSet<OverviewTileKind> previousVisible)
@@ -930,7 +1056,8 @@ internal sealed class OverviewPage : ControlPanelPage
     {
         view.RemoveButton.Visible = _isEditing;
         view.DragHandle.Visible = _isEditing;
-        view.Meter.Visible = !_isEditing;
+        view.Meter.Visible = !_isEditing && view.MeterShown;
+        view.MiniSwitch.Visible = !_isEditing && view.MiniSwitchShown;
         view.JumpButton.Visible = !_isEditing
             && OverviewTileLayout.GetJumpPage(view.Kind) is { } jumpPage
             && Owner.PageIndex(jumpPage) >= 0;
@@ -943,6 +1070,7 @@ internal sealed class OverviewPage : ControlPanelPage
         view.Sub.Cursor = cursor;
         view.Spinner.Cursor = cursor;
         view.Meter.Cursor = cursor;
+        view.MiniSwitch.Cursor = cursor;
         view.IconView.Cursor = cursor;
         view.DragHandle.Cursor = cursor;
     }
@@ -950,11 +1078,12 @@ internal sealed class OverviewPage : ControlPanelPage
     private void LayoutCaptionAndTopButtons(TileViewRefs view)
     {
         var cell = view.Cell;
+        var innerX = view.InnerX;
         var textLeft = view.TextLeft;
-        var contentRight = Math.Max(textLeft, cell.ClientSize.Width - view.RightInset);
+        var contentRight = Math.Max(textLeft, cell.ClientSize.Width - innerX);
         var gutter = Owner.Scale(Metrics.Space4);
 
-        var bx = Math.Max(textLeft, cell.ClientSize.Width - view.RightInset - view.JumpButton.Width);
+        var bx = Math.Max(textLeft, cell.ClientSize.Width - Math.Max(Owner.Scale(Metrics.Space8), innerX - Owner.Scale(Metrics.Space4)) - view.JumpButton.Width);
         view.JumpButton.SetBounds(bx, _topButtonTop, view.JumpButton.Width, view.JumpButton.Height);
         view.RemoveButton.SetBounds(bx, _topButtonTop, view.RemoveButton.Width, view.RemoveButton.Height);
 
@@ -978,10 +1107,23 @@ internal sealed class OverviewPage : ControlPanelPage
             return Math.Max(0, right - rowLeft);
         }
 
+        var switchWidth = Owner.Scale(Metrics.TileSwitchWidth);
+        var switchHeight = Owner.Scale(Metrics.TileSwitchHeight);
+        var switchX = Math.Max(textLeft, contentRight - switchWidth);
+        var switchBandTop = _valueTop;
+        var switchBandBottom = _subTop + _subHeight;
+        var switchY = switchBandTop + Math.Max(0, (switchBandBottom - switchBandTop - switchHeight) / 2);
+        view.MiniSwitch.SetBounds(switchX, switchY, switchWidth, switchHeight);
+
+        var bodyRight = !_isEditing && view.MiniSwitchShown
+            ? Math.Max(textLeft, switchX - Owner.Scale(Metrics.Space8))
+            : contentRight;
+
         view.Caption.Width = WidthBesideTopButton(view.Caption.Top, view.Caption.Height, view.Caption.Left);
-        view.Value.Width = WidthBesideTopButton(view.Value.Top, view.Value.Height, view.Value.Left);
-        LayoutSubRow(view, WidthBesideTopButton(view.Sub.Top, view.Sub.Height, textLeft));
-        view.Meter.Width = WidthBesideTopButton(view.Meter.Top, view.Meter.Height, view.Meter.Left);
+        view.Value.Width = Math.Min(WidthBesideTopButton(view.Value.Top, view.Value.Height, view.Value.Left), Math.Max(0, bodyRight - view.Value.Left));
+        var subAvailable = Math.Min(WidthBesideTopButton(view.Sub.Top, view.Sub.Height, textLeft), Math.Max(0, bodyRight - textLeft));
+        LayoutSubRow(view, subAvailable);
+        view.Meter.Width = Math.Max(0, contentRight - view.Meter.Left);
     }
 
     private void LayoutSubRow(TileViewRefs view, int availableWidth)
@@ -1003,34 +1145,35 @@ internal sealed class OverviewPage : ControlPanelPage
         }
     }
 
-    private TileViewRefs CreateTileView(TableLayoutPanel grid, OverviewTileKind kind, int index, int columns)
+    private TileViewRefs CreateTileView(OverviewTileKind kind)
     {
         var capturedKind = kind;
-        var column = index % columns;
-        var row = index / columns;
         var caption = GetTileTitle(capturedKind);
-        var normal = AppTheme.Card;
-        var hovered = AppTheme.Surface;
-        var pressed = AppTheme.Pressed(AppTheme.Surface);
+        var normal = AppTheme.TileSurface;
+        var hovered = AppTheme.TileHover;
+        var pressed = AppTheme.TilePressed;
+        var normalBorder = AppTheme.TileBorder;
+        var hoveredBorder = AppTheme.TileHoverBorder;
 
         var cell = new OverviewTile
         {
-            Dock = DockStyle.Fill,
-            BackColor = normal,
+            BackColor = AppTheme.Card,
+            SurfaceFill = normal,
+            BorderColor = normalBorder,
             Margin = Padding.Empty,
             AccessibleName = caption,
             AccessibleRole = AccessibleRole.PushButton,
-            Cursor = _isEditing ? Cursors.Default : Cursors.Hand
+            Cursor = _isEditing ? Cursors.SizeAll : Cursors.Hand
         };
 
-        var leftInset = column > 0 ? Owner.Scale(Metrics.TileColumnInset) : 0;
-        var rightInset = column < columns - 1 ? Owner.Scale(Metrics.TileColumnInset) : 0;
-        var textLeft = leftInset + Owner.Scale(Metrics.CardTextLeft);
+        var innerX = Owner.Scale(Metrics.TilePaddingX);
+        var textLeft = innerX;
+        var captionLeft = innerX + _iconSize + Owner.Scale(Metrics.Space8);
 
         var iconView = new PanelIconView(GetTileIcon(capturedKind))
         {
             Size = new Size(_iconSize, _iconSize),
-            Location = new Point(leftInset, _captionTop + Math.Max(0, (_captionHeight - _iconSize) / 2)),
+            Location = new Point(innerX, _captionTop + Math.Max(0, (_captionHeight - _iconSize) / 2)),
             ForeColor = AppTheme.Muted,
             BackColor = normal,
             Margin = Padding.Empty
@@ -1044,7 +1187,7 @@ internal sealed class OverviewPage : ControlPanelPage
             AutoSize = false,
             AutoEllipsis = true,
             Height = _captionHeight,
-            Location = new Point(textLeft, _captionTop),
+            Location = new Point(captionLeft, _captionTop),
             Margin = Padding.Empty
         };
         var valueLabel = new FadingLabel
@@ -1081,12 +1224,18 @@ internal sealed class OverviewPage : ControlPanelPage
         };
         var meter = new TileMeter(capturedKind == OverviewTileKind.Battery
             ? TileMeter.MeterKind.Range
-            : TileMeter.MeterKind.Segments)
+            : TileMeter.MeterKind.Dots)
         {
             Height = _meterHeight,
-            Location = new Point(leftInset, _meterTop),
+            Location = new Point(textLeft, _meterTop),
             BackColor = normal,
             Margin = Padding.Empty
+        };
+        var miniSwitch = new OverviewMiniSwitch
+        {
+            BackColor = normal,
+            Margin = Padding.Empty,
+            Visible = false
         };
 
         var buttonSize = _buttonSize;
@@ -1103,6 +1252,7 @@ internal sealed class OverviewPage : ControlPanelPage
         {
             Variant = ActionButtonVariant.Icon,
             Icon = PanelIcon.Chevron,
+            IconPaddingPoints = Metrics.Space8,
             Text = string.Empty,
             Size = new Size(buttonSize, buttonSize),
             TabStop = true,
@@ -1116,6 +1266,7 @@ internal sealed class OverviewPage : ControlPanelPage
         {
             Variant = ActionButtonVariant.Icon,
             Icon = PanelIcon.Close,
+            IconPaddingPoints = Metrics.Space8,
             Text = string.Empty,
             Size = new Size(buttonSize, buttonSize),
             TabStop = true,
@@ -1132,6 +1283,7 @@ internal sealed class OverviewPage : ControlPanelPage
         cell.Controls.Add(spinner);
         cell.Controls.Add(subLabel);
         cell.Controls.Add(meter);
+        cell.Controls.Add(miniSwitch);
         cell.Controls.Add(dragHandle);
         cell.Controls.Add(jumpButton);
         cell.Controls.Add(removeButton);
@@ -1147,32 +1299,41 @@ internal sealed class OverviewPage : ControlPanelPage
             Sub = subLabel,
             Spinner = spinner,
             Meter = meter,
+            MiniSwitch = miniSwitch,
             IconView = iconView,
             DragHandle = dragHandle,
             JumpButton = jumpButton,
             RemoveButton = removeButton,
             Kind = capturedKind,
-            LeftInset = leftInset,
-            RightInset = rightInset,
+            InnerX = innerX,
             TextLeft = textLeft
         };
 
         cell.Resize += (_, _) => LayoutCaptionAndTopButtons(view);
 
-        var parts = new List<Control> { cell, iconView, captionLabel, valueLabel, spinner, subLabel, meter, dragHandle };
-        void Tint(Color color)
+        var childParts = new List<Control> { iconView, captionLabel, valueLabel, spinner, subLabel, meter, miniSwitch, dragHandle };
+        var interactiveParts = new List<Control>(childParts.Count + 1) { cell };
+        interactiveParts.AddRange(childParts);
+
+        void Tint(Color fill, Color border, bool highlighted)
         {
-            foreach (var part in parts)
-                part.BackColor = color;
-            jumpButton.BackColor = color;
-            removeButton.BackColor = color;
+            cell.SurfaceFill = fill;
+            cell.BorderColor = border;
+            foreach (var part in childParts)
+                part.BackColor = fill;
+            jumpButton.BackColor = fill;
+            jumpButton.SubtleFill = highlighted && !_isEditing;
+            removeButton.BackColor = fill;
             jumpButton.Invalidate();
             removeButton.Invalidate();
         }
 
         bool pointerOver = false;
         void RefreshTint()
-            => Tint(cell.Focused || cell.ContainsFocus || cell.DropTarget || cell.JustDropped || pointerOver ? hovered : normal);
+        {
+            var highlighted = cell.Focused || cell.ContainsFocus || cell.DropTarget || cell.JustDropped || pointerOver;
+            Tint(highlighted ? hovered : normal, highlighted ? hoveredBorder : normalBorder, highlighted);
+        }
         view.SetDropEdge = edge =>
         {
             cell.DropEdge = edge;
@@ -1201,7 +1362,7 @@ internal sealed class OverviewPage : ControlPanelPage
             });
         };
 
-        foreach (var target in parts)
+        foreach (var target in interactiveParts)
         {
             target.MouseEnter += onEnter;
             target.MouseLeave += onLeave;
@@ -1210,7 +1371,7 @@ internal sealed class OverviewPage : ControlPanelPage
                 if (e.Button != MouseButtons.Left)
                     return;
                 _suppressNextBodyClick = false;
-                Tint(pressed);
+                Tint(pressed, hoveredBorder, true);
                 if (_isEditing)
                 {
                     _dragSourceKind = capturedKind;
@@ -1249,15 +1410,6 @@ internal sealed class OverviewPage : ControlPanelPage
         removeButton.GotFocus += (_, _) => RefreshTint();
         removeButton.LostFocus += (_, _) => RefreshTint();
 
-        cell.Paint += (_, paint) =>
-        {
-            using var pen = new Pen(AppTheme.Separator);
-            if (column > 0)
-                paint.Graphics.DrawLine(pen, 0, 0, 0, cell.Height);
-            if (row > 0)
-                paint.Graphics.DrawLine(pen, 0, 0, cell.Width, 0);
-        };
-
         cell.Activate = () =>
         {
             if (!_isEditing)
@@ -1286,6 +1438,7 @@ internal sealed class OverviewPage : ControlPanelPage
         spinner.Click += onBodyClick;
         subLabel.Click += onBodyClick;
         meter.Click += onBodyClick;
+        miniSwitch.Click += onBodyClick;
         iconView.Click += onBodyClick;
         dragHandle.Click += onBodyClick;
 
@@ -1308,7 +1461,7 @@ internal sealed class OverviewPage : ControlPanelPage
         cell.KeyCommand = e => HandleTileKey(capturedKind, e);
 
         LayoutCaptionAndTopButtons(view);
-        Tint(normal);
+        Tint(normal, normalBorder, false);
         return view;
     }
 
@@ -1425,8 +1578,56 @@ internal sealed class OverviewPage : ControlPanelPage
     // Switch tiles light one blue segment only while on; off (or unknown) leaves the whole
     // track in Separator. Setting Tone.Muted on segment 0 instead would paint a bright gray
     // highlight bar, which still reads as active at a glance.
-    private static void SetSwitchMeter(TileMeter meter, bool? on)
-        => meter.SetSegments(2, on == true ? 1 : (int?)null);
+    private void ShowRangeMeter(TileViewRefs view, int start, int end, int? marker, bool activeAccent)
+    {
+        view.MeterShown = true;
+        view.MiniSwitchShown = false;
+        view.Meter.Kind = TileMeter.MeterKind.Range;
+        view.Meter.Tone = activeAccent ? Tone.Accent : Tone.Muted;
+        view.Meter.SetRange(start, end, marker);
+        view.Meter.Visible = !_isEditing;
+        view.MiniSwitch.Visible = false;
+        view.IconView.ForeColor = activeAccent ? AppTheme.Accent : AppTheme.Muted;
+        LayoutCaptionAndTopButtons(view);
+    }
+
+    private void ShowLevelsMeter(TileViewRefs view, int count, int? selected, bool activeAccent)
+    {
+        view.MeterShown = true;
+        view.MiniSwitchShown = false;
+        view.Meter.Kind = TileMeter.MeterKind.Levels;
+        view.Meter.Tone = activeAccent ? Tone.Accent : Tone.Muted;
+        view.Meter.SetSegments(count, selected);
+        view.Meter.Visible = !_isEditing;
+        view.MiniSwitch.Visible = false;
+        view.IconView.ForeColor = activeAccent ? AppTheme.Accent : AppTheme.Muted;
+        LayoutCaptionAndTopButtons(view);
+    }
+
+    private void ShowDotsMeter(TileViewRefs view, int count, int? selected, Tone tone, bool activeAccent)
+    {
+        view.MeterShown = true;
+        view.MiniSwitchShown = false;
+        view.Meter.Kind = TileMeter.MeterKind.Dots;
+        view.Meter.Tone = tone;
+        view.Meter.SetSegments(count, selected);
+        view.Meter.Visible = !_isEditing;
+        view.MiniSwitch.Visible = false;
+        view.IconView.ForeColor = activeAccent ? AppTheme.Accent : AppTheme.Muted;
+        LayoutCaptionAndTopButtons(view);
+    }
+
+    private void ShowSwitchIndicator(TileViewRefs view, bool? on)
+    {
+        view.MeterShown = false;
+        view.MiniSwitchShown = on.HasValue;
+        view.Meter.Visible = false;
+        if (on is { } state)
+            view.MiniSwitch.IsOn = state;
+        view.MiniSwitch.Visible = !_isEditing && on.HasValue;
+        view.IconView.ForeColor = on == true ? AppTheme.Accent : AppTheme.Muted;
+        LayoutCaptionAndTopButtons(view);
+    }
 
     private void RefreshVisibleTileValuesOnly(OverviewTileKind kind)
     {
@@ -1447,20 +1648,22 @@ internal sealed class OverviewPage : ControlPanelPage
                 var range = _state.ChargeStart.HasValue && _state.ChargeEnd.HasValue
                     ? (Start: _state.ChargeStart.Value, End: _state.ChargeEnd.Value)
                     : DeviceState.NominalRange(_state.BatteryMode) ?? (0, 100);
-                view.Meter.SetRange(range.Start, range.End, percent);
+                ShowRangeMeter(view, range.Start, range.End, percent, percent.HasValue);
                 break;
             }
             case OverviewTileKind.Backlight:
+            {
                 view.Value.Text = BacklightName(_state.Backlight);
                 view.Sub.Text = TimeoutName(_state.KeyboardBacklightTimeout ?? HardwareSettings.KeyboardBacklightTimeout);
-                view.Meter.SetSegments(3, _state.Backlight switch
+                var level = _state.Backlight;
+                ShowLevelsMeter(view, 3, level switch
                 {
-                    KeyboardBacklightLevel.Off => (int?)null,
-                    KeyboardBacklightLevel.Low => 1,
+                    KeyboardBacklightLevel.Low => 0,
                     KeyboardBacklightLevel.High => 2,
                     _ => (int?)null
-                });
+                }, level is KeyboardBacklightLevel.Low or KeyboardBacklightLevel.High);
                 break;
+            }
             case OverviewTileKind.RefreshRate:
                 if (_refreshDisplay is { } display)
                 {
@@ -1486,13 +1689,13 @@ internal sealed class OverviewPage : ControlPanelPage
                         : _refreshRates.Count <= segments
                             ? activeIndex
                             : (int)Math.Round(activeIndex * (segments - 1) / (double)(_refreshRates.Count - 1));
-                    view.Meter.SetSegments(segments, selectedSegment);
+                    ShowLevelsMeter(view, segments, selectedSegment, selectedSegment.HasValue);
                 }
                 else
                 {
                     view.Value.Text = "—";
                     view.Sub.Text = L.T("встроенный экран не найден", "no internal display", "未找到内置屏幕");
-                    view.Meter.SetSegments(2, null);
+                    ShowLevelsMeter(view, 2, null, false);
                 }
                 break;
             case OverviewTileKind.Performance:
@@ -1503,25 +1706,26 @@ internal sealed class OverviewPage : ControlPanelPage
                         "управляется HONOR PC Manager",
                         "controlled by HONOR PC Manager",
                         "由电脑管家控制");
+                    ShowDotsMeter(view, 2, null, Tone.Muted, false);
                 }
                 else
                 {
-                    view.Value.Text = _state.PerformanceModeActive
+                    var perf = _state.PerformanceModeActive;
+                    view.Value.Text = perf
                         ? L.T("производительный", "performance", "高性能")
                         : L.T("умный", "smart", "智能");
-                    view.Sub.Text = _state.PerformanceModeActive
+                    view.Sub.Text = perf
                         ? L.T("Fn+P выключает", "Fn+P turns it off", "Fn+P 可关闭")
                         : L.T("Fn+P включает", "Fn+P turns it on", "Fn+P 可开启");
+                    ShowDotsMeter(view, 2, perf ? 1 : 0, perf ? Tone.Accent : Tone.Muted, perf);
                 }
-                view.Meter.SetSegments(2,
-                    _state.HunterModeActive ? null : _state.PerformanceModeActive ? 1 : 0);
                 break;
             case OverviewTileKind.KeepAwake:
             {
                 var on = Owner.KeepAwake.IsActive;
                 view.Value.Text = OnOffText(on);
                 view.Sub.Text = Owner.KeepAwake.FormatStatus();
-                SetSwitchMeter(view.Meter, on);
+                ShowSwitchIndicator(view, on);
                 break;
             }
             case OverviewTileKind.EyeCare:
@@ -1537,7 +1741,7 @@ internal sealed class OverviewPage : ControlPanelPage
                         _ => ""
                     }
                     : L.T("Выключено", "Off", "已关闭");
-                SetSwitchMeter(view.Meter, on);
+                ShowSwitchIndicator(view, on);
                 break;
             }
             case OverviewTileKind.WinKeyLock:
@@ -1545,7 +1749,7 @@ internal sealed class OverviewPage : ControlPanelPage
                 var mode = Owner.WinKeyLock.Mode;
                 view.Value.Text = OnOffText(mode != WinKeyLockMode.Normal);
                 view.Sub.Text = WinKeyLockService.ModeName(mode);
-                SetSwitchMeter(view.Meter, mode != WinKeyLockMode.Normal);
+                ShowSwitchIndicator(view, mode != WinKeyLockMode.Normal);
                 break;
             }
             case OverviewTileKind.BacklightSchedule:
@@ -1553,7 +1757,7 @@ internal sealed class OverviewPage : ControlPanelPage
                 var on = HardwareSettings.BacklightScheduleEnabled;
                 view.Value.Text = OnOffText(on);
                 view.Sub.Text = $"{L.T("Вкл", "On", "开")} {HardwareSettings.BacklightOnHour:00}:00 · {L.T("Выкл", "Off", "关")} {HardwareSettings.BacklightOffHour:00}:00";
-                SetSwitchMeter(view.Meter, on);
+                ShowSwitchIndicator(view, on);
                 break;
             }
             case OverviewTileKind.FnLock:
@@ -1571,7 +1775,8 @@ internal sealed class OverviewPage : ControlPanelPage
                     FnLockMode.FunctionKeys => L.T("Fn + F1–F12", "Press Fn + F1–F12", "Fn + F1–F12 触发"),
                     _ => ""
                 };
-                view.Meter.SetSegments(2, mode == FnLockMode.Multimedia ? 0 : mode == FnLockMode.FunctionKeys ? 1 : (int?)null);
+                ShowDotsMeter(view, 2, mode == FnLockMode.Multimedia ? 0 : mode == FnLockMode.FunctionKeys ? 1 : (int?)null,
+                    Tone.Accent, mode.HasValue);
                 break;
             }
             case OverviewTileKind.LidOpenPowerOn:
@@ -1579,7 +1784,7 @@ internal sealed class OverviewPage : ControlPanelPage
                 var lid = _state.LidOpenPowerOn ?? HardwareSettings.LidOpenPowerOn;
                 view.Value.Text = lid is { } v ? OnOffText(v) : "—";
                 view.Sub.Text = L.T("При открытии крышки", "On lid open", "开盖时开机");
-                SetSwitchMeter(view.Meter, lid);
+                ShowSwitchIndicator(view, lid);
                 break;
             }
             case OverviewTileKind.CallNoiseReduction:
@@ -1587,7 +1792,7 @@ internal sealed class OverviewPage : ControlPanelPage
                 var callNoise = _callNoiseEnabledCache;
                 view.Value.Text = callNoise is { } b ? OnOffText(b) : "—";
                 view.Sub.Text = L.T("Шумоподавление", "Noise reduction", "通话降噪");
-                SetSwitchMeter(view.Meter, callNoise);
+                ShowSwitchIndicator(view, callNoise);
                 break;
             }
             case OverviewTileKind.ExternalBrightness:
@@ -1595,20 +1800,20 @@ internal sealed class OverviewPage : ControlPanelPage
                 var on = HardwareSettings.ExternalBrightnessSync;
                 view.Value.Text = OnOffText(on);
                 view.Sub.Text = L.T("Синхронизация с экраном", "Sync with display", "随亮度调节联动");
-                SetSwitchMeter(view.Meter, on);
+                ShowSwitchIndicator(view, on);
                 break;
             }
             case OverviewTileKind.ColorMode:
                 view.Value.Text = ColorModeController.ModeName(HardwareSettings.EyeCareColorSpace);
                 view.Sub.Text = L.T("Цветовая калибровка", "Colour calibration", "色彩校准");
-                SetSwitchMeter(view.Meter, HardwareSettings.EyeCareColorSpace != EyeCareColorSpace.Native);
+                ShowSwitchIndicator(view, HardwareSettings.EyeCareColorSpace != EyeCareColorSpace.Native);
                 break;
             case OverviewTileKind.Touchscreen:
             {
                 var touch = _touchscreenEnabledCache;
                 view.Value.Text = touch is { } v ? OnOffText(v) : "—";
                 view.Sub.Text = L.T("Сенсорный экран", "Touchscreen", "触摸屏");
-                SetSwitchMeter(view.Meter, touch);
+                ShowSwitchIndicator(view, touch);
                 break;
             }
             case OverviewTileKind.EyeCareColorMode:
@@ -1622,12 +1827,14 @@ internal sealed class OverviewPage : ControlPanelPage
                     _ => "—"
                 };
                 view.Sub.Text = L.T("Оттенок экрана", "Screen tone", "护眼色调");
-                view.Meter.SetSegments(3, mode switch
+                var active = mode is EyeCareColorMode.Ebook or EyeCareColorMode.Comfort;
+                ShowDotsMeter(view, 3, mode switch
                 {
+                    EyeCareColorMode.Off => 0,
                     EyeCareColorMode.Ebook => 1,
                     EyeCareColorMode.Comfort => 2,
                     _ => (int?)null
-                });
+                }, active ? Tone.Accent : Tone.Muted, active);
                 break;
             }
             case OverviewTileKind.NaturalLight:
@@ -1635,7 +1842,7 @@ internal sealed class OverviewPage : ControlPanelPage
                 var on = HardwareSettings.EyeCareNaturalLight;
                 view.Value.Text = OnOffText(on);
                 view.Sub.Text = L.T("Ритм яркости", "Brightness rhythm", "亮度节律");
-                SetSwitchMeter(view.Meter, on);
+                ShowSwitchIndicator(view, on);
                 break;
             }
             case OverviewTileKind.RefreshRateAutoSwitch:
@@ -1643,7 +1850,7 @@ internal sealed class OverviewPage : ControlPanelPage
                 var on = HardwareSettings.RefreshRateSwitch;
                 view.Value.Text = OnOffText(on);
                 view.Sub.Text = L.T("Правила питания", "Power rules", "电源规则");
-                SetSwitchMeter(view.Meter, on);
+                ShowSwitchIndicator(view, on);
                 break;
             }
             case OverviewTileKind.FunctionHotkeys:
@@ -1651,7 +1858,7 @@ internal sealed class OverviewPage : ControlPanelPage
                 var on = HardwareSettings.FunctionHotkeysEnabled;
                 view.Value.Text = OnOffText(on);
                 view.Sub.Text = L.T("Быстрые клавиши Fn", "Fn shortcuts", "Fn 快捷键");
-                SetSwitchMeter(view.Meter, on);
+                ShowSwitchIndicator(view, on);
                 break;
             }
             case OverviewTileKind.LowChargerAlert:
@@ -1659,7 +1866,7 @@ internal sealed class OverviewPage : ControlPanelPage
                 var on = HardwareSettings.LowPowerChargerAlertEnabled;
                 view.Value.Text = OnOffText(on);
                 view.Sub.Text = L.T("При подключении сети", "On AC plug-in", "接电时检测");
-                SetSwitchMeter(view.Meter, on);
+                ShowSwitchIndicator(view, on);
                 break;
             }
             case OverviewTileKind.LowBatteryAlert:
@@ -1667,7 +1874,7 @@ internal sealed class OverviewPage : ControlPanelPage
                 var on = HardwareSettings.LowBatteryAlertEnabled;
                 view.Value.Text = OnOffText(on);
                 view.Sub.Text = $"{HardwareSettings.LowBatteryAlertPercent}%";
-                SetSwitchMeter(view.Meter, on);
+                ShowSwitchIndicator(view, on);
                 break;
             }
             case OverviewTileKind.Notifications:
@@ -1675,7 +1882,7 @@ internal sealed class OverviewPage : ControlPanelPage
                 var on = HardwareSettings.NotificationsEnabled;
                 view.Value.Text = OnOffText(on);
                 view.Sub.Text = L.T("Уведомления панели", "App notifications", "应用通知");
-                SetSwitchMeter(view.Meter, on);
+                ShowSwitchIndicator(view, on);
                 break;
             }
             case OverviewTileKind.TouchpadGestureBrightness:
@@ -1686,7 +1893,7 @@ internal sealed class OverviewPage : ControlPanelPage
                 var on = HardwareSettings.GetTouchpadEdgeGesture(EdgeGestureOf(kind)) ?? true;
                 view.Value.Text = OnOffText(on);
                 view.Sub.Text = L.T("Жест тачпада", "Touchpad gesture", "触控板手势");
-                SetSwitchMeter(view.Meter, on);
+                ShowSwitchIndicator(view, on);
                 break;
             }
             case OverviewTileKind.TouchpadPressure:
@@ -1699,12 +1906,12 @@ internal sealed class OverviewPage : ControlPanelPage
                 view.Sub.Text = HardwareSettings.TouchpadPressure is null
                     ? L.T("По умолчанию", "Factory default", "出厂默认")
                     : L.T("Настроено вручную", "Set manually", "手动设置");
-                view.Meter.SetSegments(2, HardwareSettings.TouchpadPressure switch
+                ShowLevelsMeter(view, 2, HardwareSettings.TouchpadPressure switch
                 {
                     TouchpadPressureSensitivity.Low => 0,
                     TouchpadPressureSensitivity.High => 1,
                     _ => (int?)null
-                });
+                }, HardwareSettings.TouchpadPressure.HasValue);
                 break;
             case OverviewTileKind.TouchpadHaptics:
                 view.Value.Text = HardwareSettings.TouchpadHaptics switch
@@ -1717,20 +1924,20 @@ internal sealed class OverviewPage : ControlPanelPage
                 view.Sub.Text = HardwareSettings.TouchpadHaptics is null
                     ? L.T("По умолчанию", "Factory default", "出厂默认")
                     : L.T("Настроено вручную", "Set manually", "手动设置");
-                view.Meter.SetSegments(3, HardwareSettings.TouchpadHaptics switch
+                ShowLevelsMeter(view, 3, HardwareSettings.TouchpadHaptics switch
                 {
                     TouchpadHapticsLevel.Low => 0,
                     TouchpadHapticsLevel.Medium => 1,
                     TouchpadHapticsLevel.High => 2,
                     _ => (int?)null
-                });
+                }, HardwareSettings.TouchpadHaptics.HasValue);
                 break;
             case OverviewTileKind.AutoStart:
             {
                 var on = StartupManager.IsEnabled;
                 view.Value.Text = OnOffText(on);
                 view.Sub.Text = L.T("Вместе с Windows", "With Windows", "随 Windows 启动");
-                SetSwitchMeter(view.Meter, on);
+                ShowSwitchIndicator(view, on);
                 break;
             }
             case OverviewTileKind.WindowTopMost:
@@ -1738,7 +1945,7 @@ internal sealed class OverviewPage : ControlPanelPage
                 var on = Owner.TopMostEnabled;
                 view.Value.Text = OnOffText(on);
                 view.Sub.Text = L.T("Только свободное окно", "Floating window only", "仅浮动窗口生效");
-                SetSwitchMeter(view.Meter, on);
+                ShowSwitchIndicator(view, on);
                 break;
             }
             case OverviewTileKind.SpeakerProfile:
@@ -1756,31 +1963,33 @@ internal sealed class OverviewPage : ControlPanelPage
                     }
                 }
                 if (profiles.Length >= 1 && profiles.Length <= 6)
-                    view.Meter.SetSegments(profiles.Length, currentIndex >= 0 && currentIndex < profiles.Length ? currentIndex : (int?)null);
+                    ShowDotsMeter(view, profiles.Length, currentIndex >= 0 && currentIndex < profiles.Length ? currentIndex : (int?)null,
+                        Tone.Accent, currentIndex >= 0);
                 else
-                    view.Meter.SetSegments(5, null);
+                    ShowDotsMeter(view, 5, null, Tone.Muted, false);
                 break;
             }
             case OverviewTileKind.MicScene:
                 view.Value.Text = _micSceneCache is { } m ? MicrophoneSceneController.Name(m) : "—";
                 view.Sub.Text = L.T("Режим микрофона", "Mic mode", "拾音模式");
-                view.Meter.SetSegments(3, _micSceneCache switch
+                ShowDotsMeter(view, 3, _micSceneCache switch
                 {
                     MicrophoneScene.Single => 0,
                     MicrophoneScene.Group => 1,
                     MicrophoneScene.Ambient => 2,
                     _ => (int?)null
-                });
+                }, Tone.Accent, _micSceneCache.HasValue);
                 break;
             case OverviewTileKind.WindowsTheme:
             {
                 var dark = SystemTheme.IsDark;
                 view.Value.Text = dark ? L.T("Тёмная", "Dark", "深色") : L.T("Светлая", "Light", "浅色");
                 view.Sub.Text = L.T("Система и приложения", "System and apps", "系统与应用");
-                view.Meter.SetSegments(2, dark ? 1 : 0);
+                ShowDotsMeter(view, 2, dark ? 1 : 0, Tone.Accent, true);
                 break;
             }
             case OverviewTileKind.MicMute:
+                view.IconView.Icon = _micMutedCache == true ? PanelIcon.MicrophoneOff : PanelIcon.Microphone;
                 view.Value.Text = _micMutedCache switch
                 {
                     true => L.T("Выключен", "Muted", "已静音"),
@@ -1793,9 +2002,10 @@ internal sealed class OverviewPage : ControlPanelPage
                     false => L.T("Микрофон активен", "Microphone active", "正在收音"),
                     null => L.T("Нет устройства ввода", "No input device", "未读到输入设备")
                 };
-                SetSwitchMeter(view.Meter, _micMutedCache is { } micMuted ? !micMuted : null);
+                ShowSwitchIndicator(view, _micMutedCache is { } micMuted ? !micMuted : null);
                 break;
             case OverviewTileKind.CameraMute:
+                view.IconView.Icon = _cameraOffCache == true ? PanelIcon.CameraOff : PanelIcon.Camera;
                 view.Value.Text = _cameraOffCache is { } cameraOff ? OnOffText(!cameraOff) : "—";
                 view.Sub.Text = _cameraOffCache switch
                 {
@@ -1803,14 +2013,14 @@ internal sealed class OverviewPage : ControlPanelPage
                     false => L.T("Камера активна", "Camera on", "画面正常输出"),
                     null => L.T("Камера", "Camera", "摄像头")
                 };
-                SetSwitchMeter(view.Meter, _cameraOffCache is { } offState ? !offState : null);
+                ShowSwitchIndicator(view, _cameraOffCache is { } offState ? !offState : null);
                 break;
             case OverviewTileKind.WindowsPowerMode:
                 if (!_windowsBalancedScheme)
                 {
                     view.Value.Text = "—";
                     view.Sub.Text = L.T("Не сбалансированная схема", "Not on Balanced plan", "非平衡电源计划");
-                    view.Meter.SetSegments(3, null);
+                    ShowLevelsMeter(view, 3, null, false);
                 }
                 else
                 {
@@ -1820,13 +2030,13 @@ internal sealed class OverviewPage : ControlPanelPage
                     view.Sub.Text = HardwareSettings.WindowsPowerModeAutoSwitch
                         ? L.T("Автопереключение", "Auto-switch on power", "随电源自动切换")
                         : L.T("Схема питания", "Power overlay", "电源滑块模式");
-                    view.Meter.SetSegments(3, _windowsPowerMode switch
+                    ShowLevelsMeter(view, 3, _windowsPowerMode switch
                     {
                         WindowsPowerMode.BestPowerEfficiency => 0,
                         WindowsPowerMode.Balanced => 1,
                         WindowsPowerMode.BestPerformance => 2,
                         _ => (int?)null
-                    });
+                    }, _windowsPowerMode.HasValue);
                 }
                 break;
             case OverviewTileKind.OneTimeFullCharge:
@@ -1841,7 +2051,7 @@ internal sealed class OverviewPage : ControlPanelPage
                         : _state.BatteryMode is null
                             ? L.T("Нет данных о лимите", "Limit unknown", "未读到充电范围")
                             : L.T("Зарядит один раз до 100%", "Charge to 100% once", "本次充至 100% 后恢复");
-                SetSwitchMeter(view.Meter, active ? true : _state.BatteryMode is null ? null : false);
+                ShowSwitchIndicator(view, active ? true : _state.BatteryMode is null ? null : false);
                 break;
             }
         }
@@ -3576,14 +3786,8 @@ internal sealed class OverviewPage : ControlPanelPage
         }
         if (hitKind is null && sourceIndex >= 0 && sourceIndex != _visibleOrder.Count - 1)
         {
-            foreach (var filler in _trailingFillers)
-            {
-                if (filler.Visible && filler.Bounds.Contains(client))
-                {
-                    hitFiller = true;
-                    break;
-                }
-            }
+            if (_dropTailSlot is { IsDisposed: false, Visible: true } tailSlot && tailSlot.Bounds.Contains(client))
+                hitFiller = true;
         }
 
         SetDragTarget(hitKind, hitEdge, hitFiller);
@@ -3596,10 +3800,10 @@ internal sealed class OverviewPage : ControlPanelPage
 
         if (_dragTargetKind is { } oldKind && _visibleTileViews.TryGetValue(oldKind, out var oldView) && !oldView.Cell.IsDisposed)
             oldView.SetDropEdge(TileDropEdge.None);
-        if (_dragTargetFiller && _trailingFillers.Count > 0 && !_trailingFillers[0].IsDisposed)
+        if (_dragTargetFiller && _dropTailSlot is { IsDisposed: false } oldTail)
         {
             _dragTargetFiller = false;
-            _trailingFillers[0].Invalidate();
+            oldTail.Invalidate();
         }
 
         _dragTargetKind = targetKind;
@@ -3607,8 +3811,8 @@ internal sealed class OverviewPage : ControlPanelPage
         _dragTargetFiller = targetFiller;
         if (targetKind is { } newKind && _visibleTileViews.TryGetValue(newKind, out var newView) && !newView.Cell.IsDisposed)
             newView.SetDropEdge(_dragTargetEdge);
-        if (targetFiller && _trailingFillers.Count > 0 && !_trailingFillers[0].IsDisposed)
-            _trailingFillers[0].Invalidate();
+        if (targetFiller && _dropTailSlot is { IsDisposed: false } newTail)
+            newTail.Invalidate();
     }
 
     private void CompleteTileDrag(OverviewTileKind sourceKind)
@@ -3728,6 +3932,7 @@ internal sealed class OverviewPage : ControlPanelPage
         _suppressEditHint = false;
         _isEditing = editing;
         var text = editing ? L.T("Готово", "Done", "完成") : L.T("Настроить", "Edit", "编辑");
+        _editModeButton.Variant = editing ? ActionButtonVariant.Primary : ActionButtonVariant.Secondary;
         _editModeButton.Text = text;
         _editModeButton.AccessibleName = text;
         _editModeButton.Invalidate();

@@ -166,6 +166,39 @@ internal sealed class FlatActionButton : Button
     }
 
     private bool _active;
+    private bool _subtleFill;
+    private int _iconPaddingPoints = Metrics.Space4;
+
+    /// <summary>
+    /// Draws a subtle rounded backdrop pill on borderless <see cref="ActionButtonVariant.Icon"/>
+    /// buttons while keeping the icon neutral (used inside hovered overview tiles).
+    /// </summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal bool SubtleFill
+    {
+        get => _subtleFill;
+        set
+        {
+            if (_subtleFill == value)
+                return;
+            _subtleFill = value;
+            Invalidate();
+        }
+    }
+
+    /// <summary>Inner padding (design points) around an icon-only borderless button glyph.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal int IconPaddingPoints
+    {
+        get => _iconPaddingPoints;
+        set
+        {
+            if (_iconPaddingPoints == value)
+                return;
+            _iconPaddingPoints = Math.Max(0, value);
+            Invalidate();
+        }
+    }
 
 
     protected override void OnMouseEnter(EventArgs eventArgs)
@@ -247,6 +280,19 @@ internal sealed class FlatActionButton : Button
                 Enabled ? variantColor : AppTheme.Separator,
                 FlatPaint.StrokeWidth(this));
         }
+        else if (Variant == ActionButtonVariant.Icon && (_hovered || _pressed || _subtleFill) && Width >= 4 && Height >= 4)
+        {
+            // Clear to BackColor so corners match the immediate surface (e.g. a rounded tile
+            // whose own BackColor matches the outer card), then paint a subtle rounded chip.
+            graphics.Clear(BackColor);
+            var chipAlpha = !Enabled ? 0 : _pressed ? (AppTheme.IsDark ? 44 : 34) : _hovered ? (AppTheme.IsDark ? 36 : 26) : (AppTheme.IsDark ? 24 : 18);
+            if (chipAlpha > 0)
+            {
+                using var chipPath = FlatPaint.RoundedRect(new RectangleF(0, 0, Width, Height), radius);
+                using var chipBrush = new SolidBrush(Color.FromArgb(chipAlpha, AppTheme.Foreground));
+                graphics.FillPath(chipBrush, chipPath);
+            }
+        }
         else
         {
             graphics.Clear(background);
@@ -267,7 +313,9 @@ internal sealed class FlatActionButton : Button
         var iconColor = !Enabled
             ? AppTheme.Muted
             : Active ? AppTheme.Accent
-            : Variant is ActionButtonVariant.Primary or ActionButtonVariant.Danger ? variantColor : AppTheme.Muted;
+            : Variant is ActionButtonVariant.Primary or ActionButtonVariant.Danger ? variantColor
+            : Variant == ActionButtonVariant.Icon && (_hovered || _pressed || _subtleFill) ? ForeColor
+            : AppTheme.Muted;
         if (Variant == ActionButtonVariant.Link)
         {
             // A link is text, not a button: it keeps the alignment and the padding of the
@@ -297,7 +345,7 @@ internal sealed class FlatActionButton : Button
             if (Icon is { } squareIcon)
             {
                 var size = Variant == ActionButtonVariant.Icon
-                    ? Math.Max(1, Math.Min(bounds.Width, bounds.Height) - Metrics.Scale(this, Metrics.Space4))
+                    ? Math.Max(1, Math.Min(bounds.Width, bounds.Height) - Metrics.Scale(this, _iconPaddingPoints))
                     : Metrics.Scale(this, Metrics.IconInline);
                 PanelIcons.Draw(
                     graphics,

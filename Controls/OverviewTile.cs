@@ -28,6 +28,34 @@ internal sealed class OverviewTile : Panel
 
     private TileDropEdge _dropEdge;
     private bool _justDropped;
+    private Color _surfaceFill = AppTheme.TileSurface;
+    private Color _borderColor = AppTheme.TileBorder;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal Color SurfaceFill
+    {
+        get => _surfaceFill;
+        set
+        {
+            if (_surfaceFill == value)
+                return;
+            _surfaceFill = value;
+            Invalidate();
+        }
+    }
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal Color BorderColor
+    {
+        get => _borderColor;
+        set
+        {
+            if (_borderColor == value)
+                return;
+            _borderColor = value;
+            Invalidate();
+        }
+    }
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal TileDropEdge DropEdge
@@ -130,38 +158,68 @@ internal sealed class OverviewTile : Panel
 
     protected override void OnPaint(PaintEventArgs eventArgs)
     {
-        base.OnPaint(eventArgs);
+        var graphics = eventArgs.Graphics;
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        graphics.Clear(FlatPaint.BackdropColor(this));
+
         if (Width < 6 || Height < 6)
             return;
+
+        var radius = Metrics.Scale(this, Metrics.TileRadius);
+        var borderWidth = FlatPaint.StrokeWidth(this);
+        FlatPaint.FillAndDrawBorder(graphics, Size, radius, _surfaceFill, _borderColor, borderWidth);
 
         if (_dropEdge != TileDropEdge.None)
         {
             // Draw a vertical insertion line on the target edge so users see whether the
             // dragged tile lands before or after the hovered tile.
-            var stroke = Math.Max(2, FlatPaint.StrokeWidth(this) + 1);
-            var pad = Metrics.Scale(this, Metrics.Space4);
+            var stroke = Math.Max(2, borderWidth + 1);
+            var pad = Metrics.Scale(this, Metrics.TileRadius);
             var lineHeight = Math.Max(4, Height - pad * 2);
             var x = _dropEdge == TileDropEdge.Left ? 0 : Math.Max(0, Width - stroke);
             using var brush = new SolidBrush(AppTheme.Accent);
-            eventArgs.Graphics.FillRectangle(brush, x, pad, stroke, lineHeight);
+            using var path = FlatPaint.RoundedRect(new RectangleF(x, pad, stroke, lineHeight), stroke / 2F);
+            graphics.FillPath(brush, path);
             return;
         }
 
         if (_justDropped)
         {
-            var stroke = Math.Max(2, FlatPaint.StrokeWidth(this));
+            var stroke = Math.Max(2, borderWidth);
+            var pad = Metrics.Scale(this, Metrics.TileRadius);
+            var barWidth = Math.Max(4, Width - pad * 2);
             using var brush = new SolidBrush(AppTheme.Accent);
-            eventArgs.Graphics.FillRectangle(brush, 0, Math.Max(0, Height - stroke), Width, stroke);
+            using var path = FlatPaint.RoundedRect(
+                new RectangleF(pad, Math.Max(0, Height - stroke - borderWidth), barWidth, stroke),
+                stroke / 2F);
+            graphics.FillPath(brush, path);
             return;
         }
 
-        if (Focused)
+        if (Focused && ShowFocusCues)
         {
-            using var pen = new Pen(AppTheme.Accent)
+            var inset = Metrics.Scale(this, Metrics.FocusInset);
+            var previousOffset = graphics.PixelOffsetMode;
+            graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            try
             {
-                DashStyle = DashStyle.Dot
-            };
-            eventArgs.Graphics.DrawRectangle(pen, 1, 1, Width - 3, Height - 3);
+                using var path = FlatPaint.RoundedRect(
+                    new RectangleF(
+                        inset + borderWidth / 2F,
+                        inset + borderWidth / 2F,
+                        Math.Max(1F, Width - inset * 2 - borderWidth),
+                        Math.Max(1F, Height - inset * 2 - borderWidth)),
+                    Math.Max(0F, radius - inset));
+                using var pen = new Pen(AppTheme.Accent, borderWidth)
+                {
+                    DashStyle = DashStyle.Dot
+                };
+                graphics.DrawPath(pen, path);
+            }
+            finally
+            {
+                graphics.PixelOffsetMode = previousOffset;
+            }
         }
     }
 }

@@ -62,7 +62,13 @@ internal static class AppTheme
         Color Accent,
         Color Danger,
         Color Info,
-        Color Caution);
+        Color Caution,
+        Color TileSurface,
+        Color TileHover,
+        Color TilePressed,
+        Color TileBorder,
+        Color TileHoverBorder,
+        Color TileTrack);
 
     private static AppThemeMode _mode = HardwareSettings.ThemeMode;
     // What the system said the last time it was checked. Comparing the system's own value
@@ -102,11 +108,17 @@ internal static class AppTheme
     /// </summary>
     internal static Color Accent => _palette.Accent;
 
-    /// <summary>
-    /// A failure, an action that has to be confirmed first, and the driver window's
-    /// "an update is available": the one colour that means "stop and look".
-    /// </summary>
+    /// <summary>A failure, an action that has to be confirmed first, and the driver window's
+    /// "an update is available": the one colour that means "stop and look".</summary>
     internal static Color Danger => _palette.Danger;
+
+    /// <summary>Embedded rounded quick-access tile surface, hover/press shades, borders, and meter track.</summary>
+    internal static Color TileSurface => _palette.TileSurface;
+    internal static Color TileHover => _palette.TileHover;
+    internal static Color TilePressed => _palette.TilePressed;
+    internal static Color TileBorder => _palette.TileBorder;
+    internal static Color TileHoverBorder => _palette.TileHoverBorder;
+    internal static Color TileTrack => _palette.TileTrack;
 
     /// <summary>The palette entry behind a <see cref="Tone"/>.</summary>
     internal static Color ToneColor(Tone tone) => tone switch
@@ -222,7 +234,13 @@ internal static class AppTheme
             Color.FromArgb(96, 205, 255),
             Color.FromArgb(232, 92, 92),
             Color.FromArgb(122, 162, 198),
-            Color.FromArgb(222, 160, 60))
+            Color.FromArgb(222, 160, 60),
+            Color.FromArgb(44, 44, 44),
+            Color.FromArgb(53, 53, 53),
+            Color.FromArgb(58, 58, 58),
+            Color.FromArgb(58, 58, 58),
+            Color.FromArgb(84, 84, 84),
+            Color.FromArgb(66, 66, 66))
         : new Palette(
             false,
             Color.FromArgb(243, 243, 243),
@@ -235,5 +253,11 @@ internal static class AppTheme
             Color.FromArgb(0, 103, 192),
             Color.FromArgb(180, 40, 40),
             Color.FromArgb(62, 108, 152),
-            Color.FromArgb(176, 110, 0));
+            Color.FromArgb(176, 110, 0),
+            Color.FromArgb(249, 249, 250),
+            Color.FromArgb(240, 243, 247),
+            Color.FromArgb(232, 236, 242),
+            Color.FromArgb(228, 228, 231),
+            Color.FromArgb(196, 202, 210),
+            Color.FromArgb(218, 222, 228));
 }
