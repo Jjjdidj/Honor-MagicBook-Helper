@@ -19,7 +19,7 @@
 1. 删除/改写 [LICENSE](LICENSE) 中的 `Wintego` 版权声明，或在未核实前宣称其他协议。
 2. 搬入第三方项目或未明确授权的代码/资源。
 3. `git push`、打 tag、触发 CI/Release；改写已推送提交。
-4. 绕开 `HardwareCommand.ApplyAsync` 写需要管理员权限的硬件接口（例外见不变量 1）。
+4. 绕开 `HardwareCommand` 的统一提权入口写需要管理员权限的硬件接口（例外见不变量 1）。
 5. 新增常驻服务、遥测，或 README 未写明的网络请求。
 6. 无用户主动点击/显式传参时触发 `pnputil`、计划任务注册、安装/卸载、驱动导入导出。
 7. 引入仓库没有的测试框架或依赖。
@@ -27,7 +27,7 @@
 
 ## 架构不变量（违反前先停下问）
 
-1. **提权写入只走 `HardwareCommand.ApplyAsync`**：先交已注册的特权计划任务，失败才回退 UAC。用户态直写例外：一次性授权后的 `HonorAcpiDirect` 亮度/麦克风灯与 `CameraMuteService`、触控板 HID `0E` 报告 `TouchpadVendorLink`、`DtsAudioRpc`（仅拒绝访问时提权）、DDC/CI、IGCL LUT、`AmdAdlWhitePoint` 与 Gamma API。
+1. **交互式硬件提权统一走 `HardwareCommand`**。托盘用 `ApplyAsync`，面板用 `ApplyInlineAsync`。优先交给特权计划任务，仅任务不可用或确认未启动时可回退 UAC。任务已启动但结果未知时禁止重复写入。用户态直写例外：一次性授权后的 `HonorAcpiDirect` 亮度/麦克风灯与 `CameraMuteService`、触控板 HID `0E` 报告 `TouchpadVendorLink`、音频用户态后端 `DtsAudioRpc` / `SenaryPropertyStore`（仅拒绝访问时提权）与 `MicrophoneSceneController` / `SenaryElevocRpc` / `ForteMediaRpc` / `CallNoiseReductionController`、DDC/CI、IGCL LUT、`AmdAdlWhitePoint` 与 Gamma API。
 2. **单一命令槽位 `PendingHardwareCommand`**：带 requestId 和时间戳，托盘启动清过期占用（否则崩溃后永久报忙）。
 3. **exe 完整路径即任务身份**：`PrivilegedHardware.AreTasksAvailable()` 比对完整路径，挪路径或改名后下次写入会重弹 UAC。
 4. **状态唯一来源 `State/DeviceStateReader.cs`**：托盘 tooltip 与面板共用，不在 Menu/Page 各自解析。
@@ -40,13 +40,13 @@
 
 ### 1. 动手前先读
 
-`docs/control-panel-design.md` 是本地 `.gitignore` 的面板实现记忆（存在时按标题搜索/读首尾，勿整文件读入）；章节号会漂移，以标题定位。
+`docs/control-panel-design.md` 是本地 `.gitignore` 排除的面板实现记录，存在时先读顶部索引与末尾，按标题定位，勿整文件读入。已归档方案只供溯源，不执行其中的旧步骤。
 
 | 改动范围 | 先读 |
 | --- | --- |
 | 控制面板任意页面 | `docs/control-panel-design.md`（降级状态、视觉规则 §51） |
 | 性能模式/电源计划/功耗 BIOS 命令 | `docs/control-panel-design.md` §48（TurboX 架构复查） |
-| 协议相关文字 | README [开源协议](README.md#开源协议) |
+| 协议相关文字 | README [开源协议](README.md#开源协议与致谢) |
 
 改完控制面板后在 `docs/control-panel-design.md` 末尾追加新节。另读下方对应[按区域规则](#按区域规则)。
 
@@ -109,6 +109,8 @@
 ### 异步、并发与 WMI 订阅
 
 - 同步查询进 `Task.Run` 前锁住共享静态缓存；`await` 回 UI 线程后除 `IsDisposed` 和代数外，还须检查 `_busy`，防激活回刷覆写正在应用的用户状态。
+- 缓存失效时仍须跟踪未结束的底层调用并限制并发，丢弃结果不会取消 COM/RPC 调用。
+- 动态控件移除或重建后，读写回调更新界面和缓存前都要核对控件所属代数，避免旧操作污染新控件。
 - 支持 `CancellationToken` 的方法禁止外层无条件 `catch (Exception)` 吞掉 `OperationCanceledException`；并行异常退出前先等已取消的兄弟任务。
 - 含后台循环的 `IDisposable` 在 `Dispose()` 先置 `_disposed` 并取消令牌，勿在排空退出期间提前释放其正在读取的 `CancellationTokenSource`/`SemaphoreSlim`；等待与排空须完整包在 `try/catch (OperationCanceledException)` 内。
 - `ManagementEventWatcher` 统一走 `Hardware/ResilientWmiWatcher.cs`（仅 `Start()` 成功后记引用、连续健康运行后才重置退避）。
@@ -135,7 +137,7 @@
 
 ### 协议与第三方代码
 
-- 本仓库为 MIT（见 [`LICENSE`](LICENSE)），保留上游 `Wintego` 声明；改相关文字前读 README [开源协议](README.md#开源协议)。引入第三方代码前先核其原仓库协议。
+- 本仓库为 MIT（见 [`LICENSE`](LICENSE)），保留上游 `Wintego` 声明；改相关文字前读 README [开源协议](README.md#开源协议与致谢)。引入第三方代码前先核其原仓库协议。
 
 ### 代码风格
 
@@ -147,7 +149,7 @@
 - 不确定寄存器、WMI 方法名、ACPI GUID 含义或后果 → 只读不写。
 - 第三方代码协议不清；README、`AGENTS.md`、`docs/` 矛盾。
 - 看似需引入新依赖、框架、常驻服务或自动触发的系统命令。
-- 改动要违反[架构不变量](#架构不变量)。
+- 改动要违反[架构不变量](#架构不变量违反前先停下问)。
 
 ## 完成前检查（文档同步）
 
