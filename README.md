@@ -50,7 +50,9 @@
 
 某项功能仅在机型支持时显示（例如无压感触控板的机型会隐藏振动设置）；**充电上限、键盘背光与高性能模式**例外，它们在所有机型上都会显示，机型不支持时设置会被 BIOS 拒绝并记入日志。
 
-**交互方式**：左键单击托盘图标或按 **F10** 可开关控制面板（按 **Esc** 关闭），支持任务栏上方居中弹出或自由浮动窗口，右上角图钉可切换窗口置顶，所有设置结果直接内联显示在卡片内；右键托盘图标可快速切换单项设置，鼠标悬停可查看实时硬件读数。界面支持简体中文、英语和俄语，默认跟随系统语言。
+**打开面板**　左键单击托盘图标或按 **F10** 开关控制面板。面板可从屏幕底部居中或靠左滑出，也可作为浮动窗口拖动和调整大小。点击右上角图钉切换置顶。卡片会显示操作结果。按 **Esc** 退出磁贴编辑，非编辑状态下按 **Esc** 关闭面板。
+
+右键单击托盘图标可快速切换设置，悬停可查看实时硬件读数。界面支持简体中文、英语和俄语，默认跟随系统语言。
 
 概览页的「快捷入口」默认显示电池保护、键盘背光、刷新率和性能模式四张磁贴。点击磁贴主体可直接切换或循环档位，点击右上角箭头跳转到对应设置页。点击右上角「编辑」后可拖动磁贴调整顺序，或点击磁贴打开菜单进行移动、替换和移除，按 `Esc` 退出编辑；也可添加新磁贴（可选磁贴按本机硬件支持显示，最多 8 张）、清理暂不可用但占名额的隐藏磁贴或一键恢复默认。刷新率磁贴点击为即时切档，不修改随电源自动切换保存的插电/用电池档位规则，下次插拔电仍按自动规则恢复。
 
@@ -78,14 +80,18 @@ Get-FileHash .\HonorMagicBookHelper.exe -Algorithm SHA256
 
 ### 关于管理员权限
 
-首次修改硬件设置时，Windows 会弹出一次 UAC 确认。本程序借此创建名为 **Honor MagicBook Helper Privileged Hardware** 的计划任务，后续修改均通过该任务完成，不再反复弹窗。触控板左边缘调亮度手势首次使用时同样通过该任务完成一次性授权（授权前仍可调亮度，但固定步进 3% 且无系统亮度条）。由于计划任务按 exe 完整路径绑定且具备管理员权限，建议将便携版放在仅本人可写的固定目录（如 `C:\Tools\HonorMagicBookHelper` 或 `Program Files`），不要放在多人共享或临时下载目录中；移动或改名后下次修改会重新请求一次 UAC 绑定新路径。
+- **日常操作**　调整刷新率、触控板手势或通话降噪等用户态设置，无需管理员权限。
+- **需要提权的操作**　首次设置充电上限等功能时，Windows 可能弹出 UAC 确认。授权后，程序会尝试注册 **Honor MagicBook Helper Privileged Hardware** 计划任务。后续操作优先使用该任务。任务不可用或未能启动时，可能再次请求授权。驱动导入和导出各自单独请求提权。
+- **亮度手势**　触控板左边缘调亮度需要一次性授权。授权前仍可调节，每次变化 3%，不显示系统亮度条。
+
+计划任务绑定可执行文件的完整路径。请将程序放在固定目录，确保只有你或管理员可以修改文件。移动或改名后，下次需要提权时可能要求重新绑定。
 
 ## 功能键
 
 | 按键 | 默认作用 |
 | --- | --- |
 | **F3** | 关闭或开启触控板 |
-| **F7** | 麦克风静音 / 取消静音，按键指示灯同步 |
+| **F7** | 麦克风静音或取消静音，支持的机型会同步按键指示灯 |
 | **F8** | 关闭或开启摄像头（通话中可即时切换，重启后保持） |
 | **F10** | 打开或关闭控制面板（卸载荣耀电脑管家后由本程序接管） |
 | **YOYO** | 打开或关闭控制面板（荣耀智慧助手键） |
@@ -95,7 +101,9 @@ Get-FileHash .\HonorMagicBookHelper.exe -Algorithm SHA256
 | **Fn+P** | 开启或关闭高性能模式（需接通电源且电量 ≥ 20%） |
 | **Ctrl+Win** | 切换 Windows 键禁用状态（松开时触发，按第三键如切虚拟桌面时不生效；可在键盘页关闭） |
 
-按下功能键后，屏幕下方会弹出状态通知卡片（独占全屏游戏下会自动切换为轻量半透明样式；可在设置页关闭，但麦克风和摄像头键本身无指示灯，关闭卡片后将无视觉反馈）。其中 **F7、F8、F10、F12、Fn+R 和 YOYO 键**可在控制面板「键盘」页自由替换为 23 种动作或设为「无动作」；亮度、音量、背光与触控板键由固件直接处理，无法改写，但它们的动作可分配给上述可自定义键。电脑从睡眠唤醒后，本程序会自动恢复背光、触控板、充电上限与刷新率设置。
+按下功能键后，屏幕下方会弹出状态通知卡片。独占全屏游戏中会自动切换为轻量半透明样式。可在设置页关闭卡片。若机型没有指示灯或固件不支持同步，建议保留卡片，以便确认麦克风和摄像头状态。
+
+在「键盘」页，可将 **F7、F8、F10、F12、Fn+R 和 YOYO 键**分别设为 23 种动作之一或「无动作」。亮度、音量、背光与触控板键由固件直接处理，无法改写，但可将它们的动作分配给上述按键。电脑从睡眠唤醒后，程序会自动恢复背光、触控板、充电上限与刷新率设置。
 
 ## 驱动与 BIOS
 
@@ -195,10 +203,10 @@ Windows 电池报告依赖**诊断策略服务**（Diagnostic Policy Service）�
 ## 卸载
 
 1. 如需电池恢复充至 100%，先将**充电限制**设为**关闭**（该设置保存在硬件中，不会随删除程序恢复）。
-2. 打开控制面板**设置 → 卸载**，点击**清理并退出**，确认后若触摸屏当前处于关闭状态会先重新启用，随后删除计划任务、开机自启、本地配置与缓存、触摸屏控制器记录及授予当前用户的 ACPI-WMI / 摄像头键权限，然后退出。
+2. 在控制面板的**设置 → 卸载**中点击**清理并退出**。确认后，程序会执行下述管理员清理，再移除开机自启、本地设置与缓存并退出。
 3. 删除 `HonorMagicBookHelper.exe`。
 
-清理不会改动充电上限等 BIOS/EC 硬件设置。脚本化部署时，可用管理员命令行运行 `HonorMagicBookHelper.exe --uninstall-privileged-tasks` 单独移除计划任务与权限授予。
+**管理员清理**也可从管理员终端单独运行 `HonorMagicBookHelper.exe --uninstall-privileged-tasks`。它会删除特权计划任务，撤销当前用户的 ACPI-WMI 和摄像头注册表权限，清理驱动传输临时文件。若程序记录的触摸屏控制器已禁用，清理时会尝试重新启用，再移除控制器记录。单独运行此命令会保留开机自启与用户设置。两种清理方式都保留 BIOS/EC 中的充电上限。
 
 ## 已知限制
 
@@ -228,7 +236,9 @@ Windows 电池报告依赖**诊断策略服务**（Diagnostic Policy Service）�
 | 电池报告（每次覆盖） | `%LocalAppData%\HonorMagicBookHelper\battery-report.html` |
 | 硬件兼容性自检报告（脱敏纯文本） | `%LocalAppData%\HonorMagicBookHelper\hardware-self-test.txt` |
 | 色彩管道恢复标记与备份 | `%LocalAppData%\HonorMagicBookHelper\`（`pixel-transformation.bin`、`onedlut-active.flag`、`icc-profile.txt`、`amd-adl-whitepoint.bin`） |
-| 驱动导出/导入结果与临时文件 | `%ProgramData%\HonorMagicBookHelper\driver-transfer.json`、`%Temp%\HonorMagicBookHelper\` |
+| 驱动传输结果与锁文件 | `%ProgramData%\HonorMagicBookHelper\` 下的 `driver-transfer-{runId}.json`、`driver-transfer.json` 和 `driver-transfer.lock` |
+| 驱动暂存目录 | `%ProgramData%\HonorMagicBookHelper\Staging\`。清理时也会移除旧目录 `%Temp%\HonorMagicBookHelper\` |
+| 电脑管家通话降噪状态 | `HKCU\SOFTWARE\HONOR\PCManager\SmartAudio\CallNoiseStatus`，仅在已有该子键且手动设置成功时同步 |
 | 下载临时文件（自动清理） | `%LocalAppData%\HonorMagicBookHelper\DriverUpdates`、`…\AppUpdates` |
 | 计划任务 | 任务计划程序 → `Honor MagicBook Helper Privileged Hardware` |
 
@@ -240,25 +250,29 @@ Windows 电池报告依赖**诊断策略服务**（Diagnostic Policy Service）�
 <summary><b>命令行参数（脚本部署与内部调用）</b></summary>
 <br>
 
-日常使用不需要这些参数。
+日常使用无需这些参数。请在管理员终端中运行下表命令。`--set-*` 命令还会尝试注册计划任务，即使硬件拒绝了设置。
 
 | 参数 | 用途 |
 | --- | --- |
 | `--set-battery-mode <Disabled\|Home\|Office\|Travel>` | 设置充电限制档位 |
-| `--set-battery-thresholds <下限,上限>` | 设置任意充电区间，如 `40,80` |
+| `--set-battery-thresholds <下限,上限>` | 设置充电区间，如 `40,80`。两值均为 0–100 的整数，下限不能大于上限，禁止 `0,0` |
 | `--set-keyboard-backlight <Off\|Low\|High>` | 设置背光亮度 |
-| `--set-keyboard-backlight-timeout <秒>` | 设置背光熄灭时间（0 表示常亮） |
+| `--set-keyboard-backlight-timeout <秒>` | 接受 0–65535 的整数秒数。`0` 表示常亮，超过 300 秒按 300 秒处理 |
 | `--set-fn-lock <Multimedia\|FunctionKeys>` | 切换 F1–F12 快捷键模式 |
 | `--set-power-unlock <true\|false>` | 开关高性能模式 |
 | `--set-lid-open-power-on <true\|false>` | 开关开盖开机 |
-| `--set-camera-off <true\|false>` | 开关摄像头 |
-| `--set-touchscreen-off <true\|false>` | 开关触摸屏 |
-| `--install-privileged-tasks` | 只创建计划任务，不改动设置 |
-| `--uninstall-privileged-tasks` | 删除计划任务（需管理员权限） |
-| `--export-drivers <存档.zip>` | 导出第三方驱动（需管理员权限） |
+| `--set-camera-off <true\|false>` | `true` 关闭摄像头，`false` 开启 |
+| `--set-touchscreen-off <true\|false>` | `true` 禁用触摸屏，`false` 启用 |
+| `--install-privileged-tasks` | 为当前程序路径注册特权计划任务 |
+| `--uninstall-privileged-tasks` | 执行[管理员清理](#卸载)，包括尝试重新启用已记录且被禁用的触摸屏 |
+| `--export-drivers <存档.zip>` | 导出第三方驱动 |
 | `--import-drivers <存档.zip\|文件夹\|文件.inf>` | 导入并安装驱动 |
 
-`--set-*` 参数需要管理员权限，执行时会顺带创建计划任务。其余参数（`--set-honor-services`、`--set-honor-security-sdk`、`--set-audio-profile`、`--set-microphone-scene`、`--set-bios-color-profile`、`--apply-*`、`--grant-*`、`--read-sensors`、`--write-battery-report`、`--enable-diagnostic-policy`、`--remove-privileged-task`、`--run-pending-hardware-command`、`--restart-after`）供程序内部使用。退出码：`0` 成功，`1` 失败，`2` 参数无法解析。
+上表命令返回 `0` 表示成功，`1` 表示执行失败，`2` 表示参数无效或清理未全部完成。
+
+以下参数供程序内部使用。
+
+`--set-honor-services`, `--set-honor-security-sdk`, `--set-audio-profile`, `--set-microphone-scene`, `--set-bios-color-profile`, `--apply-*`, `--grant-*`, `--read-sensors`, `--write-battery-report`, `--enable-diagnostic-policy`, `--remove-privileged-task`, `--run-pending-hardware-command`, `--restart-after`
 
 </details>
 

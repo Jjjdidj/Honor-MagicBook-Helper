@@ -50,7 +50,9 @@
 
 A feature only appears when your model supports it (for example, a model without a pressure-sensitive touchpad hides vibration settings). **Charge limit, keyboard backlight, and high performance mode** are the exception: they are always shown, and on unsupported models the BIOS rejects the change with the reason logged.
 
-**How to use**: Left-click the tray icon or press **F10** to toggle the control panel (**Esc** closes it). It opens centred above the taskbar or as a resizable floating window, with a top-right pin button for always-on-top and inline card status messages; right-click the tray icon for quick single toggles or hover for live sensor readings. The UI supports Simplified Chinese, English, and Russian, following Windows by default.
+**Open the panel** by left-clicking the tray icon or pressing **F10**. Use either shortcut again to close it. The panel slides up from the bottom at the centre or left, or opens as a movable, resizable window. The pin keeps it on top. Cards show the results of your changes. **Esc** exits tile editing or closes the panel when you are not editing.
+
+Right-click the tray icon for quick settings or hover over it for live readings. The interface supports Simplified Chinese, English and Russian and follows Windows by default.
 
 The Quick access card on the Overview page shows four tiles by default: battery protection, keyboard backlight, refresh rate, and performance mode. Click a tile's body to switch or cycle its setting, or click the arrow button in its top-right corner to open the corresponding settings page. Click **Edit** in the card's top-right corner to drag tiles to reorder them, click a tile to move, replace, or remove it, press `Esc` to leave edit mode, add tiles (candidates appear according to your hardware's support, up to 8 tiles), remove hidden unavailable tiles that still occupy slots, or restore the defaults in one click. Clicking the refresh rate tile switches rates immediately and does not change the saved AC / battery rules for automatic switching, so the next switch between AC and battery still follows the saved rule.
 
@@ -78,14 +80,18 @@ Get-FileHash .\HonorMagicBookHelper.exe -Algorithm SHA256
 
 ### Administrator rights
 
-The first time you change a hardware setting, Windows shows a UAC prompt once. The app creates a scheduled task named **Honor MagicBook Helper Privileged Hardware** so every later change runs without another prompt. The touchpad left-edge brightness swipe uses the same task for a one-time grant (before granting, brightness still changes in fixed 3% steps without the Windows OSD). Because the task binds to the full executable path and runs elevated, keep the portable `.exe` in a fixed, user-only writable folder (such as `C:\Tools\HonorMagicBookHelper` or `Program Files`) rather than a shared or Downloads folder; moving or renaming it triggers a fresh UAC prompt to rebind.
+- **Everyday controls** such as refresh rate, touchpad gestures and call noise reduction work without administrator rights.
+- **Elevated operations** such as setting the charge limit may trigger a UAC prompt on first use. After approval, the app tries to register the **Honor MagicBook Helper Privileged Hardware** scheduled task. It uses that task for later operations and may prompt again if the task is unavailable or cannot start. Driver import and export each request elevation separately.
+- **Brightness gestures** use a one-time permission. Until granted, swiping along the left edge of the touchpad adjusts brightness in 3% steps without the Windows brightness indicator.
+
+The task uses the full path to the executable. Keep the app in a fixed folder where only you or an administrator can change the files. Moving or renaming the executable may require another UAC prompt to register the new path.
 
 ## Function keys
 
 | Key | Default action |
 | --- | --- |
 | **F3** | Turns the touchpad off or on |
-| **F7** | Mutes or unmutes the microphone; key light follows |
+| **F7** | Mutes or unmutes the microphone and updates the key light on supported models |
 | **F8** | Turns the camera off or on (works mid-call; state survives reboot) |
 | **F10** | Opens or closes the control panel (taken over once HONOR PC Manager is uninstalled) |
 | **YOYO** | Opens or closes the control panel (HONOR's assistant key) |
@@ -95,7 +101,9 @@ The first time you change a hardware setting, Windows shows a UAC prompt once. T
 | **Fn+P** | Turns high performance mode on or off (requires AC power and ≥ 20% battery) |
 | **Ctrl+Win** | Toggles Windows key lock on release (disarms if a third key is pressed, e.g. virtual desktop shortcuts; toggleable on Keyboard page) |
 
-Pressing these keys shows a small notification card at the bottom of the screen (automatically switching to a lightweight translucent style in exclusive-fullscreen games; can be turned off in Settings, though the mic and camera keys have no LED of their own, so disabling cards removes visual feedback). **F7, F8, F10, F12, Fn+R, and the YOYO key** can be remapped on the Keyboard page to any of 23 actions or set to "None"; brightness, volume, backlight, and touchpad keys are handled by firmware and cannot be rebound, though their actions can be assigned to the remappable keys. After wake from sleep, the app restores backlight, touchpad, charge limit, and refresh rate settings.
+Pressing a function key shows a notification card at the bottom of the screen. In exclusive fullscreen games the card switches to a lightweight translucent style. You can turn cards off in Settings. If your model lacks an indicator or the firmware cannot update it, leave cards on to confirm microphone and camera status.
+
+On the Keyboard page, assign **F7, F8, F10, F12, Fn+R and YOYO** to any of 23 actions or choose "None". Firmware handles the brightness, volume, backlight and touchpad keys directly. You can assign their actions to the keys listed above. After waking from sleep, the app restores backlight, touchpad, charge limit and refresh rate settings.
 
 ## Drivers and BIOS
 
@@ -195,10 +203,10 @@ Check whether a firewall blocks `hihonorcloud.com`, `hihonorcdn.com`, `hihonor.c
 ## Uninstall
 
 1. If you want the battery to charge to 100% again, set **Charge limit** to **Off** first (the limit is stored in hardware and persists after deleting the app).
-2. Open **Settings → Uninstall** in the control panel and click **Clean up and exit**. After confirmation, the app re-enables a disabled touchscreen if recorded, removes its scheduled task, autostart entry, local settings/cache, stored touchscreen controller record, and current-user ACPI-WMI / camera key permissions, then exits.
+2. Open **Settings → Uninstall** and select **Clean up and exit**. After confirmation, the app performs the administrative cleanup below, removes its autostart entry, local settings and cache, then exits.
 3. Delete `HonorMagicBookHelper.exe`.
 
-Cleanup does not alter BIOS/EC hardware settings such as the charge limit. For scripted removal, run `HonorMagicBookHelper.exe --uninstall-privileged-tasks` from an elevated prompt.
+For **administrative cleanup** alone, run `HonorMagicBookHelper.exe --uninstall-privileged-tasks` from an elevated terminal. It removes the scheduled task, revokes the current user's ACPI-WMI and camera registry permissions, and cleans up temporary driver transfer files. If the recorded touchscreen controller is disabled, the app tries to re-enable it before removing the record. Running the command alone preserves autostart and user settings. Both cleanup methods leave the BIOS/EC charge limit unchanged.
 
 ## Known limitations
 
@@ -228,7 +236,9 @@ Cleanup does not alter BIOS/EC hardware settings such as the charge limit. For s
 | Battery report (overwritten each export) | `%LocalAppData%\HonorMagicBookHelper\battery-report.html` |
 | Hardware self-test report (sanitized text) | `%LocalAppData%\HonorMagicBookHelper\hardware-self-test.txt` |
 | Colour pipeline recovery markers & backup | `%LocalAppData%\HonorMagicBookHelper\` (`pixel-transformation.bin`, `onedlut-active.flag`, `icc-profile.txt`, `amd-adl-whitepoint.bin`) |
-| Driver transfer result & staging files | `%ProgramData%\HonorMagicBookHelper\driver-transfer.json`, `%Temp%\HonorMagicBookHelper\` |
+| Driver transfer results and lock file | `driver-transfer-{runId}.json`, `driver-transfer.json` and `driver-transfer.lock` in `%ProgramData%\HonorMagicBookHelper\` |
+| Driver staging folder | `%ProgramData%\HonorMagicBookHelper\Staging\`. Cleanup also removes the legacy folder `%Temp%\HonorMagicBookHelper\` |
+| PC Manager call noise reduction state | `HKCU\SOFTWARE\HONOR\PCManager\SmartAudio\CallNoiseStatus`, updated only when the subkey already exists and a manual change succeeds |
 | Temporary downloads (auto-cleaned) | `%LocalAppData%\HonorMagicBookHelper\DriverUpdates`, `…\AppUpdates` |
 | Scheduled task | Task Scheduler → `Honor MagicBook Helper Privileged Hardware` |
 
@@ -240,25 +250,29 @@ The charge limit, backlight timeout, and F1–F12 hotkey mode live in hardware; 
 <summary><b>Command-line arguments (scripting and internal calls)</b></summary>
 <br>
 
-Not needed for everyday use.
+For scripted use, run the following commands from an elevated terminal. The `--set-*` commands also try to register the scheduled task even if the hardware rejects the setting.
 
 | Argument | Purpose |
 | --- | --- |
 | `--set-battery-mode <Disabled\|Home\|Office\|Travel>` | Sets the charge limit |
-| `--set-battery-thresholds <start,end>` | Sets any charge range, e.g. `40,80` |
+| `--set-battery-thresholds <start,end>` | Sets the charge range, e.g. `40,80`. Use integers from 0 to 100 with start ≤ end. The pair `0,0` is invalid |
 | `--set-keyboard-backlight <Off\|Low\|High>` | Sets the backlight level |
-| `--set-keyboard-backlight-timeout <seconds>` | Sets the backlight timeout (0 = always on) |
+| `--set-keyboard-backlight-timeout <seconds>` | Accepts whole seconds from 0 to 65535. `0` keeps the backlight on. Values above 300 are capped at 300 seconds |
 | `--set-fn-lock <Multimedia\|FunctionKeys>` | Switches F1–F12 hotkey mode |
 | `--set-power-unlock <true\|false>` | Turns performance mode on or off |
 | `--set-lid-open-power-on <true\|false>` | Turns power on when lid opens on or off |
-| `--set-camera-off <true\|false>` | Turns the camera off or on |
-| `--set-touchscreen-off <true\|false>` | Turns the touchscreen off or on |
-| `--install-privileged-tasks` | Creates the scheduled task only |
-| `--uninstall-privileged-tasks` | Removes the scheduled task (requires admin) |
-| `--export-drivers <archive.zip>` | Exports third-party drivers (requires admin) |
+| `--set-camera-off <true\|false>` | `true` turns the camera off, `false` turns it on |
+| `--set-touchscreen-off <true\|false>` | `true` disables the touchscreen, `false` enables it |
+| `--install-privileged-tasks` | Registers the privileged scheduled task for the current executable path |
+| `--uninstall-privileged-tasks` | Runs [administrative cleanup](#uninstall), including an attempt to re-enable a disabled touchscreen if recorded |
+| `--export-drivers <archive.zip>` | Exports third-party drivers |
 | `--import-drivers <archive.zip\|folder\|file.inf>` | Imports and installs drivers |
 
-`--set-*` arguments require administrator rights and create the scheduled task if needed. Other arguments (`--set-honor-services`, `--set-honor-security-sdk`, `--set-audio-profile`, `--set-microphone-scene`, `--set-bios-color-profile`, `--apply-*`, `--grant-*`, `--read-sensors`, `--write-battery-report`, `--enable-diagnostic-policy`, `--remove-privileged-task`, `--run-pending-hardware-command`, `--restart-after`) are for internal use. Exit codes: `0` success, `1` failure, `2` invalid arguments.
+For these commands, `0` means success, `1` means failure and `2` indicates invalid arguments or incomplete cleanup.
+
+The app uses the following arguments internally.
+
+`--set-honor-services`, `--set-honor-security-sdk`, `--set-audio-profile`, `--set-microphone-scene`, `--set-bios-color-profile`, `--apply-*`, `--grant-*`, `--read-sensors`, `--write-battery-report`, `--enable-diagnostic-policy`, `--remove-privileged-task`, `--run-pending-hardware-command`, `--restart-after`
 
 </details>
 
