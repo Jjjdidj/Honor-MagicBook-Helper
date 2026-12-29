@@ -10,7 +10,7 @@ Changed:
 - Click a tile to change its setting or use the arrow to open the full settings page. The high performance tile checks power conditions before switching modes. Cycling refresh rates leaves your saved AC and battery rules intact.
 - Overview now uses W for power and RPM for fan speed in all languages.
 - The sidebar indicator glides between pages with a short stretch as the icons and backgrounds fade. Pages open immediately, and the sidebar follows the Windows animation setting.
-- Control-panel cards now use 8 pt rounded corners, compact/standard vertical density adapts automatically to floating vs docked heights, and the top-right window controls stay vertically centered with the page title while long titles yield cleanly to update links.
+- Control-panel cards now use 8 pt rounded corners, and compact/standard vertical density adapts automatically to floating vs docked heights. Each page title now sits in the fixed top-right bar aligned with the top of the first sidebar item while pin, close, and update controls stay anchored at the top-right corner clear of the scrollbar.
 - Overview quick-access tiles now adapt across 1–4 columns based on window width and tile count (3×2 for six tiles on the default floating window), show inline busy/applied/outcome feedback in each tile's subtitle without shifting the layout, and gain drag handles, left/right insertion lines, and brief drop highlights in edit mode.
 - Disabled schedule parameters on the Keyboard and Eye comfort pages and the full-screen skip rule on Display auto-switching now collapse immediately instead of holding dimmed space, while manual refresh-rate rows stay visible.
 

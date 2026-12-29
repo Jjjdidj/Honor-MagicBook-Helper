@@ -124,6 +124,8 @@ internal sealed class ControlPanelForm : Form
     private readonly List<ControlPanelPage?> _pages = [];
     private readonly Dictionary<PanelPageKind, int> _pageIndices = [];
     private readonly Panel _windowActions = new();
+    private readonly Label _pageTitleLabel = new();
+    private readonly Panel _actionCluster = new();
     private readonly FlatActionButton _updateLink = new();
     private Panel? _updateGap;
     private readonly FlatActionButton _topMostToggle = new();
@@ -141,8 +143,6 @@ internal sealed class ControlPanelForm : Form
     private PanelDensity _density;
 
     internal PanelDensity Density => _density;
-    internal int WindowActionsWidth => _windowActions.IsDisposed ? 0 : _windowActions.Width;
-    internal event EventHandler? WindowActionsLayoutChanged;
 
     // Docked panels move as one piece of the screen edge; see SlideIn / SlideOutAndClose.
     private readonly ControlPanelPlacement _placement;
@@ -316,7 +316,6 @@ internal sealed class ControlPanelForm : Form
         WindowChrome.Apply(this);
         WindowChrome.ApplyRoundedCorners(this);
         UpdateDensity();
-        PositionWindowActions();
 
         Shown += OnShown;
         Activated += OnActivated;
@@ -1253,16 +1252,22 @@ internal sealed class ControlPanelForm : Form
             BackColor = AppTheme.Separator
         };
 
+        var rightColumn = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = AppTheme.Background,
+            Margin = Padding.Empty
+        };
+        rightColumn.Controls.Add(_host);
+        rightColumn.Controls.Add(BuildWindowActions());
+
         // The order of addition sets the docking: Fill is added first and takes
-        // the remainder after the side panels. Window-level actions float compactly
-        // in the top-right corner instead of reserving a full-width empty strip above
-        // the sidebar and page title.
-        Controls.Add(_host);
+        // the remainder after the side panels. Keeping window actions in a thin
+        // top strip of the right column only lets the sidebar run full height while
+        // keeping the scrollbar and scrolled text clear of the pin/close buttons.
+        Controls.Add(rightColumn);
         Controls.Add(separator);
         Controls.Add(sidebarPanel);
-        Controls.Add(BuildWindowActions());
-        PositionWindowActions();
-        _windowActions.BringToFront();
         if (!_docked)
         {
             AttachFloatingDrag(_sidebar);
@@ -1275,7 +1280,6 @@ internal sealed class ControlPanelForm : Form
     {
         base.OnClientSizeChanged(eventArgs);
         UpdateDensity();
-        PositionWindowActions();
     }
 
     private void UpdateDensity()
@@ -1288,12 +1292,12 @@ internal sealed class ControlPanelForm : Form
             return;
 
         _density = next;
+        LayoutTopBar();
         foreach (var page in _pages)
         {
             if (page is not null && !page.IsDisposed)
                 page.ApplyDensity(next);
         }
-        PositionWindowActions();
     }
 
     /// <summary>
@@ -1304,11 +1308,26 @@ internal sealed class ControlPanelForm : Form
     /// </summary>
     private Panel BuildWindowActions()
     {
-        _windowActions.Height = Scale(Metrics.TopBarActionHeight);
+        _windowActions.Dock = DockStyle.Top;
         _windowActions.BackColor = AppTheme.Background;
-        _windowActions.Padding = new Padding(0, 0, Scale(Metrics.TopBarPadding), 0);
-        _windowActions.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        _windowActions.Padding = Padding.Empty;
         _windowActions.Margin = Padding.Empty;
+
+        _pageTitleLabel.Font = AppTheme.TitleFont;
+        _pageTitleLabel.ForeColor = AppTheme.Foreground;
+        _pageTitleLabel.BackColor = AppTheme.Background;
+        _pageTitleLabel.AutoSize = false;
+        _pageTitleLabel.AutoEllipsis = true;
+        _pageTitleLabel.UseMnemonic = false;
+        _pageTitleLabel.TextAlign = ContentAlignment.TopLeft;
+        _pageTitleLabel.Height = AppTheme.TitleFont.Height;
+        _pageTitleLabel.Location = new Point(Scale(Metrics.PagePaddingX), Scale(Metrics.NavRailPaddingTop));
+        _pageTitleLabel.Margin = Padding.Empty;
+
+        _actionCluster.Height = Scale(Metrics.TopBarActionHeight);
+        _actionCluster.BackColor = AppTheme.Background;
+        _actionCluster.Padding = Padding.Empty;
+        _actionCluster.Margin = Padding.Empty;
 
         // The cluster belongs to the window rather than to a page, so the pin that decides
         // whether the window stays above others lives here: it stays findable whatever page
@@ -1367,37 +1386,73 @@ internal sealed class ControlPanelForm : Form
         var pinGap = TopBarSpacer();
 
         // Docking is resolved from the last added control backwards, so the close button is
-        // added last and sits against the right padding, the pin to its left and the update
+        // added last and sits against the right edge, the pin to its left and the update
         // link left of that.
-        _windowActions.Controls.Add(_updateLink);
-        _windowActions.Controls.Add(_updateGap);
-        _windowActions.Controls.Add(_topMostToggle);
-        _windowActions.Controls.Add(pinGap);
-        _windowActions.Controls.Add(closeButton);
+        _actionCluster.Controls.Add(_updateLink);
+        _actionCluster.Controls.Add(_updateGap);
+        _actionCluster.Controls.Add(_topMostToggle);
+        _actionCluster.Controls.Add(pinGap);
+        _actionCluster.Controls.Add(closeButton);
+
+        _windowActions.Controls.Add(_pageTitleLabel);
+        _windowActions.Controls.Add(_actionCluster);
+        _windowActions.Resize += (_, _) => LayoutTopBar();
 
         if (!_docked)
         {
-            AttachFloatingDrag(_windowActions, allowTopResize: false);
+            AttachFloatingDrag(_windowActions);
+            AttachFloatingDrag(_pageTitleLabel);
+            AttachFloatingDrag(_actionCluster, allowTopResize: false);
             AttachFloatingDrag(_updateGap, allowTopResize: false);
             AttachFloatingDrag(pinGap, allowTopResize: false);
         }
 
         RefreshUpdateLink();
+        LayoutTopBar();
         return _windowActions;
     }
 
-    private void PositionWindowActions()
+    private void LayoutTopBar()
     {
-        if (_windowActions.IsDisposed || _windowActions.Parent is null)
+        if (_windowActions.IsDisposed || _pageTitleLabel.IsDisposed || _actionCluster.IsDisposed)
             return;
 
-        var pageTop = Scale(_density == PanelDensity.Compact
-            ? Metrics.PagePaddingTopCompact
-            : Metrics.PagePaddingTop);
-        var top = Math.Max(
-            Scale(Metrics.Space4),
-            pageTop + (AppTheme.TitleFont.Height - _windowActions.Height) / 2);
-        _windowActions.Location = new Point(Math.Max(0, ClientSize.Width - _windowActions.Width), top);
+        var firstNav = _navButtons.Count > 0 ? _navButtons[0] : null;
+        var navCenterY = firstNav is not null && firstNav.Height > 0
+            ? firstNav.Top + firstNav.Height / 2
+            : Scale(Metrics.NavRailPaddingTop + Metrics.NavItemGap + Metrics.NavItemHeight / 2);
+        // Align the title glyph midpoint with the first sidebar icon (logo), not its outer button edge.
+        var titleTop = Math.Max(Scale(Metrics.Space4), navCenterY - Scale(Metrics.TitleInkCenterOffset));
+        var bottomGap = Scale(_density == PanelDensity.Compact
+            ? Metrics.TopBarTitleBottomCompact
+            : Metrics.TopBarTitleBottom);
+        var desiredHeight = Math.Max(
+            Scale(Metrics.TopBarHeight),
+            titleTop + AppTheme.TitleFont.Height + bottomGap);
+        if (_windowActions.Height != desiredHeight)
+            _windowActions.Height = desiredHeight;
+
+        var showUpdateLink = _updateGap is { Visible: true };
+        var clusterWidth = Scale(Metrics.TopBarPinWidth)
+            + Scale(Metrics.TopBarItemGap)
+            + Scale(Metrics.CloseButtonWidth);
+        if (showUpdateLink)
+            clusterWidth += _updateLink.Width + Scale(Metrics.TopBarItemGap);
+
+        var rightPad = Scale(Metrics.TopBarPadding);
+        var clusterLeft = Math.Max(0, _windowActions.ClientSize.Width - rightPad - clusterWidth);
+        _actionCluster.SetBounds(
+            clusterLeft,
+            Scale(Metrics.TopBarPadding),
+            clusterWidth,
+            Scale(Metrics.TopBarActionHeight));
+        _actionCluster.PerformLayout();
+
+        var titleLeft = Scale(Metrics.PagePaddingX);
+        var titleWidth = Math.Max(
+            Scale(Metrics.MinLabelWidth),
+            clusterLeft - Scale(Metrics.Space8) - titleLeft);
+        _pageTitleLabel.SetBounds(titleLeft, titleTop, titleWidth, AppTheme.TitleFont.Height);
     }
 
     /// <summary>A blank run of the window-action cluster that keeps two items apart.</summary>
@@ -1475,6 +1530,7 @@ internal sealed class ControlPanelForm : Form
         {
             _fittingRail = false;
         }
+        LayoutTopBar();
     }
 
     /// <summary>
@@ -1781,18 +1837,7 @@ internal sealed class ControlPanelForm : Form
         if (_updateGap is not null)
             _updateGap.Visible = showUpdateLink;
 
-        var width = Scale(Metrics.TopBarPinWidth)
-            + Scale(Metrics.TopBarItemGap)
-            + Scale(Metrics.CloseButtonWidth)
-            + Scale(Metrics.TopBarPadding);
-        if (showUpdateLink)
-            width += _updateLink.Width + Scale(Metrics.TopBarItemGap);
-
-        _windowActions.Width = width;
-        PositionWindowActions();
-        _windowActions.PerformLayout();
-        _windowActions.BringToFront();
-        WindowActionsLayoutChanged?.Invoke(this, EventArgs.Empty);
+        LayoutTopBar();
     }
 
     private void RequestUpdateLinkRefresh()
@@ -1844,6 +1889,7 @@ internal sealed class ControlPanelForm : Form
 
         var previousSelected = _selected;
         _selected = index;
+        _pageTitleLabel.Text = _entries[index].Title;
         foreach (Control control in _host.Controls)
             control.Visible = false;
         page.Visible = true;

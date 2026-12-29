@@ -55,9 +55,9 @@ internal static class Metrics
 
     // ---- Page -----------------------------------------------------------------
     internal const int PagePaddingX = 16;
-    /// <summary>Page top inset above the page header; separate from the bottom inset.</summary>
-    internal const int PagePaddingTop = 22;
-    internal const int PagePaddingTopCompact = 12;
+    /// <summary>Page top inset below the fixed right-side title/action bar.</summary>
+    internal const int PagePaddingTop = 0;
+    internal const int PagePaddingTopCompact = 0;
     internal const int PagePaddingBottom = 10;
     internal const int HeaderGap = 16;
     internal const int HeaderGapCompact = 8;
@@ -195,10 +195,17 @@ internal static class Metrics
     // Compact window-action cluster floating in the top-right corner of the frameless panel:
     // the available update link, always-on-top pin and close button, without reserving a
     // full-width empty strip above the sidebar and page header.
-    // Height minus top padding stays 24 so the pin and close buttons keep their 24 pt height.
+    // Right-side fixed title/action bar above the scrollable page host (the rail keeps
+    // running from y = 0). Pin/close stay anchored at y = TopBarPadding..TopBarHeight, while
+    // the page title lines up with the top edge of the first sidebar item.
     internal const int TopBarHeight = 32;
     internal const int TopBarActionHeight = 24;
     internal const int TopBarPadding = 8;
+    /// <summary>Midpoint (design points) of CJK glyphs inside the Segoe UI Bold 16 pt box (minY=4, maxY=26).</summary>
+    internal const int TitleInkCenterOffset = 15;
+    /// <summary>Bottom spacing under the fixed page title before the first card.</summary>
+    internal const int TopBarTitleBottom = 16;
+    internal const int TopBarTitleBottomCompact = 12;
     // Client-height thresholds (design points) for automatic compact/standard panel density.
     // Hysteresis prevents rapid flipping while dragging a floating window across the boundary.
     internal const int CompactHeightThreshold = 540;

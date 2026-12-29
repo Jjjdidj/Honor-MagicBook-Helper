@@ -12,15 +12,11 @@ internal abstract class ControlPanelPage : Panel
 {
     private readonly VerticalStack _stack;
     private Panel? _headerPanel;
-    private Label? _headerTitleLabel;
     private Label? _headerSubtitleLabel;
-    private readonly EventHandler _windowActionsChangedHandler;
 
     protected ControlPanelPage(ControlPanelForm owner)
     {
         Owner = owner;
-        _windowActionsChangedHandler = (_, _) => LayoutPageHeader();
-        Owner.WindowActionsLayoutChanged += _windowActionsChangedHandler;
         Dock = DockStyle.Fill;
         AutoScroll = true;
         BackColor = AppTheme.Background;
@@ -147,13 +143,6 @@ internal abstract class ControlPanelPage : Panel
 
     protected virtual void OnDensityApplied(PanelDensity density) { }
 
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-            Owner.WindowActionsLayoutChanged -= _windowActionsChangedHandler;
-        base.Dispose(disposing);
-    }
-
     /// <summary>Re-reads the state without touching the per-action status lines.</summary>
     internal abstract void RefreshState();
 
@@ -169,51 +158,35 @@ internal abstract class ControlPanelPage : Panel
     /// </summary>
     protected void BuildHeader(string title, string? subtitle = null)
     {
-        var titleHeight = AppTheme.TitleFont.Height;
-        var subtitleHeight = subtitle is null ? 0 : AppTheme.LegendFont.Height + Owner.Scale(Metrics.Space4);
+        // The main page title is rendered in ControlPanelForm's fixed top strip so it lines up
+        // with the first sidebar button and stays clear of the scrollbar. Only build an inline
+        // block when a page explicitly supplies a subtitle.
+        if (subtitle is null)
+            return;
+
+        var subtitleHeight = AppTheme.LegendFont.Height + Owner.Scale(Metrics.Space4);
         var header = new Panel
         {
-            Height = titleHeight + subtitleHeight + Owner.Scale(Metrics.Space2),
+            Height = subtitleHeight,
             BackColor = AppTheme.Background,
             Margin = new Padding(0, 0, 0, Owner.Scale(HeaderGapFor(Owner.Density)))
         };
-        var titleLabel = new Label
+        var subtitleLabel = new Label
         {
-            Text = title,
-            Font = AppTheme.TitleFont,
-            AutoSize = false,
-            Height = titleHeight,
-            TextAlign = ContentAlignment.MiddleLeft,
-            AutoEllipsis = true,
+            Text = subtitle,
+            Font = AppTheme.LegendFont,
             UseMnemonic = false,
-            ForeColor = AppTheme.Foreground,
+            ForeColor = AppTheme.Muted,
             BackColor = AppTheme.Background,
+            AutoSize = false,
+            Height = subtitleHeight,
             Location = Point.Empty,
+            AutoEllipsis = true,
             Margin = Padding.Empty
         };
-        header.Controls.Add(titleLabel);
-
-        Label? subtitleLabel = null;
-        if (subtitle is not null)
-        {
-            subtitleLabel = new Label
-            {
-                Text = subtitle,
-                Font = AppTheme.LegendFont,
-                UseMnemonic = false,
-                ForeColor = AppTheme.Muted,
-                BackColor = AppTheme.Background,
-                AutoSize = false,
-                Height = AppTheme.LegendFont.Height + Owner.Scale(Metrics.Space4),
-                Location = new Point(0, titleHeight),
-                AutoEllipsis = true,
-                Margin = Padding.Empty
-            };
-            header.Controls.Add(subtitleLabel);
-        }
+        header.Controls.Add(subtitleLabel);
 
         _headerPanel = header;
-        _headerTitleLabel = titleLabel;
         _headerSubtitleLabel = subtitleLabel;
         header.Resize += (_, _) => LayoutPageHeader();
 
@@ -226,21 +199,12 @@ internal abstract class ControlPanelPage : Panel
 
     private void LayoutPageHeader()
     {
-        if (_headerPanel is null || _headerTitleLabel is null || _headerPanel.IsDisposed)
+        if (_headerPanel is null || _headerSubtitleLabel is null || _headerPanel.IsDisposed || _headerSubtitleLabel.IsDisposed)
             return;
 
-        var scrollWidth = VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0;
-        var rightInsetFromForm = scrollWidth + Padding.Right;
-        var avoidActions = Math.Max(0, Owner.WindowActionsWidth - rightInsetFromForm + Owner.Scale(Metrics.Space8));
-        var titleWidth = Math.Max(Owner.Scale(Metrics.MinLabelWidth), _headerPanel.ClientSize.Width - avoidActions);
-        _headerTitleLabel.Width = titleWidth;
-
-        if (_headerSubtitleLabel is not null && !_headerSubtitleLabel.IsDisposed)
-        {
-            _headerSubtitleLabel.Width = Math.Max(
-                Owner.Scale(Metrics.MinDescriptionWidth),
-                _headerPanel.ClientSize.Width - Owner.Scale(Metrics.Space4));
-        }
+        _headerSubtitleLabel.Width = Math.Max(
+            Owner.Scale(Metrics.MinDescriptionWidth),
+            _headerPanel.ClientSize.Width - Owner.Scale(Metrics.Space4));
     }
 
     protected Card CreateSection(string title, string? description = null, PanelIcon? icon = null)
