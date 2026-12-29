@@ -11,10 +11,16 @@ namespace HonorMagicBookHelper;
 internal abstract class ControlPanelPage : Panel
 {
     private readonly VerticalStack _stack;
+    private Panel? _headerPanel;
+    private Label? _headerTitleLabel;
+    private Label? _headerSubtitleLabel;
+    private readonly EventHandler _windowActionsChangedHandler;
 
     protected ControlPanelPage(ControlPanelForm owner)
     {
         Owner = owner;
+        _windowActionsChangedHandler = (_, _) => LayoutPageHeader();
+        Owner.WindowActionsLayoutChanged += _windowActionsChangedHandler;
         Dock = DockStyle.Fill;
         AutoScroll = true;
         BackColor = AppTheme.Background;
@@ -25,7 +31,7 @@ internal abstract class ControlPanelPage : Panel
         // back, so the cards do not change width when a page starts or stops scrolling.
         Padding = new Padding(
             Owner.Scale(Metrics.PagePaddingX),
-            Owner.Scale(Metrics.PagePaddingTop),
+            Owner.Scale(PagePaddingTopFor(Owner.Density)),
             Owner.Scale(Metrics.PagePaddingX) + Owner.Scale(Metrics.ScrollBarGutter),
             Owner.Scale(Metrics.PagePaddingBottom));
 
@@ -84,6 +90,68 @@ internal abstract class ControlPanelPage : Panel
         {
             _adjustingGutter = false;
         }
+        LayoutPageHeader();
+    }
+
+    private static int PagePaddingTopFor(PanelDensity density)
+        => density == PanelDensity.Compact ? Metrics.PagePaddingTopCompact : Metrics.PagePaddingTop;
+
+    private static int HeaderGapFor(PanelDensity density)
+        => density == PanelDensity.Compact ? Metrics.HeaderGapCompact : Metrics.HeaderGap;
+
+    private static int CardPaddingYFor(PanelDensity density)
+        => density == PanelDensity.Compact ? Metrics.CardPaddingYCompact : Metrics.CardPaddingY;
+
+    private static int SectionGapFor(PanelDensity density)
+        => density == PanelDensity.Compact ? Metrics.SectionGapCompact : Metrics.SectionGap;
+
+    internal void ApplyDensity(PanelDensity density)
+    {
+        if (IsDisposed)
+            return;
+
+        SuspendLayout();
+        try
+        {
+            Padding = new Padding(
+                Padding.Left,
+                Owner.Scale(PagePaddingTopFor(density)),
+                Padding.Right,
+                Padding.Bottom);
+
+            if (_headerPanel is not null)
+                _headerPanel.Margin = new Padding(0, 0, 0, Owner.Scale(HeaderGapFor(density)));
+
+            var cardPadX = Owner.Scale(Metrics.CardPaddingX);
+            var cardPadY = Owner.Scale(CardPaddingYFor(density));
+            var sectionGap = Owner.Scale(SectionGapFor(density));
+            foreach (Control child in _stack.Controls)
+            {
+                if (child is not Card card)
+                    continue;
+
+                card.Padding = new Padding(cardPadX, cardPadY, cardPadX, cardPadY);
+                card.Margin = new Padding(card.Margin.Left, card.Margin.Top, card.Margin.Right, sectionGap);
+                card.Arrange();
+            }
+
+            OnDensityApplied(density);
+            _stack.Arrange();
+            LayoutPageHeader();
+        }
+        finally
+        {
+            ResumeLayout(performLayout: true);
+        }
+    }
+
+    protected virtual void OnDensityApplied(PanelDensity density) { }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+            Owner.WindowActionsLayoutChanged -= _windowActionsChangedHandler;
+        base.Dispose(disposing);
     }
 
     /// <summary>Re-reads the state without touching the per-action status lines.</summary>
@@ -107,22 +175,28 @@ internal abstract class ControlPanelPage : Panel
         {
             Height = titleHeight + subtitleHeight + Owner.Scale(Metrics.Space2),
             BackColor = AppTheme.Background,
-            Margin = new Padding(0, 0, 0, Owner.Scale(Metrics.HeaderGap))
+            Margin = new Padding(0, 0, 0, Owner.Scale(HeaderGapFor(Owner.Density)))
         };
-        header.Controls.Add(new Label
+        var titleLabel = new Label
         {
             Text = title,
             Font = AppTheme.TitleFont,
-            AutoSize = true,
+            AutoSize = false,
+            Height = titleHeight,
+            TextAlign = ContentAlignment.MiddleLeft,
+            AutoEllipsis = true,
             UseMnemonic = false,
             ForeColor = AppTheme.Foreground,
+            BackColor = AppTheme.Background,
             Location = Point.Empty,
             Margin = Padding.Empty
-        });
+        };
+        header.Controls.Add(titleLabel);
 
+        Label? subtitleLabel = null;
         if (subtitle is not null)
         {
-            var subtitleLabel = new Label
+            subtitleLabel = new Label
             {
                 Text = subtitle,
                 Font = AppTheme.LegendFont,
@@ -136,14 +210,37 @@ internal abstract class ControlPanelPage : Panel
                 Margin = Padding.Empty
             };
             header.Controls.Add(subtitleLabel);
-            header.Resize += (_, _) =>
-                subtitleLabel.Width = Math.Max(Owner.Scale(Metrics.MinDescriptionWidth), header.ClientSize.Width - Owner.Scale(Metrics.Space4));
         }
+
+        _headerPanel = header;
+        _headerTitleLabel = titleLabel;
+        _headerSubtitleLabel = subtitleLabel;
+        header.Resize += (_, _) => LayoutPageHeader();
 
         if (!Owner.IsDocked)
             Owner.AttachFloatingDrag(header, allowTopResize: false);
 
         AddToStack(header);
+        LayoutPageHeader();
+    }
+
+    private void LayoutPageHeader()
+    {
+        if (_headerPanel is null || _headerTitleLabel is null || _headerPanel.IsDisposed)
+            return;
+
+        var scrollWidth = VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0;
+        var rightInsetFromForm = scrollWidth + Padding.Right;
+        var avoidActions = Math.Max(0, Owner.WindowActionsWidth - rightInsetFromForm + Owner.Scale(Metrics.Space8));
+        var titleWidth = Math.Max(Owner.Scale(Metrics.MinLabelWidth), _headerPanel.ClientSize.Width - avoidActions);
+        _headerTitleLabel.Width = titleWidth;
+
+        if (_headerSubtitleLabel is not null && !_headerSubtitleLabel.IsDisposed)
+        {
+            _headerSubtitleLabel.Width = Math.Max(
+                Owner.Scale(Metrics.MinDescriptionWidth),
+                _headerPanel.ClientSize.Width - Owner.Scale(Metrics.Space4));
+        }
     }
 
     protected Card CreateSection(string title, string? description = null, PanelIcon? icon = null)
@@ -168,8 +265,11 @@ internal abstract class ControlPanelPage : Panel
     /// </summary>
     private Card CreateCardContainer()
     {
-        var card = new Card(Owner.Scale(Metrics.CardPaddingX), Owner.Scale(Metrics.CardPaddingY));
-        card.Margin = new Padding(0, 0, 0, Owner.Scale(Metrics.SectionGap));
+        var card = new Card(
+            Owner.Scale(Metrics.CardPaddingX),
+            Owner.Scale(CardPaddingYFor(Owner.Density)),
+            Owner.Scale(Metrics.CardRadius));
+        card.Margin = new Padding(0, 0, 0, Owner.Scale(SectionGapFor(Owner.Density)));
         return card;
     }
 

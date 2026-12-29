@@ -138,6 +138,11 @@ internal sealed class ControlPanelForm : Form
     private int _touchpadCapabilitiesRefreshPending;
     private bool _fittingRail;
     private readonly float _scale;
+    private PanelDensity _density;
+
+    internal PanelDensity Density => _density;
+    internal int WindowActionsWidth => _windowActions.IsDisposed ? 0 : _windowActions.Width;
+    internal event EventHandler? WindowActionsLayoutChanged;
 
     // Docked panels move as one piece of the screen edge; see SlideIn / SlideOutAndClose.
     private readonly ControlPanelPlacement _placement;
@@ -305,10 +310,13 @@ internal sealed class ControlPanelForm : Form
             Bounds = DefaultFloatingBounds(workingArea, _scale);
         }
 
+        _density = Metrics.ResolvePanelDensity((int)Math.Round(ClientSize.Height / _scale));
         AddNavigation();
         BuildLayout();
         WindowChrome.Apply(this);
         WindowChrome.ApplyRoundedCorners(this);
+        UpdateDensity();
+        PositionWindowActions();
 
         Shown += OnShown;
         Activated += OnActivated;
@@ -1266,6 +1274,25 @@ internal sealed class ControlPanelForm : Form
     protected override void OnClientSizeChanged(EventArgs eventArgs)
     {
         base.OnClientSizeChanged(eventArgs);
+        UpdateDensity();
+        PositionWindowActions();
+    }
+
+    private void UpdateDensity()
+    {
+        if (_scale <= 0f || IsDisposed)
+            return;
+
+        var next = Metrics.ResolvePanelDensity((int)Math.Round(ClientSize.Height / _scale), _density);
+        if (next == _density)
+            return;
+
+        _density = next;
+        foreach (var page in _pages)
+        {
+            if (page is not null && !page.IsDisposed)
+                page.ApplyDensity(next);
+        }
         PositionWindowActions();
     }
 
@@ -1277,9 +1304,9 @@ internal sealed class ControlPanelForm : Form
     /// </summary>
     private Panel BuildWindowActions()
     {
-        _windowActions.Height = Scale(Metrics.TopBarHeight);
+        _windowActions.Height = Scale(Metrics.TopBarActionHeight);
         _windowActions.BackColor = AppTheme.Background;
-        _windowActions.Padding = new Padding(0, Scale(Metrics.TopBarPadding), Scale(Metrics.TopBarPadding), 0);
+        _windowActions.Padding = new Padding(0, 0, Scale(Metrics.TopBarPadding), 0);
         _windowActions.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         _windowActions.Margin = Padding.Empty;
 
@@ -1350,9 +1377,9 @@ internal sealed class ControlPanelForm : Form
 
         if (!_docked)
         {
-            AttachFloatingDrag(_windowActions);
-            AttachFloatingDrag(_updateGap);
-            AttachFloatingDrag(pinGap);
+            AttachFloatingDrag(_windowActions, allowTopResize: false);
+            AttachFloatingDrag(_updateGap, allowTopResize: false);
+            AttachFloatingDrag(pinGap, allowTopResize: false);
         }
 
         RefreshUpdateLink();
@@ -1364,7 +1391,13 @@ internal sealed class ControlPanelForm : Form
         if (_windowActions.IsDisposed || _windowActions.Parent is null)
             return;
 
-        _windowActions.Location = new Point(Math.Max(0, ClientSize.Width - _windowActions.Width), 0);
+        var pageTop = Scale(_density == PanelDensity.Compact
+            ? Metrics.PagePaddingTopCompact
+            : Metrics.PagePaddingTop);
+        var top = Math.Max(
+            Scale(Metrics.Space4),
+            pageTop + (AppTheme.TitleFont.Height - _windowActions.Height) / 2);
+        _windowActions.Location = new Point(Math.Max(0, ClientSize.Width - _windowActions.Width), top);
     }
 
     /// <summary>A blank run of the window-action cluster that keeps two items apart.</summary>
@@ -1759,6 +1792,7 @@ internal sealed class ControlPanelForm : Form
         PositionWindowActions();
         _windowActions.PerformLayout();
         _windowActions.BringToFront();
+        WindowActionsLayoutChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void RequestUpdateLinkRefresh()

@@ -72,6 +72,7 @@ internal static class VerifyMain
         Run("OverviewTileLayout", VerifyOverviewTileLayout);
         Run("Motion.NavPill", VerifyNavPillMotion);
         Run("NavItem.SelectionFade", VerifyNavSelectionFade);
+        Run("Metrics.PanelDensity", VerifyPanelDensity);
         Run("DeviceState.BatteryPercent", VerifyBatteryPercent);
         Run("BatteryCapacityReader.ParseBatteryInformation", VerifyBatteryCapacityIoctl);
         Run("HardwareSensors.NormalizeFanRpm", VerifyFanRpmFilter);
@@ -5018,6 +5019,24 @@ internal static class VerifyMain
         AssertEqual(Background(), AppTheme.Sidebar.ToArgb(), "idle endpoint");
         button.SetSelectionProgress(true, 1);
         AssertEqual(Background(), AppTheme.Surface.ToArgb(), "selected endpoint survives early native uncheck");
+    }
+
+    private static void VerifyPanelDensity()
+    {
+        AssertEqual(Metrics.ResolvePanelDensity(470), PanelDensity.Compact, "default floating height is compact");
+        AssertEqual(Metrics.ResolvePanelDensity(690), PanelDensity.Standard, "default docked height is standard");
+        AssertEqual(Metrics.ResolvePanelDensity(539), PanelDensity.Compact, "below compact threshold is compact");
+        AssertEqual(Metrics.ResolvePanelDensity(564), PanelDensity.Standard, "at standard threshold is standard");
+        AssertEqual(Metrics.ResolvePanelDensity(550, PanelDensity.Compact), PanelDensity.Compact,
+            "hysteresis keeps compact inside deadband");
+        AssertEqual(Metrics.ResolvePanelDensity(550, PanelDensity.Standard), PanelDensity.Standard,
+            "hysteresis keeps standard inside deadband");
+        AssertEqual(Metrics.ResolvePanelDensity(564, PanelDensity.Compact), PanelDensity.Standard,
+            "crossing upper threshold switches to standard");
+        AssertEqual(Metrics.ResolvePanelDensity(539, PanelDensity.Standard), PanelDensity.Compact,
+            "crossing lower threshold switches to compact");
+        AssertEqual(Metrics.ResolvePanelDensity(551), PanelDensity.Compact, "initial midpoint below half is compact");
+        AssertEqual(Metrics.ResolvePanelDensity(552), PanelDensity.Standard, "initial midpoint at half is standard");
     }
 }
 '@

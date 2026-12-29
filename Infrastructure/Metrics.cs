@@ -27,6 +27,12 @@ namespace HonorMagicBookHelper;
 /// from the monitor the window opened on, which is not the same as the control's own
 /// <see cref="Control.DeviceDpi"/> when the two windows are on different monitors.
 /// </summary>
+internal enum PanelDensity
+{
+    Standard,
+    Compact
+}
+
 internal static class Metrics
 {
     // ---- Generic ramp ---------------------------------------------------------
@@ -51,9 +57,12 @@ internal static class Metrics
     internal const int PagePaddingX = 16;
     /// <summary>Page top inset above the page header; separate from the bottom inset.</summary>
     internal const int PagePaddingTop = 22;
+    internal const int PagePaddingTopCompact = 12;
     internal const int PagePaddingBottom = 10;
     internal const int HeaderGap = 16;
-    internal const int SectionGap = 8;
+    internal const int HeaderGapCompact = 8;
+    internal const int SectionGap = 12;
+    internal const int SectionGapCompact = 8;
     /// <summary>
     /// Space kept free on the right of a page for the scroll bar. A page reserves it in its
     /// padding while the bar is hidden and gives it back when the bar appears, so the cards
@@ -63,7 +72,8 @@ internal static class Metrics
 
     // ---- Card -----------------------------------------------------------------
     internal const int CardPaddingX = 12;
-    internal const int CardPaddingY = 8;
+    internal const int CardPaddingY = 12;
+    internal const int CardPaddingYCompact = 8;
     /// <summary>
     /// Where the text of a card starts when an icon stands in front of it. Icons sit at the
     /// card's own left edge; every caption, value and tile title begins here, so a card has
@@ -73,10 +83,11 @@ internal static class Metrics
 
     // ---- Shapes ---------------------------------------------------------------
     /// <summary>
-    /// Corner radius of every rounded control: buttons, the stepper and the navigation
-    /// entries. Cards stay square; the notification card has a larger radius of its own.
+    /// Corner radius of inline controls: buttons, the stepper and the navigation entries.
     /// </summary>
     internal const int Radius = 4;
+    /// <summary>Corner radius of control-panel section cards, matching notification cards.</summary>
+    internal const int CardRadius = 8;
     /// <summary>
     /// The radius of a picture rather than of a control: a thumbnail in a row or a tile of the
     /// wallpaper picker, where the full control radius would round away a quarter of the image.
@@ -186,7 +197,12 @@ internal static class Metrics
     // full-width empty strip above the sidebar and page header.
     // Height minus top padding stays 24 so the pin and close buttons keep their 24 pt height.
     internal const int TopBarHeight = 32;
+    internal const int TopBarActionHeight = 24;
     internal const int TopBarPadding = 8;
+    // Client-height thresholds (design points) for automatic compact/standard panel density.
+    // Hysteresis prevents rapid flipping while dragging a floating window across the boundary.
+    internal const int CompactHeightThreshold = 540;
+    internal const int StandardHeightThreshold = 564;
     /// <summary>Blank run that keeps the window-action items apart; a Margin would be ignored on a docked control.</summary>
     internal const int TopBarItemGap = 4;
     /// <summary>Width of the always-on-top pin. Deliberately separate from <see cref="CloseButtonWidth"/>, which is the same size today.</summary>
@@ -216,6 +232,7 @@ internal static class Metrics
     internal const int TileMeterControlHeight = 8;
     /// <summary>Bottom margin between the overview cards.</summary>
     internal const int OverviewSectionGap = 12;
+    internal const int OverviewSectionGapCompact = 8;
     /// <summary>Square edge length of the overview tile jump and remove icon buttons.</summary>
     internal const int OverviewJumpButtonSize = 28;
 
@@ -326,6 +343,19 @@ internal static class Metrics
     /// identical private helper that ten controls used to carry; the rounding is the same,
     /// so nothing moves.
     /// </summary>
+    internal static PanelDensity ResolvePanelDensity(int clientHeightPoints, PanelDensity? current = null)
+    {
+        if (clientHeightPoints < CompactHeightThreshold)
+            return PanelDensity.Compact;
+        if (clientHeightPoints >= StandardHeightThreshold)
+            return PanelDensity.Standard;
+        if (current is { } existing)
+            return existing;
+        return clientHeightPoints < (CompactHeightThreshold + StandardHeightThreshold) / 2
+            ? PanelDensity.Compact
+            : PanelDensity.Standard;
+    }
+
     internal static int Scale(Control control, int value)
         => (int)Math.Round(value * control.DeviceDpi / 96F);
 }

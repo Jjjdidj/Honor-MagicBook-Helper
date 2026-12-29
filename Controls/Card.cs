@@ -1,3 +1,5 @@
+using System.Drawing.Drawing2D;
+
 namespace HonorMagicBookHelper;
 
 /// <summary>
@@ -27,20 +29,24 @@ internal sealed class Card : VerticalStack
     internal static readonly object DescriptionTag = new();
 
     private readonly Color _surface;
+    private readonly Color _border;
+    private readonly int _radius;
 
-    internal Card(Padding padding, Color surface, Color border)
+    internal Card(Padding padding, Color surface, Color border, int radius = 0)
     {
         _surface = surface;
+        _border = border;
+        _radius = Math.Max(0, radius);
+        SetStyle(
+            ControlStyles.AllPaintingInWmPaint
+                | ControlStyles.OptimizedDoubleBuffer
+                | ControlStyles.ResizeRedraw,
+            true);
         BackColor = surface;
         // The margin is left to the caller: it is a distance in the parent's layout, and the
         // parent is the one that knows the scale it lays out in. The panel passes its own
         // section gap, the driver window docks the card and wants none.
         Padding = padding;
-        Paint += (_, paint) =>
-        {
-            using var pen = new Pen(border);
-            paint.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
-        };
         // Children created with the page background must blend with the card's surface
         // inside the card, otherwise rectangles appear around the captions.
         ControlAdded += (_, added) =>
@@ -51,9 +57,33 @@ internal sealed class Card : VerticalStack
     }
 
     /// <summary>The card of the control panel: the theme's surface and border.</summary>
-    internal Card(int paddingX, int paddingY)
-        : this(new Padding(paddingX, paddingY, paddingX, paddingY), AppTheme.Card, AppTheme.Separator)
+    internal Card(int paddingX, int paddingY, int radius = 0)
+        : this(new Padding(paddingX, paddingY, paddingX, paddingY), AppTheme.Card, AppTheme.Separator, radius)
     {
+    }
+
+    protected override void OnPaint(PaintEventArgs paint)
+    {
+        if (_radius > 0)
+        {
+            var graphics = paint.Graphics;
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            graphics.Clear(FlatPaint.BackdropColor(this));
+            FlatPaint.FillAndDrawBorder(
+                graphics,
+                Size,
+                _radius,
+                _surface,
+                _border,
+                FlatPaint.StrokeWidth(this));
+        }
+        else
+        {
+            using var pen = new Pen(_border);
+            paint.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+        }
+
+        base.OnPaint(paint);
     }
 
     private void MatchSurface(Control control)

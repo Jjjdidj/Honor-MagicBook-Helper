@@ -104,6 +104,8 @@ internal sealed class OverviewPage : ControlPanelPage
     private FlatActionButton _hiddenTilesButton = null!;
     private FlatActionButton _editModeButton = null!;
     private Label _statusLabel = null!;
+    private Card _sensorCard = null!;
+    private Card _tilesCard = null!;
     private bool _isEditing;
     private bool _statusIsEditHint;
     private bool _suppressEditHint;
@@ -285,7 +287,8 @@ internal sealed class OverviewPage : ControlPanelPage
             _editModeButton,
             PanelIcon.Overview,
             Owner.Scale(Metrics.Space4));
-        card.Margin = new Padding(card.Margin.Left, card.Margin.Top, card.Margin.Right, Owner.Scale(Metrics.OverviewSectionGap));
+        _tilesCard = card;
+        card.Margin = new Padding(card.Margin.Left, card.Margin.Top, card.Margin.Right, OverviewGapFor(Owner.Density));
 
         _tileGrid = new TableLayoutPanel
         {
@@ -366,6 +369,20 @@ internal sealed class OverviewPage : ControlPanelPage
         RefreshEditControls();
     }
 
+    private int OverviewGapFor(PanelDensity density)
+        => Owner.Scale(density == PanelDensity.Compact
+            ? Metrics.OverviewSectionGapCompact
+            : Metrics.OverviewSectionGap);
+
+    protected override void OnDensityApplied(PanelDensity density)
+    {
+        var gap = OverviewGapFor(density);
+        if (_sensorCard is not null && !_sensorCard.IsDisposed)
+            _sensorCard.Margin = new Padding(_sensorCard.Margin.Left, _sensorCard.Margin.Top, _sensorCard.Margin.Right, gap);
+        if (_tilesCard is not null && !_tilesCard.IsDisposed)
+            _tilesCard.Margin = new Padding(_tilesCard.Margin.Left, _tilesCard.Margin.Top, _tilesCard.Margin.Right, gap);
+    }
+
     /// <summary>
     /// The live values that no setting on the panel can show: they are read from the
     /// sensors the tray already polls and from the operating system, so the strip costs
@@ -387,7 +404,8 @@ internal sealed class OverviewPage : ControlPanelPage
             out _sensorStale,
             out _sensorBindLink,
             PanelIcon.Activity);
-        card.Margin = new Padding(card.Margin.Left, card.Margin.Top, card.Margin.Right, Owner.Scale(Metrics.OverviewSectionGap));
+        _sensorCard = card;
+        card.Margin = new Padding(card.Margin.Left, card.Margin.Top, card.Margin.Right, OverviewGapFor(Owner.Density));
         _sensorBindLink.Text = SensorsNotAuthorized;
         _sensorBindLink.AccessibleName = SensorsNotAuthorized;
         _sensorBindLink.Click += (_, _) => Owner.OpenBackgroundAccess();
