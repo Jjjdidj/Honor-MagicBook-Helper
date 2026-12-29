@@ -30,6 +30,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
     private readonly TouchpadBrightnessService _touchpadService;
     private PowerModeEventService? _powerModeEvents;
     private readonly BacklightScheduleService _backlightSchedule;
+    private readonly QuickFanStartService _quickFanStart;
     private readonly BatteryProtectionService _batteryProtection;
     private readonly MicMuteService _micMute;
     private readonly CallNoiseSyncService _callNoiseSync = new();
@@ -124,6 +125,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             0, 0, 0, 0,
             NativeMethods.SwpNoMove | NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate);
         _backlightSchedule = new BacklightScheduleService();
+        _quickFanStart = new QuickFanStartService();
         _batteryProtection = new BatteryProtectionService();
         _micMute = new MicMuteService();
         _cameraMute = new CameraMuteService();
@@ -634,6 +636,9 @@ internal sealed class HelperApplicationContext : ApplicationContext
             // Dispose keep-awake before flipping _disposed so its UI-thread cleanup clears
             // SetThreadExecutionState(ES_CONTINUOUS) instead of being dropped by RunOnUiThread.
             _keepAwake.Dispose();
+            // The quick fan table is transient EC state: restore it before the process leaves,
+            // while the privileged task can still answer.
+            _quickFanStart.Dispose();
             _disposed = true;
             Program.ReportFailure = null;
             // The window is closed before the services stop: its handlers still
@@ -1184,6 +1189,9 @@ internal sealed class HelperApplicationContext : ApplicationContext
             return;
         }
 
+        // A firmware mode key can change what the fan gate must do before the UI refresh
+        // below runs; wake the gate now so leaving high performance restores the table at once.
+        QuickFanStartService.RequestEvaluation();
         try
         {
             _uiDispatcher.BeginInvoke(() => ApplyPowerModeChange(enabled));
@@ -2542,6 +2550,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
         if (_disposed)
             return;
 
+        QuickFanStartService.RequestEvaluation();
         if (clearPendingAutoAc)
             Interlocked.Exchange(ref _pendingAcPerformanceOnCharge, 0);
         UpdateTrayIcon();

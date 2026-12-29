@@ -1044,6 +1044,7 @@ internal sealed class ControlPanelForm : Form
 
     internal void NotifyPerformanceModeChanged()
     {
+        QuickFanStartService.RequestEvaluation();
         _performanceModeChanged();
         RefreshOverview();
     }

@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'
 
 $root = $PSScriptRoot
 $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("HonorMagicBookHelperVerify_" + [System.Guid]::NewGuid().ToString('N'))
@@ -59,6 +59,7 @@ internal static class VerifyMain
         Run("DisplayColorProfile", VerifyColorProfile);
         Run("HardwareSensorSnapshot", VerifySensorSnapshot);
         Run("LidOpenPowerOnController", VerifyLidOpenPowerOn);
+        Run("QuickFanStartPolicy", VerifyQuickFanStartPolicy);
         Run("PrivilegedHardware.ResumeAndPatch", VerifyPrivilegedResumeAndPatch);
         Run("DriverUpdateService.HostAndVersions", VerifyDriverHostAndVersions);
         Run("ApplicationUpdateService.ProxyRoute", VerifyProxyRoute);
@@ -449,6 +450,82 @@ internal static class VerifyMain
         Assert(PrivilegedHardware.SnapshotPatchFor("--apply-lid-open-power-on", "invalid") is null, "Invalid bool rejected");
     }
 
+    private static void VerifyQuickFanStartPolicy()
+    {
+        // Fresh state: the option is off and smart mode never engages.
+        AssertEqual(QuickFanStartPolicy.Decide(true, false, 1, 70, 0xA0, null), QuickFanStartAction.None, "Quick start off at high temperature");
+        AssertEqual(QuickFanStartPolicy.Decide(true, true, 0, 70, 0xA0, null), QuickFanStartAction.None, "Smart mode never engages");
+        AssertEqual(QuickFanStartPolicy.Decide(true, true, 3, 70, 0xA0, null), QuickFanStartAction.None, "HUNTER never engages");
+        AssertEqual(QuickFanStartPolicy.Decide(false, true, 1, 70, 0xA0, null), QuickFanStartAction.None, "Unsupported model never engages");
+        AssertEqual(QuickFanStartPolicy.Decide(true, true, 1, 64, 0xA0, null), QuickFanStartAction.None, "Below the gate stays on the base table");
+        AssertEqual(QuickFanStartPolicy.Decide(true, true, 1, null, 0xA0, null), QuickFanStartAction.None, "Unknown temperature never engages");
+        AssertEqual(QuickFanStartPolicy.Decide(true, true, 1, 65, 0xA0, null), QuickFanStartAction.Engage, "Gate 65 engages on the base table");
+        AssertEqual(QuickFanStartPolicy.Decide(true, true, 1, 65, null, null), QuickFanStartAction.None, "Unknown table never engages");
+
+        // Marker present: keep 0xAD through the hysteresis band, restore when cooling or leaving.
+        AssertEqual(QuickFanStartPolicy.Decide(true, true, 1, 70, 0xAD, 0xA0), QuickFanStartAction.None, "Keep 0xAD while hot");
+        AssertEqual(QuickFanStartPolicy.Decide(true, true, 1, 56, 0xAD, 0xA0), QuickFanStartAction.None, "Keep 0xAD above the low threshold");
+        AssertEqual(QuickFanStartPolicy.Decide(true, true, 1, 55, 0xAD, 0xA0), QuickFanStartAction.Restore, "Restore 0xAD at the low threshold");
+        AssertEqual(QuickFanStartPolicy.Decide(true, true, 1, null, 0xAD, 0xA0), QuickFanStartAction.Restore, "Restore when temperature is unknown");
+        AssertEqual(QuickFanStartPolicy.Decide(true, false, 1, 70, 0xAD, 0xA0), QuickFanStartAction.Restore, "Restore when the option is off");
+        AssertEqual(QuickFanStartPolicy.Decide(true, true, 0, 70, 0xAD, 0xA0), QuickFanStartAction.Restore, "Restore when leaving high performance");
+        AssertEqual(QuickFanStartPolicy.Decide(true, true, 3, 70, 0xAD, 0xA0), QuickFanStartAction.Restore, "Restore when HUNTER takes over");
+        AssertEqual(QuickFanStartPolicy.Decide(false, true, 1, 70, 0xAD, 0xA0), QuickFanStartAction.Restore, "Restore when the model check fails with a marker");
+        AssertEqual(QuickFanStartPolicy.Decide(true, true, 1, 70, 0xAC, 0xA0), QuickFanStartAction.ClearMarker, "Stale marker is cleared without writing");
+        AssertEqual(QuickFanStartPolicy.Decide(true, true, 1, 70, null, 0xA0), QuickFanStartAction.None, "Unknown table leaves the marker alone");
+        AssertEqual(QuickFanStartPolicy.Decide(true, true, 1, 54, 0xAD, 0xA7), QuickFanStartAction.Restore, "A non-A0 marker still restores");
+
+        // 0xAD active without a marker: adopt only while enabled and holding, never touch it when off.
+        AssertEqual(QuickFanStartPolicy.Decide(true, true, 1, 70, 0xAD, null), QuickFanStartAction.Adopt, "Adopt untracked 0xAD while holding");
+        AssertEqual(QuickFanStartPolicy.Decide(true, false, 1, 70, 0xAD, null), QuickFanStartAction.None, "Off never touches an untracked table");
+
+        // Base choice and command parsing: only verified tables are accepted.
+        AssertEqual(QuickFanStartPolicy.ChooseBaseTable(0xA5), 0xA5, "Official base is preserved");
+        AssertEqual(QuickFanStartPolicy.ChooseBaseTable(0xA7), 0xA7, "A non-default vendor base is restored as saved");
+        AssertEqual(QuickFanStartPolicy.ChooseBaseTable(0xAB), 0xAB, "Last official table is a valid base");
+        AssertEqual(QuickFanStartPolicy.ChooseBaseTable(0xAC), 0xA0, "Unofficial base falls back to A0");
+        AssertEqual(QuickFanStartPolicy.ChooseBaseTable(0x9F), 0xA0, "Table below the official range falls back to A0");
+        AssertEqual(QuickFanStartPolicy.ChooseBaseTable(null), 0xA0, "Unknown base falls back to A0");
+        Assert(QuickFanStartPolicy.IsWritableTable(0xAD), "0xAD writable");
+        Assert(!QuickFanStartPolicy.IsWritableTable(0xAC), "0xAC not writable");
+        Assert(QuickFanStartController.IsSupportedProduct("XWC-P"), "XWC-P supported");
+        Assert(QuickFanStartController.IsSupportedProduct(" xwc-p "), "Supported product is trimmed and case-insensitive");
+        Assert(!QuickFanStartController.IsSupportedProduct("ZQC-P"), "Other models stay hidden");
+        Assert(QuickFanStartController.TryParseTable("173", out var table) && table == 0xAD, "Decimal 173 parses to 0xAD");
+        Assert(!QuickFanStartController.TryParseTable("172", out _), "0xAC rejected");
+        Assert(!QuickFanStartController.TryParseTable("256", out _), "Out-of-byte range rejected");
+        Assert(!QuickFanStartController.TryParseTable("", out _), "Empty rejected");
+        var tableInput = QuickFanStartController.BuildTableInput(0xAD);
+        AssertEqual(tableInput.Length, 64, "Fan table write input must be the complete 64-byte u8Input");
+        AssertEqual(tableInput[0], (byte)7, "Fan table write MFID");
+        AssertEqual(tableInput[1], (byte)0x08, "Fan table write SFID");
+        AssertEqual(tableInput[2], (byte)0xAD, "Fan table write argument");
+        AssertEqual(tableInput[3], (byte)0, "Fan table write padding stays zero");
+
+        // In-memory closed loop: wait, engage, hold, restore, re-engage, stale marker.
+        int? stored = null;
+        var fan = 0xA0;
+        AssertEqual(QuickFanStartPolicy.Decide(true, true, 1, 60, fan, stored), QuickFanStartAction.None, "Loop waits below the gate");
+        var action = QuickFanStartPolicy.Decide(true, true, 1, 65, fan, stored);
+        AssertEqual(action, QuickFanStartAction.Engage, "Loop engages at the gate");
+        stored = QuickFanStartPolicy.ChooseBaseTable(fan);
+        fan = QuickFanStartPolicy.QuickTable;
+        AssertEqual(QuickFanStartPolicy.Decide(true, true, 1, 60, fan, stored), QuickFanStartAction.None, "Loop holds inside hysteresis");
+        action = QuickFanStartPolicy.Decide(true, true, 1, 54, fan, stored);
+        AssertEqual(action, QuickFanStartAction.Restore, "Loop restores on cooling");
+        fan = QuickFanStartPolicy.ChooseBaseTable(stored);
+        stored = null;
+        AssertEqual(fan, 0xA0, "Loop restores A0");
+        AssertEqual(QuickFanStartPolicy.Decide(true, true, 1, 66, fan, stored), QuickFanStartAction.Engage, "Loop engages again after cooling");
+
+        stored = 0xA1;
+        fan = 0xA1;
+        action = QuickFanStartPolicy.Decide(true, true, 1, 66, fan, stored);
+        AssertEqual(action, QuickFanStartAction.ClearMarker, "Loop clears a stale marker first");
+        stored = null;
+        AssertEqual(QuickFanStartPolicy.Decide(true, true, 1, 66, fan, stored), QuickFanStartAction.Engage, "Loop re-decides after clearing a stale marker");
+    }
+
     private static void VerifyPrivilegedResumeAndPatch()
     {
         Assert(PrivilegedHardware.TryParseResumeState("Low,30,Office", out var lvl, out var sec, out var bat), "Parse combined resume");
@@ -670,6 +747,19 @@ internal static class VerifyMain
             !WindowsPowerModeService.ShouldRetryAcPerformanceOnStatusChange(
                 true, true, WindowsPowerMode.BestPerformance, PowerLineStatus.Online, PowerLineStatus.Online, false),
             "Pending AC BestPerformance stays deferred below 20%");
+
+        Assert(
+            !WindowsPowerModeService.CanApplyOverlayForPerformanceMode(false, false),
+            "No overlay API and no Balanced scheme: overlay is skipped");
+        Assert(
+            !WindowsPowerModeService.CanApplyOverlayForPerformanceMode(false, true),
+            "No overlay API on a Balanced scheme: overlay is skipped");
+        Assert(
+            !WindowsPowerModeService.CanApplyOverlayForPerformanceMode(true, false),
+            "Non-Balanced plan such as Honor Performance: overlay is skipped");
+        Assert(
+            WindowsPowerModeService.CanApplyOverlayForPerformanceMode(true, true),
+            "Supported overlay on a Balanced scheme: overlay is applied");
     }
 
     private static void VerifyHonorServices()

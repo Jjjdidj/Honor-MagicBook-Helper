@@ -46,6 +46,9 @@ internal sealed class BatteryPage : ControlPanelPage
     private Label _performanceStatus = null!;
     private Label _performanceTitleStatus = null!;
     private CheckBox _performanceSwitch = null!;
+    private Panel _quickFanRule = null!;
+    private CheckBox _quickFanSwitch = null!;
+    private Label _quickFanHint = null!;
     private readonly List<(WindowsPowerMode Mode, RadioButton Button)> _powerModeButtons = [];
     private readonly List<(WindowsPowerMode Mode, RadioButton Button)> _batteryPowerModeButtons = [];
     private readonly List<(WindowsPowerMode Mode, RadioButton Button)> _acPowerModeButtons = [];
@@ -342,6 +345,31 @@ internal sealed class BatteryPage : ControlPanelPage
             Margin = new Padding(0, 0, 0, 0)
         };
         section.Controls.Add(_performanceHint);
+
+        _quickFanRule = CreateSwitchRule();
+        _quickFanRule.Visible = false;
+        section.Controls.Add(_quickFanRule);
+
+        _quickFanSwitch = CreateSwitch(
+            L.T("Быстрый старт вентиляторов", "Quick fan start", "快速起转模式"),
+            PanelIcon.Fan);
+        _quickFanSwitch.CheckedChanged += (_, _) =>
+        {
+            if (_updating)
+                return;
+            HardwareSettings.QuickFanStartEnabled = _quickFanSwitch.Checked;
+            QuickFanStartService.RequestEvaluation();
+        };
+        _quickFanSwitch.Visible = false;
+        section.Controls.Add(_quickFanSwitch);
+
+        _quickFanHint = CreateDescription(string.Format(
+            L.T("Вентиляторы начинают работать примерно при {0} °C. После отключения быстрого старта или высокой производительности возвращается штатное управление вентиляторами.",
+                "Fans start at about {0} °C. The default fan control returns when quick fan start or high performance is turned off.",
+                "约 {0}℃ 开始转动，关闭快速起转模式或高性能模式后恢复默认风扇调度。"),
+            QuickFanStartPolicy.HighTemperature));
+        _quickFanHint.Visible = false;
+        section.Controls.Add(_quickFanHint);
 
         _performanceStatus = CreateStatusLabel();
         section.Controls.Add(_performanceStatus);
@@ -754,7 +782,30 @@ internal sealed class BatteryPage : ControlPanelPage
                 "Also toggled with Fn+P.",
                 "也可按 Fn+P 切换。");
         }
+        RefreshQuickFanStart(state);
         _updating = false;
+    }
+
+    /// <summary>
+    /// Quick fan start is a sub-option of high performance: it is hidden while high performance
+    /// is off, or when this model or the registered background task cannot drive the 0xAD
+    /// table, so the switch is never a dead control.
+    /// </summary>
+    private void RefreshQuickFanStart(DeviceState state)
+    {
+        var available = state.PerformanceModeActive
+            && !state.HunterModeActive
+            && QuickFanStartController.IsSupported()
+            && PrivilegedHardware.AreTasksAvailable();
+        _quickFanRule.Visible = available;
+        _quickFanSwitch.Visible = available;
+        _quickFanHint.Visible = available;
+        if (!available)
+            return;
+
+        _quickFanSwitch.Enabled = !_performanceBusy;
+        if (!_performanceBusy)
+            _quickFanSwitch.Checked = HardwareSettings.QuickFanStartEnabled;
     }
 
     private async Task ApplyPerformanceAsync(bool enabled)

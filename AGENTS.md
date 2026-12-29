@@ -115,6 +115,13 @@
 - 含后台循环的 `IDisposable` 在 `Dispose()` 先置 `_disposed` 并取消令牌，勿在排空退出期间提前释放其正在读取的 `CancellationTokenSource`/`SemaphoreSlim`；等待与排空须完整包在 `try/catch (OperationCanceledException)` 内。
 - `ManagementEventWatcher` 统一走 `Hardware/ResilientWmiWatcher.cs`（仅 `Start()` 成功后记引用、连续健康运行后才重置退避）。
 
+### 风扇快速起转
+
+- 仅 XWC-P 且后台任务可用、EC 高性能模式（模式 1，非 HUNTER）开着时显示；`0xAD` 是未文档化风扇表，官方表仅 `A0–AB`。不要在页面或菜单直写 `07 08`，只能走 `--apply-fan-table` 特权任务（`Elevation.Never`，不弹 UAC）。
+- 写 `0xAD` 前必须先把基准表写进 `QuickFanStartBaseTable` marker，并由特权端在写入前复测 模式=1 且温度 ≥65℃；恢复基准表不设温度门槛。离开高性能、关闭开关、降至 ≤55℃ 或退出程序都要恢复；崩溃后由下次启动的 marker 恢复。
+- `OemWMIfun` 的 `u8Input` 必须是完整 64 字节，短数组会被返回「无效的参数」；`07 08` 写入用 `QuickFanStartController.BuildTableInput` 补齐。
+- 开关关且没有 marker 时服务不轮询 EC；有后台循环的 `Dispose()` 必须先停循环再做退出恢复。
+
 ### 控制面板 UI
 
 降级展示与完整视觉规则见 `docs/control-panel-design.md`（§51）。

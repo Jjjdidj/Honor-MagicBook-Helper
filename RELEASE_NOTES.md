@@ -1,3 +1,13 @@
+## Honor MagicBook Helper 3.3.0
+
+Added:
+
+- **Quick fan start** under High performance on the battery and performance page, for HONOR XWC-P only. It selects the experimental 0xAD fan table when the EC CPU temperature reaches 65 °C so the fans spin up early (about 7 s later, measured 70 °C under load) instead of waiting for the official ~87 °C threshold. The vendor curve is kept: measured about 2,070 RPM on start, 2,470 RPM at 73–75 °C and 2,860 RPM at 76–82 °C. The previous table is restored below 55 °C, when quick fan start or high performance is turned off, or when the app exits; a saved base-table marker repairs the table on the next start after an abnormal exit.
+
+Fixed:
+
+- Fixed the **high performance** card reporting `Could not apply the power mode` when Windows is on a non-Balanced plan such as HONOR PC Manager's Honor Performance plan. EC high performance had applied; only the optional Windows power mode overlay is unavailable on that plan. The overlay sync now treats that as skipped instead of failed, and the Windows power mode card keeps pointing to the Balanced plan button.
+
 ## Honor MagicBook Helper 3.2.0
 
 Added:

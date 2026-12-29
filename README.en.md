@@ -37,7 +37,7 @@
 
 | Area | What it does | Where |
 | --- | --- | --- |
-| Battery & performance | Four charge limits (Off / Home 40–70% / Office 70–90% / Travel 95–100%), one-time 100% charge, battery condition/cycle count & Windows report export, power on when lid opens; performance mode, Windows power mode with AC/battery auto-switching; low-battery, low-power charger, and port power error alerts | Panel, tray, Fn+P |
+| Battery & performance | Four charge limits (Off / Home 40–70% / Office 70–90% / Travel 95–100%), one-time 100% charge, battery condition/cycle count & Windows report export, power on when lid opens; performance mode, Windows power mode with AC/battery auto-switching, quick fan start (HONOR XWC-P only); low-battery, low-power charger, and port power error alerts | Panel, tray, Fn+P |
 | Keyboard | Three backlight levels, auto-off timeout & schedule; F1–F12 hotkey mode; Windows key lock (Enabled / Keep combos / Block all); remap F7 / F8 / F10 / F12 / Fn+R / YOYO (HONOR's assistant key) to any of 23 actions | Panel, tray, Fn+Space, Ctrl+Win |
 | Display & colour | Discovers all supported refresh rates (AC/battery auto-switch, skip fullscreen, or manual); Keep awake (prevent sleep with timer); DDC/CI brightness sliders & sync for external monitors; 13 calibrated colour modes synced with Windows colour profiles | Panel, tray, Fn+R |
 | Eye comfort | Eye comfort with 3 colour temperatures, e-book / comfort display, natural light, hourly schedule; detects HDR & auto colour management; BIOS factory colour profile recovery when missing | Panel, tray |
@@ -49,6 +49,8 @@
 | Utilities & settings | Hardware compatibility self-test, Windows dark/light mode & per-theme wallpaper, 3-language UI, notification cards, always-on-top, Updates & About, Uninstall cleanup | Settings page, tray |
 
 A feature only appears when your model supports it (for example, a model without a pressure-sensitive touchpad hides vibration settings). **Charge limit, keyboard backlight, and high performance mode** are the exception: they are always shown, and on unsupported models the BIOS rejects the change with the reason logged.
+
+**Quick fan start** is shown only under High performance on HONOR XWC-P. It starts the fans early once the temperature reaches 65 °C, and returns to the default fan schedule below 55 °C, when it or high performance is turned off, or when the app exits.
 
 **Open the panel** by left-clicking the tray icon or pressing **F10**. Use either shortcut again to close it. The panel slides up from the bottom at the centre or left, or opens as a movable, resizable window. The pin keeps it on top. Cards show the results of your changes. **Esc** exits tile editing or closes the panel when you are not editing.
 

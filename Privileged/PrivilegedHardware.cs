@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using Microsoft.Win32.SafeHandles;
@@ -132,6 +133,7 @@ internal static class PrivilegedHardware
     private const string FnLockArgument = "--apply-fn-lock";
     private const string LidOpenPowerOnArgument = "--apply-lid-open-power-on";
     private const string ReadChargerWattsArgument = "--read-charger-watts";
+    private const string FanTableArgument = "--apply-fan-table";
     private const string BatteryThresholdsArgument = "--apply-battery-thresholds";
     private static readonly SemaphoreSlim ChargerCheckLock = new(1, 1);
     // The task is started by the scheduler, not immediately: on this machine the first
@@ -638,6 +640,13 @@ internal static class PrivilegedHardware
     internal static Task<bool> TryRunPowerUnlockTaskAsync(bool enabled, Elevation elevation = Elevation.Interactive)
         => Task.Run(() => TryRunTask(elevation, PowerUnlockTaskArgument, enabled.ToString()));
 
+    /// <summary>
+    /// Selects or restores a fan table. The quick fan gate is automatic, so it never asks
+    /// for elevation: without the registered task the write is simply skipped.
+    /// </summary>
+    internal static Task<bool> TryRunFanTableTaskAsync(int table)
+        => Task.Run(() => TryRunTask(Elevation.Never, FanTableArgument, table.ToString(CultureInfo.InvariantCulture)));
+
     internal static Task<bool> TryRunTouchscreenTaskAsync(bool off)
         => Task.Run(() => TryRunTask(Elevation.Interactive, "--apply-touchscreen-off", off.ToString()));
 
@@ -1039,6 +1048,8 @@ internal static class PrivilegedHardware
             case PowerUnlockTaskArgument when bool.TryParse(value, out var enabled):
                 new PowerUnlockController().SetEnabled(enabled);
                 return true;
+            case FanTableArgument when QuickFanStartController.TryParseTable(value, out var fanTable):
+                return new QuickFanStartController().ApplyTable(fanTable);
             case "--apply-camera-off" when bool.TryParse(value, out var cameraOff):
                 CameraMuteController.SetCameraOff(cameraOff);
                 return true;

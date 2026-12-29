@@ -29,6 +29,8 @@ internal static class HardwareSettings
     private const string PerformanceModeValue = "PerformanceModeActive";
     private const string PreferredPerformanceModeValue = "PreferredPerformanceModeActive";
     private const string HunterModeValue = "HunterModeActive";
+    private const string QuickFanStartEnabledValue = "QuickFanStartEnabled";
+    private const string QuickFanStartBaseTableValue = "QuickFanStartBaseTable";
     private const string BatteryProtectionValue = "BatteryProtectionMode";
     private const string PreferredBatteryProtectionValue = "PreferredBatteryProtectionMode";
     private const string OneTimeFullChargeRestoreValue = "OneTimeFullChargeRestoreMode";
@@ -944,6 +946,34 @@ internal static class HardwareSettings
     {
         get => ReadInt(HunterModeValue) is { } value && value != 0;
         set => WriteInt(HunterModeValue, value ? 1 : 0);
+    }
+
+    /// <summary>
+    /// Quick fan start, the opt-in sub-option of high performance. Off on a new installation
+    /// and only shown on the model where the 0xAD table was verified.
+    /// </summary>
+    internal static bool QuickFanStartEnabled
+    {
+        get => ReadInt(QuickFanStartEnabledValue) is { } value && value != 0;
+        set => WriteInt(QuickFanStartEnabledValue, value ? 1 : 0);
+    }
+
+    /// <summary>
+    /// Base fan table saved while 0xAD is selected; null - no restore is pending. Only
+    /// official tables are accepted, so an external experimental value can never become
+    /// the target of a restore.
+    /// </summary>
+    internal static int? QuickFanStartBaseTable
+    {
+        get => ReadInt(QuickFanStartBaseTableValue) is { } table && QuickFanStartPolicy.IsOfficialTable(table)
+            ? table
+            : null;
+        set
+        {
+            if (value is { } table && !QuickFanStartPolicy.IsOfficialTable(table))
+                value = null;
+            WriteInt(QuickFanStartBaseTableValue, value);
+        }
     }
 
     /// <summary>
