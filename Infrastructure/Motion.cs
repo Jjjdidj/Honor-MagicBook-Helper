@@ -63,6 +63,80 @@ internal static class Motion
     /// <summary>Wall-clock ceiling: a slide that keeps missing frames is put in place anyway.</summary>
     internal const int LimitMilliseconds = 600;
 
+    /// <summary>
+    /// Move both edges on the same ease-in/out curve. Only the small stretch below
+    /// depends on the size of the indicator, so long jumps still read as a moving pill.
+    /// </summary>
+    internal const int NavIndicatorMilliseconds = 250;
+    internal const int NavSelectionFadeMilliseconds = 160;
+    private static readonly CubicBezier NavTravel = new(0.32, 0, 0.2, 1);
+
+    // The UI thread may be busy refreshing the page before the first callback arrives.
+    // Anchor the run there, then cap missed frames just like the panel slide.
+    internal struct NavClock
+    {
+        private long? _origin;
+        private long _last;
+        private long _position;
+
+        internal long Advance(long elapsed)
+        {
+            if (_origin is null)
+            {
+                _origin = _last = elapsed;
+                return 0;
+            }
+            if (elapsed - _origin.Value >= LimitMilliseconds)
+                return NavIndicatorMilliseconds;
+
+            if (elapsed > _last)
+            {
+                _position += Math.Min(elapsed - _last, LateFrameMilliseconds);
+                _last = elapsed;
+            }
+            return _position;
+        }
+    }
+
+    internal readonly record struct NavPillSpan(float Top, float Bottom);
+
+    internal static NavPillSpan ComputeNavPillSpan(
+        float fromTop, float fromBottom, float toTop, float toBottom, double progress)
+    {
+        if (progress <= 0)
+            return new NavPillSpan(fromTop, Math.Max(fromTop, fromBottom));
+        if (progress >= 1)
+            return new NavPillSpan(toTop, Math.Max(toTop, toBottom));
+
+        var t = NavTravel.Ease(progress);
+        var top = Lerp(fromTop, toTop, t);
+        var bottom = Lerp(fromBottom, toBottom, t);
+
+        // Leave room for the existing stretch when reversing mid-flight. Neither edge
+        // may overshoot its endpoint, even if the target is inside the current span.
+        var topDelta = toTop - fromTop;
+        var bottomDelta = toBottom - fromBottom;
+        var travel = topDelta * bottomDelta > 0
+            ? Math.Min(Math.Abs(topDelta), Math.Abs(bottomDelta))
+            : 0;
+        var height = toBottom - toTop;
+        var room = Math.Max(0d, height * 1.55d - Math.Max(height, fromBottom - fromTop));
+        var extension = Math.Min(room, travel * 0.5d) * 2d * t * (1d - t);
+        return new NavPillSpan((float)(top - extension), (float)(bottom + extension));
+    }
+
+    internal static Color LerpColor(Color from, Color to, double progress)
+    {
+        var t = Math.Clamp(progress, 0d, 1d);
+        return Color.FromArgb(
+            (int)Math.Round(Lerp(from.A, to.A, t)),
+            (int)Math.Round(Lerp(from.R, to.R, t)),
+            (int)Math.Round(Lerp(from.G, to.G, t)),
+            (int)Math.Round(Lerp(from.B, to.B, t)));
+    }
+
+    private static double Lerp(double from, double to, double t) => from + (to - from) * t;
+
     private const uint SpiGetClientAreaAnimation = 0x1042;
 
     [DllImport("user32.dll")]

@@ -17,6 +17,25 @@ internal sealed class NavItem : RadioButton
     private readonly bool _iconOnly;
     private bool _hovered;
     private bool _pressed;
+    // RadioButton can paint synchronously before CheckedChanged. The rail owns the
+    // displayed selection, including both endpoints and interrupted transitions.
+    private float _startBlend;
+    private float _selectionBlend;
+    // Draws the moving sidebar indicator pill clipped to this item's client area so the
+    // pill glides continuously across buttons without changing focus or hit-testing.
+    internal Action<Graphics, Control>? SharedPillPainter;
+
+    internal void BeginSelectionFade() => _startBlend = _selectionBlend;
+
+    internal void SetSelectionProgress(bool selected, double progress)
+    {
+        var blend = (float)(_startBlend + ((selected ? 1d : 0d) - _startBlend) * progress);
+        if (_selectionBlend == blend)
+            return;
+
+        _selectionBlend = blend;
+        Invalidate();
+    }
 
     internal NavItem(string text, PanelIcon icon, bool iconOnly = false)
     {
@@ -70,12 +89,6 @@ internal sealed class NavItem : RadioButton
         base.OnMouseUp(eventArgs);
     }
 
-    protected override void OnCheckedChanged(EventArgs eventArgs)
-    {
-        Invalidate();
-        base.OnCheckedChanged(eventArgs);
-    }
-
     protected override void OnEnabledChanged(EventArgs eventArgs)
     {
         Invalidate();
@@ -89,11 +102,10 @@ internal sealed class NavItem : RadioButton
 
         // The selection is a rounded block on the rail's own colour: a full-width rectangle
         // with a bar stuck to its edge read as two separate shapes at 125 % and above.
-        var background = Checked
-            ? _pressed ? AppTheme.Pressed(AppTheme.Surface) : AppTheme.Surface
-            : _pressed ? AppTheme.Pressed(AppTheme.Sidebar)
-            : _hovered ? AppTheme.Hover(AppTheme.Sidebar)
-            : AppTheme.Sidebar;
+        var idle = _hovered && !_pressed ? AppTheme.Hover(AppTheme.Sidebar) : AppTheme.Sidebar;
+        var background = Motion.LerpColor(idle, AppTheme.Surface, _selectionBlend);
+        if (_pressed)
+            background = AppTheme.Pressed(background);
         graphics.Clear(AppTheme.Sidebar);
         if (background != AppTheme.Sidebar)
         {
@@ -103,22 +115,13 @@ internal sealed class NavItem : RadioButton
             graphics.FillPath(brush, path);
         }
 
-        if (Checked)
-        {
-            var width = Math.Max(2, Metrics.Scale(this, Metrics.NavAccentBarWidth));
-            var insetX = Metrics.Scale(this, Metrics.NavAccentBarInsetX);
-            var insetY = Metrics.Scale(this, Metrics.NavAccentBarInsetY);
-            var bar = new Rectangle(insetX, insetY, width, Math.Max(width, Height - insetY * 2));
-            using var brush = new SolidBrush(AppTheme.Accent);
-            using var path = FlatPaint.RoundedRect(bar, width / 2);
-            graphics.FillPath(brush, path);
-        }
+        SharedPillPainter?.Invoke(graphics, this);
 
         var left = Metrics.Scale(this, Metrics.Space16);
         var foreground = Enabled ? ForeColor : AppTheme.Muted;
         // The selected entry is the only one whose icon is drawn in the text colour; the
         // rest stay muted so the rail does not compete with the page.
-        var iconColor = Checked ? foreground : AppTheme.Muted;
+        var iconColor = Motion.LerpColor(AppTheme.Muted, foreground, _selectionBlend);
         var iconSize = Metrics.Scale(this, _iconOnly ? Metrics.IconRail : Metrics.IconNavLabelled);
         if (_iconOnly)
         {

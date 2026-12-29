@@ -9,6 +9,7 @@ Changed:
 
 - Click a tile to change its setting or use the arrow to open the full settings page. The high performance tile checks power conditions before switching modes. Cycling refresh rates leaves your saved AC and battery rules intact.
 - Overview now uses W for power and RPM for fan speed in all languages.
+- The sidebar indicator glides between pages with a short stretch as the icons and backgrounds fade. Pages open immediately, and the sidebar follows the Windows animation setting.
 
 ## Honor MagicBook Helper 3.1.55
 

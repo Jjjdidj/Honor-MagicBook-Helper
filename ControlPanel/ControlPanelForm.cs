@@ -83,8 +83,40 @@ internal sealed class ControlPanelForm : Form
     // keeps the way out of the process in the context that owns it.
     private readonly Action _exitApplication;
 
+    private sealed class NavRailPanel : FlowLayoutPanel
+    {
+        internal Action<Graphics, Control>? SharedPillPainter;
+
+        // The strip crosses child HWNDs and gaps. Composite just the rail so a frame
+        // cannot expose a newly painted head alongside a stale tail in another child.
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                const int WS_EX_COMPOSITED = 0x02000000;
+                var parameters = base.CreateParams;
+                parameters.ExStyle |= WS_EX_COMPOSITED;
+                return parameters;
+            }
+        }
+
+        internal NavRailPanel()
+        {
+            SetStyle(
+                ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint
+                    | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw,
+                true);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(BackColor);
+            SharedPillPainter?.Invoke(e.Graphics, this);
+        }
+    }
+
     private readonly Panel _host = new();
-    private readonly FlowLayoutPanel _sidebar = new();
+    private readonly NavRailPanel _sidebar = new();
     private readonly List<NavEntry> _entries = [];
     // Every page has an entry in the rail: the settings page used to hang off a gear in the
     // status bar, which made a second place to look for one page.
@@ -115,6 +147,12 @@ internal sealed class ControlPanelForm : Form
     private bool _topMost;
     private bool _topMostSuspended;
     private readonly PanelSlideAnimator _slideAnimator;
+    private readonly PanelSlideAnimator _navAnimator;
+    private bool _navAnimActive;
+    private NavItem? _navToItem;
+    private Motion.NavPillSpan _navFrom;
+    private Motion.NavPillSpan _navCurrent;
+    private Motion.NavClock _navClock;
     private Rectangle _dockBounds;
     private SlidePhase _slide;
     // Elapsed time of the first frame of this run, -1 until it arrives; the clock starts
@@ -275,6 +313,8 @@ internal sealed class ControlPanelForm : Form
         Shown += OnShown;
         Activated += OnActivated;
         _slideAnimator = new PanelSlideAnimator(this, OnSlideFrame);
+        _navAnimator = new PanelSlideAnimator(this, OnNavSlideFrame);
+        _sidebar.SharedPillPainter = PaintSharedNavPill;
         ResizeEnd += (_, _) => _boundsAtReset = null;
         FormClosing += OnFormClosing;
         FormClosed += (_, _) =>
@@ -288,6 +328,7 @@ internal sealed class ControlPanelForm : Form
             TouchpadVendorLink.CapabilitiesChanged -= RequestTouchpadCapabilitiesRefresh;
             PrivilegedHardware.SensorsReconciled -= OnSensorsReconciled;
             _slideAnimator.Dispose();
+            _navAnimator.Dispose();
             _navTooltip.Dispose();
         };
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
@@ -1121,13 +1162,19 @@ internal sealed class ControlPanelForm : Form
     /// </summary>
     private void AddGroupSeparator()
     {
-        _sidebar.Controls.Add(new Panel
+        var sep = new Panel
         {
             Height = 1,
             Width = Scale(Metrics.NavSeparatorWidth),
             BackColor = AppTheme.Separator,
             Margin = new Padding(Scale(Metrics.NavRailPadding), Scale(Metrics.NavSeparatorGap), 0, Scale(Metrics.NavSeparatorGap))
-        });
+        };
+        sep.Paint += (_, paint) =>
+        {
+            paint.Graphics.Clear(AppTheme.Separator);
+            PaintSharedNavPill(paint.Graphics, sep);
+        };
+        _sidebar.Controls.Add(sep);
     }
 
     /// <summary>
@@ -1152,7 +1199,8 @@ internal sealed class ControlPanelForm : Form
         var button = new NavItem(_entries[index].Title, icon, iconOnly: true)
         {
             Size = new Size(Scale(Metrics.NavItemWidth), Scale(Metrics.NavItemHeight)),
-            Margin = new Padding(0, Scale(Metrics.NavItemGap), 0, Scale(Metrics.NavItemGap))
+            Margin = new Padding(0, Scale(Metrics.NavItemGap), 0, Scale(Metrics.NavItemGap)),
+            SharedPillPainter = PaintSharedNavPill
         };
         _navTooltip.SetToolTip(button, _entries[index].Title);
         button.CheckedChanged += (_, _) =>
@@ -1733,9 +1781,6 @@ internal sealed class ControlPanelForm : Form
         if (index < 0 || index >= _entries.Count)
             return;
 
-        if (_selected != index && IsHandleCreated && Visible)
-            _sidebar.Update();
-
         var page = _pages[index];
         if (page is null)
         {
@@ -1763,10 +1808,14 @@ internal sealed class ControlPanelForm : Form
             return;
         }
 
+        var previousSelected = _selected;
         _selected = index;
         foreach (Control control in _host.Controls)
             control.Visible = false;
         page.Visible = true;
+        // Start the rail transition after the target page is ready so first-time construction
+        // never consumes the animation's opening frames, and failed builds never animate.
+        StartNavIndicatorTransition(previousSelected, index);
         // The page scrolls on its own, so its scroll bars are themed separately
         // from the form's frame.
         WindowChrome.ApplyScrollBars(page);
@@ -1776,6 +1825,103 @@ internal sealed class ControlPanelForm : Form
         // selected, but after an action on another page it must be fresh.
         if (index != 0)
             RefreshOverview();
+    }
+
+    private Motion.NavPillSpan GetNavPillBounds(NavItem item)
+    {
+        var insetY = Scale(Metrics.NavAccentBarInsetY);
+        var width = Math.Max(2, Scale(Metrics.NavAccentBarWidth));
+        var top = item.Top + insetY;
+        var bottom = item.Top + Math.Max(insetY + width, item.Height - insetY);
+        return new Motion.NavPillSpan(top, bottom);
+    }
+
+    private void StartNavIndicatorTransition(int fromIndex, int toIndex)
+    {
+        _navToItem = _navButtons[toIndex];
+        if (IsDisposed || !IsHandleCreated || !Visible || fromIndex < 0 || fromIndex == toIndex
+            || fromIndex >= _navButtons.Count || !Motion.AnimationsEnabled)
+        {
+            FinishNavIndicatorTransition();
+            return;
+        }
+
+        _navFrom = _navAnimActive ? _navCurrent : GetNavPillBounds(_navButtons[fromIndex]);
+        _navCurrent = _navFrom;
+        _navClock = default;
+        _navAnimActive = true;
+        // A third click can leave more than two items partially highlighted.
+        foreach (var item in _navButtons)
+            item.BeginSelectionFade();
+        _navAnimator.Start();
+    }
+
+    private void OnNavSlideFrame(long elapsed)
+    {
+        if (!_navAnimActive || IsDisposed || !Visible || _navToItem is null || _navToItem.IsDisposed)
+        {
+            FinishNavIndicatorTransition();
+            return;
+        }
+
+        var time = _navClock.Advance(elapsed);
+        if (time >= Motion.NavIndicatorMilliseconds)
+        {
+            FinishNavIndicatorTransition();
+            return;
+        }
+
+        var target = GetNavPillBounds(_navToItem);
+        var previous = _navCurrent;
+        _navCurrent = Motion.ComputeNavPillSpan(
+            _navFrom.Top, _navFrom.Bottom, target.Top, target.Bottom,
+            (double)time / Motion.NavIndicatorMilliseconds);
+        var fade = Math.Min(1d, (double)time / Motion.NavSelectionFadeMilliseconds);
+        foreach (var item in _navButtons)
+            item.SetSelectionProgress(ReferenceEquals(item, _navToItem), fade);
+
+        // Invalidate one continuous strip including all intersecting child windows.
+        var top = (int)Math.Floor(Math.Min(previous.Top, _navCurrent.Top)) - 2;
+        var bottom = (int)Math.Ceiling(Math.Max(previous.Bottom, _navCurrent.Bottom)) + 2;
+        var x = _navToItem.Left + Scale(Metrics.NavAccentBarInsetX);
+        var width = Math.Max(2, Scale(Metrics.NavAccentBarWidth));
+        _sidebar.Invalidate(new Rectangle(x - 2, top, width + 4, bottom - top), invalidateChildren: true);
+    }
+
+    private void FinishNavIndicatorTransition()
+    {
+        _navAnimator.Stop();
+        _navAnimActive = false;
+        if (IsDisposed || _sidebar.IsDisposed)
+            return;
+
+        foreach (var item in _navButtons)
+            item.SetSelectionProgress(ReferenceEquals(item, _navToItem), 1d);
+        // Also clear any part of the old span left in a gap or on the separator.
+        _sidebar.Invalidate(invalidateChildren: true);
+    }
+
+    private void PaintSharedNavPill(Graphics graphics, Control target)
+    {
+        if (_navToItem is null || (!_navAnimActive && !ReferenceEquals(target, _navToItem)))
+            return;
+
+        var span = _navAnimActive ? _navCurrent : GetNavPillBounds(_navToItem);
+        var offsetY = ReferenceEquals(target, _sidebar) ? 0F : -target.Top;
+        var offsetX = ReferenceEquals(target, _sidebar) ? 0F : -target.Left;
+        var localTop = span.Top + offsetY;
+        if (span.Bottom + offsetY <= 0F || localTop >= target.Height)
+            return;
+
+        var x = _navToItem.Left + Scale(Metrics.NavAccentBarInsetX);
+        var width = Math.Max(2, Scale(Metrics.NavAccentBarWidth));
+        var rect = new RectangleF(x + offsetX, localTop, width, span.Bottom - span.Top);
+        var previousMode = graphics.SmoothingMode;
+        graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using var brush = new SolidBrush(AppTheme.Accent);
+        using var path = FlatPaint.RoundedRect(rect, width / 2F);
+        graphics.FillPath(brush, path);
+        graphics.SmoothingMode = previousMode;
     }
 
     /// <summary>

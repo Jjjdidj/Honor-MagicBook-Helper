@@ -70,6 +70,8 @@ internal static class VerifyMain
         Run("AuditFixes.PureHelpers", VerifyAuditFixes);
         Run("OverviewPage.SensorHint", VerifySensorHint);
         Run("OverviewTileLayout", VerifyOverviewTileLayout);
+        Run("Motion.NavPill", VerifyNavPillMotion);
+        Run("NavItem.SelectionFade", VerifyNavSelectionFade);
         Run("DeviceState.BatteryPercent", VerifyBatteryPercent);
         Run("BatteryCapacityReader.ParseBatteryInformation", VerifyBatteryCapacityIoctl);
         Run("HardwareSensors.NormalizeFanRpm", VerifyFanRpmFilter);
@@ -4926,6 +4928,96 @@ internal static class VerifyMain
         AssertEqual(OverviewTileLayout.NextSpeakerProfile(AudioProfile.Game, new[] { AudioProfile.Movie }), AudioProfile.Movie, "Speaker current not in list -> first");
         AssertEqual(OverviewTileLayout.NextSpeakerProfile(AudioProfile.Movie, Array.Empty<AudioProfile>()).HasValue, false, "Speaker empty list -> null");
         AssertEqual(OverviewTileLayout.NextSpeakerProfile(AudioProfile.Movie, null).HasValue, false, "Speaker null list -> null");
+    }
+
+    private static void VerifyNavPillMotion()
+    {
+        var startDown = Motion.ComputeNavPillSpan(10F, 30F, 90F, 110F, 0d);
+        AssertEqual(startDown.Top, 10F, "downward pill starts at exact fromTop");
+        AssertEqual(startDown.Bottom, 30F, "downward pill starts at exact fromBottom");
+
+        var midDown = Motion.ComputeNavPillSpan(10F, 30F, 90F, 110F, 0.25d);
+        AssertEqual(midDown.Bottom - midDown.Top > 20F, true, "downward pill stretches in flight");
+        AssertEqual(midDown.Top >= 10F && midDown.Bottom <= 110F, true, "downward pill stays inside travel bounds");
+
+        var endDown = Motion.ComputeNavPillSpan(10F, 30F, 90F, 110F, 1d);
+        AssertEqual(endDown.Top, 90F, "downward pill ends at exact toTop");
+        AssertEqual(endDown.Bottom, 110F, "downward pill ends at exact toBottom");
+
+        var midUp = Motion.ComputeNavPillSpan(90F, 110F, 10F, 30F, 0.25d);
+        AssertEqual(midUp.Bottom - midUp.Top > 20F, true, "upward pill stretches in flight");
+        AssertEqual(midUp.Top >= 10F && midUp.Bottom <= 110F, true, "upward pill stays inside travel bounds");
+
+        var endUp = Motion.ComputeNavPillSpan(90F, 110F, 10F, 30F, 1d);
+        AssertEqual(endUp.Top, 10F, "upward pill ends at exact toTop");
+        AssertEqual(endUp.Bottom, 30F, "upward pill ends at exact toBottom");
+
+        var same = Motion.ComputeNavPillSpan(50F, 70F, 50F, 70F, 0.5d);
+        AssertEqual(same.Top, 50F, "stationary pill keeps top");
+        AssertEqual(same.Bottom, 70F, "stationary pill keeps bottom");
+
+        // A nine-item rail at 225% used to grow a 46 px pill to nearly 600 px.
+        var span = new Motion.NavPillSpan(62, 108);
+        foreach (var to in new[] { 897F, 62F, 458F, 897F, 62F })
+        {
+            for (int ms = 0; ms <= Motion.NavIndicatorMilliseconds; ms++)
+            {
+                var sample = Motion.ComputeNavPillSpan(span.Top, span.Bottom, to, to + 46,
+                    (double)ms / Motion.NavIndicatorMilliseconds);
+                AssertEqual(sample.Bottom - sample.Top is >= 45.999F and <= 71.301F, true,
+                    "long jumps and mid-flight reversals keep the pill compact");
+                AssertEqual(sample.Top >= Math.Min(span.Top, to) && sample.Top <= Math.Max(span.Top, to)
+                    && sample.Bottom >= Math.Min(span.Bottom, to + 46) && sample.Bottom <= Math.Max(span.Bottom, to + 46),
+                    true, "neither edge overshoots on a reversal");
+            }
+            span = Motion.ComputeNavPillSpan(span.Top, span.Bottom, to, to + 46, 0.32d);
+        }
+
+        var clock = new Motion.NavClock();
+        AssertEqual(clock.Advance(90), 0L, "a delayed first paint starts at the source");
+        AssertEqual(clock.Advance(98), 8L, "the next frame advances normally");
+        AssertEqual(clock.Advance(150), 8L + Motion.LateFrameMilliseconds, "late frames are bounded");
+        AssertEqual(clock.Advance(90 + Motion.LimitMilliseconds), (long)Motion.NavIndicatorMilliseconds,
+            "a stalled transition settles");
+        clock = default;
+        AssertEqual(clock.Advance(0), 0L, "a new run resets the clock");
+        AssertEqual(clock.Advance(60), (long)Motion.LateFrameMilliseconds, "zero is a valid first timestamp");
+
+        var cStart = Color.FromArgb(255, 20, 40, 60);
+        var cEnd = Color.FromArgb(255, 120, 140, 160);
+        AssertEqual(Motion.LerpColor(cStart, cEnd, -0.5d), cStart, "LerpColor clamps below 0");
+        AssertEqual(Motion.LerpColor(cStart, cEnd, 1.5d), cEnd, "LerpColor clamps above 1");
+        AssertEqual(Motion.LerpColor(cStart, cEnd, 0.5d), Color.FromArgb(255, 70, 90, 110), "LerpColor interpolates midpoint");
+    }
+
+    private static void VerifyNavSelectionFade()
+    {
+        using var button = new NavItem("Test", PanelIcon.Overview, iconOnly: true);
+        button.Size = new Size(Metrics.Scale(button, Metrics.NavItemWidth), Metrics.Scale(button, Metrics.NavItemHeight));
+        using var image = new Bitmap(button.Width, button.Height);
+        int Background()
+        {
+            button.DrawToBitmap(image, button.ClientRectangle);
+            return image.GetPixel(button.Width * 7 / 8, button.Height / 2).ToArgb();
+        }
+
+        button.Checked = true;
+        AssertEqual(Background(), AppTheme.Sidebar.ToArgb(), "native check cannot reveal the next selection");
+        button.BeginSelectionFade();
+        button.SetSelectionProgress(true, 0.5);
+        var half = Background();
+        AssertEqual(half, Motion.LerpColor(AppTheme.Sidebar, AppTheme.Surface, 0.5).ToArgb(), "mid-fade fill");
+        button.Checked = false;
+        button.BeginSelectionFade();
+        button.SetSelectionProgress(false, 0);
+        AssertEqual(Background(), half, "redirect starts from the live fill");
+        button.SetSelectionProgress(false, 0.5);
+        AssertEqual(Background(), Motion.LerpColor(AppTheme.Sidebar, AppTheme.Surface, 0.25).ToArgb(),
+            "a third selection fades earlier items out");
+        button.SetSelectionProgress(false, 1);
+        AssertEqual(Background(), AppTheme.Sidebar.ToArgb(), "idle endpoint");
+        button.SetSelectionProgress(true, 1);
+        AssertEqual(Background(), AppTheme.Surface.ToArgb(), "selected endpoint survives early native uncheck");
     }
 }
 '@
