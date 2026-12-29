@@ -13,21 +13,32 @@ internal sealed class AudioPage : ControlPanelPage
 {
     private readonly List<(AudioProfile Profile, RadioButton Button)> _profiles = [];
     private readonly List<(MicrophoneScene Scene, RadioButton Button)> _scenes = [];
+    private CheckBox? _callNoiseSwitch;
     private Label? _speakerStatus;
     private Label? _microphoneStatus;
+    private Label? _callNoiseStatus;
     private bool _updating;
     private bool _busy;
     private bool _microphoneBusy;
+    private bool _callNoiseBusy;
+    private bool _callNoiseReadFailed;
+    private bool _callNoiseHasActionError;
     private int _speakerRefreshGeneration;
     private int _microphoneRefreshGeneration;
+    private int _callNoiseRefreshGeneration;
     private int _speakerGeneration;
     private int _microphoneGeneration;
+    private int _callNoiseGeneration;
     private AudioProfile? _pendingDtsProfile;
     private int _pendingDtsGeneration;
+    private bool? _pendingCallNoiseTarget;
+    private int _pendingCallNoiseGeneration;
 
     internal bool HasSpeakerCard => _profiles.Count > 0;
 
     internal bool HasMicrophoneCard => _scenes.Count > 0;
+
+    internal bool HasCallNoiseCard => _callNoiseSwitch is not null;
 
     internal AudioPage(ControlPanelForm owner) : base(owner)
     {
@@ -40,13 +51,20 @@ internal sealed class AudioPage : ControlPanelPage
         if (MicrophoneSceneController.IsAvailableCached)
             BuildMicrophoneCard();
 
+        if (CallNoiseReductionController.IsAvailableCached)
+            BuildCallNoiseCard();
+
         AudioController.DtsWriteCompleted += OnDtsWriteCompleted;
+        AudioController.CallNoiseWriteCompleted += OnCallNoiseWriteCompleted;
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
+        {
             AudioController.DtsWriteCompleted -= OnDtsWriteCompleted;
+            AudioController.CallNoiseWriteCompleted -= OnCallNoiseWriteCompleted;
+        }
         base.Dispose(disposing);
     }
 
@@ -152,17 +170,94 @@ internal sealed class AudioPage : ControlPanelPage
         card.Controls.Add(_microphoneStatus);
     }
 
+    private void BuildCallNoiseCard()
+    {
+        var card = CreateSection(
+            L.T("Шумоподавление звонков", "Call noise reduction", "通话降噪"),
+            L.T("Уменьшает фоновый шум голоса собеседника во время звонков.",
+                "Reduces background noise from the other caller during calls.",
+                "降低通话时对方传来的背景噪声。"),
+            PanelIcon.Speaker);
+
+        var toggle = CreateSwitch(
+            L.T("Включить шумоподавление звонков", "Enable call noise reduction", "启用通话降噪"),
+            PanelIcon.Power);
+        toggle.Checked = AudioController.CachedCallNoiseReduction == true;
+        toggle.CheckedChanged += (_, _) =>
+        {
+            if (!_updating)
+                _ = ApplyCallNoiseAsync(toggle.Checked);
+        };
+        card.Controls.Add(toggle);
+        _callNoiseSwitch = toggle;
+
+        _callNoiseStatus = CreateStatusLabel();
+        card.Controls.Add(_callNoiseStatus);
+    }
+
+    private void OnCallNoiseWriteCompleted(bool target, CallNoiseReductionWriteStatus status)
+    {
+        if (IsDisposed || !IsHandleCreated)
+            return;
+
+        try
+        {
+            BeginInvoke(() =>
+            {
+                if (IsDisposed || _pendingCallNoiseTarget != target || _pendingCallNoiseGeneration != _callNoiseGeneration)
+                    return;
+
+                _pendingCallNoiseTarget = null;
+                if (_callNoiseStatus is { } statusLabel)
+                {
+                    if (status == CallNoiseReductionWriteStatus.Applied)
+                    {
+                        _callNoiseHasActionError = false;
+                        _callNoiseReadFailed = false;
+                        SetApplied(statusLabel);
+                    }
+                    else if (status == CallNoiseReductionWriteStatus.Unsupported)
+                    {
+                        _callNoiseHasActionError = true;
+                        SetStatus(statusLabel, DescribeOutcome(HardwareApplyOutcome.Failed, L.T(
+                            "Текущее устройство вывода не поддерживает шумоподавление звонков.",
+                            "The current output device does not support call noise reduction.",
+                            "当前输出设备不支持通话降噪。")), AppTheme.Danger);
+                    }
+                    else
+                    {
+                        _callNoiseHasActionError = true;
+                        SetStatus(statusLabel, DescribeOutcome(HardwareApplyOutcome.Failed, L.T(
+                            "Драйвер не принял настройку шумоподавления звонков.",
+                            "The driver did not accept the call noise reduction setting.",
+                            "驱动没有接受通话降噪设置。")), AppTheme.Danger);
+                    }
+                }
+
+                if (status != CallNoiseReductionWriteStatus.Applied)
+                    SetCallNoiseSwitchSilently(!target);
+
+                _ = RefreshCallNoiseAsync();
+            });
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
     internal override void RefreshState()
     {
         if (IsDisposed)
             return;
 
-        // DI-A1: read speaker and microphone backends independently so a hung microphone RPC
-        // cannot stall updates to the speaker card.
+        // DI-A1: read speaker, microphone, and call noise reduction independently so a hung
+        // backend RPC cannot stall updates to the other cards.
         if (_profiles.Count > 0)
             _ = RefreshSpeakerAsync();
         if (_scenes.Count > 0)
             _ = RefreshMicrophoneAsync();
+        if (_callNoiseSwitch is not null)
+            _ = RefreshCallNoiseAsync();
     }
 
     private async Task RefreshSpeakerAsync()
@@ -221,6 +316,160 @@ internal sealed class AudioPage : ControlPanelPage
         {
             _updating = false;
         }
+    }
+
+    private async Task RefreshCallNoiseAsync()
+    {
+        var generation = ++_callNoiseRefreshGeneration;
+        bool? enabled;
+        try
+        {
+            enabled = await Task.Run(() => AudioController.CallNoiseReduction);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("Background call noise reduction state read failed", exception);
+            return;
+        }
+
+        if (IsDisposed || generation != _callNoiseRefreshGeneration || _callNoiseBusy || _callNoiseSwitch is null)
+            return;
+
+        if (enabled is not { } value)
+        {
+            if (_callNoiseStatus is { } statusLabel && !_callNoiseHasActionError)
+            {
+                _callNoiseReadFailed = true;
+                SetStatus(statusLabel, L.T(
+                    "Не удалось прочитать состояние.",
+                    "Could not read current state.",
+                    "无法读取当前状态。"));
+            }
+            return;
+        }
+
+        if (_callNoiseReadFailed && _callNoiseStatus is { } clearedLabel)
+        {
+            _callNoiseReadFailed = false;
+            SetStatus(clearedLabel, null);
+        }
+
+        SetCallNoiseSwitchSilently(value);
+    }
+
+    private void SetCallNoiseSwitchSilently(bool value)
+    {
+        if (_callNoiseSwitch is null || _callNoiseSwitch.Checked == value)
+            return;
+
+        _updating = true;
+        try
+        {
+            _callNoiseSwitch.Checked = value;
+        }
+        finally
+        {
+            _updating = false;
+        }
+    }
+
+    private async Task ApplyCallNoiseAsync(bool enabled)
+    {
+        if (_callNoiseBusy)
+        {
+            RefreshState();
+            return;
+        }
+
+        _callNoiseBusy = true;
+        var generation = ++_callNoiseGeneration;
+        var previousPending = _pendingCallNoiseTarget;
+        _pendingCallNoiseTarget = enabled;
+        _pendingCallNoiseGeneration = generation;
+        _callNoiseHasActionError = false;
+        _callNoiseReadFailed = false;
+
+        if (_callNoiseStatus is not null)
+            SetBusy(_callNoiseStatus, L.T("Применяется…", "Applying…", "正在应用…"));
+        if (_callNoiseSwitch is not null)
+            _callNoiseSwitch.Enabled = false;
+
+        HardwareApplyOutcome outcome = HardwareApplyOutcome.Failed;
+        string? error = null;
+        try
+        {
+            (outcome, error) = await AudioController.ApplyCallNoiseReductionAsync(enabled);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error($"Unexpected call noise reduction error for {enabled}", exception);
+            error = L.T(
+                "Драйвер не принял настройку шумоподавления звонков.",
+                "The driver did not accept the call noise reduction setting.",
+                "驱动没有接受通话降噪设置。");
+        }
+        finally
+        {
+            _callNoiseBusy = false;
+        }
+
+        if (IsDisposed || generation != _callNoiseGeneration)
+            return;
+
+        if (_callNoiseSwitch is not null)
+            _callNoiseSwitch.Enabled = true;
+
+        if (_callNoiseStatus is not null)
+        {
+            if (outcome == HardwareApplyOutcome.Applied)
+            {
+                if (_pendingCallNoiseGeneration == generation)
+                    _pendingCallNoiseTarget = null;
+                _callNoiseHasActionError = false;
+                SetApplied(_callNoiseStatus);
+            }
+            else
+            {
+                if (outcome == HardwareApplyOutcome.Busy)
+                {
+                    var inFlight = AudioController.InFlightCallNoiseTarget;
+                    if (inFlight == enabled)
+                    {
+                        _pendingCallNoiseTarget = enabled;
+                        _pendingCallNoiseGeneration = generation;
+                    }
+                    else if (previousPending is { } prior && (inFlight is null || inFlight == prior))
+                    {
+                        _pendingCallNoiseTarget = prior;
+                        _pendingCallNoiseGeneration = generation;
+                    }
+                    else if (inFlight is { } activeTarget)
+                    {
+                        _pendingCallNoiseTarget = activeTarget;
+                        _pendingCallNoiseGeneration = generation;
+                    }
+                    else
+                    {
+                        _pendingCallNoiseTarget = null;
+                    }
+                }
+                else if (_pendingCallNoiseGeneration == generation)
+                {
+                    _pendingCallNoiseTarget = null;
+                }
+
+                _callNoiseHasActionError = outcome != HardwareApplyOutcome.Declined;
+                SetStatus(_callNoiseStatus, DescribeOutcome(outcome, error),
+                    outcome == HardwareApplyOutcome.Declined ? null : AppTheme.Danger);
+            }
+        }
+
+        // Revert on definitive non-Applied outcomes (never on unconfirmed Busy/timeout) so a
+        // subsequent failed live read cannot leave the switch contradicting the error message.
+        if (outcome is HardwareApplyOutcome.Failed or HardwareApplyOutcome.Declined)
+            SetCallNoiseSwitchSilently(!enabled);
+
+        RefreshState();
     }
 
     private async Task ApplyMicrophoneAsync(MicrophoneScene scene)

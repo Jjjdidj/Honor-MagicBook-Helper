@@ -512,7 +512,7 @@ internal static class SenaryElevocRpc
         return primary;
     }
 
-    private static bool TryOpenBinding(out IntPtr binding, out int status)
+    internal static bool TryOpenBinding(out IntPtr binding, out int status)
         => LocalRpcClient.TryOpenBinding(
             EndpointName,
             InterfaceUuid,
@@ -522,7 +522,7 @@ internal static class SenaryElevocRpc
             out binding,
             out status);
 
-    private static bool TryCallJson(IntPtr binding, string requestJson, out string responseJson, out int status)
+    internal static bool TryCallJson(IntPtr binding, string requestJson, out string responseJson, out int status)
     {
         responseJson = string.Empty;
         var payload = EncodeNdrConformantWString(requestJson);

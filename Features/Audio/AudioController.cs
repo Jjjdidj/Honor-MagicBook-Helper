@@ -1,5 +1,19 @@
 namespace HonorMagicBookHelper;
 
+internal enum CallNoiseSyncAttemptResult
+{
+    SkippedNoPreference,
+    DeferredNoBackend,
+    DeferredBusy,
+    DeferredReadError,
+    Completed
+}
+
+internal readonly record struct CallNoiseSyncOutcome(
+    CallNoiseSyncAttemptResult Result,
+    CallNoiseProbeScheduleStatus ProbeStatus = CallNoiseProbeScheduleStatus.AlreadyResolved,
+    long RetryAfterMilliseconds = 0);
+
 /// <summary>
 /// The speaker presets, from the point of view of the window and the tray menu. The state is
 /// read from the active speaker backend every time instead of being remembered, because PC
@@ -12,9 +26,12 @@ internal static class AudioController
     // single-flight flag set until the native call exits so threads cannot pile up or race.
     private static readonly TimeSpan DtsOperationTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MicrophoneOperationTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan CallNoiseOperationTimeout = TimeSpan.FromSeconds(5);
     private static int _dtsWriteInFlight;
     private static int _dtsInFlightProfileRaw = -1;
     private static int _microphoneWriteInFlight;
+    private static int _callNoiseWriteInFlight;
+    private static int _callNoiseInFlightTargetRaw = -1;
 
     internal static AudioProfile? InFlightDtsProfile
     {
@@ -25,11 +42,28 @@ internal static class AudioController
         }
     }
 
+    internal static bool IsCallNoiseWriteInFlight
+        => Volatile.Read(ref _callNoiseWriteInFlight) != 0;
+
+    internal static bool? InFlightCallNoiseTarget
+        => Volatile.Read(ref _callNoiseInFlightTargetRaw) switch
+        {
+            0 => false,
+            1 => true,
+            _ => null
+        };
+
     /// <summary>
     /// Raised on a background thread after an in-flight DTS:X Ultra user-mode write exits
     /// (including after a 5 s UI timeout), so open pages can reconcile late results.
     /// </summary>
     internal static event Action<AudioProfile, SpeakerWriteStatus>? DtsWriteCompleted;
+
+    /// <summary>
+    /// Raised on a background thread after an in-flight call noise reduction write exits
+    /// (including after a 5 s UI timeout), so open pages can reconcile late results.
+    /// </summary>
+    internal static event Action<bool, CallNoiseReductionWriteStatus>? CallNoiseWriteCompleted;
 
     internal static bool TryBeginDtsWrite()
         => Interlocked.CompareExchange(ref _dtsWriteInFlight, 1, 0) == 0;
@@ -45,6 +79,15 @@ internal static class AudioController
 
     internal static void EndMicrophoneWrite()
         => Volatile.Write(ref _microphoneWriteInFlight, 0);
+
+    internal static bool TryBeginCallNoiseWrite()
+        => Interlocked.CompareExchange(ref _callNoiseWriteInFlight, 1, 0) == 0;
+
+    internal static void EndCallNoiseWrite()
+    {
+        Volatile.Write(ref _callNoiseInFlightTargetRaw, -1);
+        Volatile.Write(ref _callNoiseWriteInFlight, 0);
+    }
 
     internal static (HardwareApplyOutcome Outcome, string? Error) MapDtsWriteException(Exception exception)
         => exception is TimeoutException
@@ -67,6 +110,35 @@ internal static class AudioController
                 "Драйвер не принял режим микрофона.",
                 "The driver did not accept the microphone mode.",
                 "驱动没有接受麦克风拾音模式。"));
+
+    internal static (HardwareApplyOutcome Outcome, string? Error) MapCallNoiseWriteException(Exception exception)
+        => exception is TimeoutException
+            ? (HardwareApplyOutcome.Busy, L.T(
+                "Служба звука не отвечает. Результат пока не подтверждён.",
+                "The audio service is not responding. The result is not confirmed yet.",
+                "音频服务未响应，结果尚未确认。"))
+            : (HardwareApplyOutcome.Failed, L.T(
+                "Драйвер не принял настройку шумоподавления звонков.",
+                "The driver did not accept the call noise reduction setting.",
+                "驱动没有接受通话降噪设置。"));
+
+    private static void RaiseCallNoiseWriteCompleted(bool enabled, CallNoiseReductionWriteStatus status)
+    {
+        if (CallNoiseWriteCompleted is not { } handlers)
+            return;
+
+        foreach (var handler in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action<bool, CallNoiseReductionWriteStatus>)handler)(enabled, status);
+            }
+            catch (Exception exception)
+            {
+                AppLog.Error("Call noise reduction write completion handler failed", exception);
+            }
+        }
+    }
 
     private static void RaiseDtsWriteCompleted(AudioProfile profile, SpeakerWriteStatus status)
     {
@@ -142,18 +214,56 @@ internal static class AudioController
         return task.WaitAsync(MicrophoneOperationTimeout);
     }
 
+    private static Task<CallNoiseReductionWriteStatus> StartCallNoiseWriteWithTimeout(bool enabled)
+    {
+        Volatile.Write(ref _callNoiseInFlightTargetRaw, enabled ? 1 : 0);
+        Task<CallNoiseReductionWriteStatus> task;
+        try
+        {
+            task = Task.Run(() =>
+            {
+                var status = CallNoiseReductionWriteStatus.Failed;
+                try
+                {
+                    status = CallNoiseReductionController.WriteDirect(enabled);
+                    if (status == CallNoiseReductionWriteStatus.Applied)
+                        HardwareSettings.CallNoiseReductionPreferred = enabled;
+                    return status;
+                }
+                finally
+                {
+                    EndCallNoiseWrite();
+                    RaiseCallNoiseWriteCompleted(enabled, status);
+                }
+            });
+        }
+        catch
+        {
+            EndCallNoiseWrite();
+            throw;
+        }
+
+        return task.WaitAsync(CallNoiseOperationTimeout);
+    }
+
     /// <summary>
-    /// Either half is enough for the page to exist: speaker presets need Nahimic, HONOR Histen,
-    /// or Awinic; pickup modes need a supported microphone backend; a machine may have one
-    /// without the other.
+    /// Any supported audio section is enough for the page to exist: speaker presets,
+    /// microphone pickup modes, or call noise reduction.
     /// </summary>
-    internal static bool IsSupported => SpeakerEffectController.IsAvailable || MicrophoneSceneController.IsAvailableCached;
+    internal static bool IsSupported
+        => SpeakerEffectController.IsAvailable
+           || MicrophoneSceneController.IsAvailableCached
+           || CallNoiseReductionController.IsAvailableCached;
 
     internal static AudioProfile? Current => SpeakerEffectController.Current;
 
     internal static MicrophoneScene? Microphone => MicrophoneSceneController.Read();
 
     internal static MicrophoneScene? CachedMicrophone => MicrophoneSceneController.CachedScene;
+
+    internal static bool? CallNoiseReduction => CallNoiseReductionController.Read();
+
+    internal static bool? CachedCallNoiseReduction => CallNoiseReductionController.CachedEnabled;
 
     /// <summary>
     /// Writes the profile in user mode for local RPC backends (DTS:X Ultra) and through the
@@ -390,5 +500,243 @@ internal static class AudioController
         {
             AppLog.Error($"Could not switch microphone pickup mode to {scene} (status={status})");
         }
+    }
+
+    /// <summary>
+    /// Writes call noise reduction (downlink playback) in pure user mode with a 5 s UI timeout
+    /// and single-flight protection so a stalled audio service cannot stack threads.
+    /// </summary>
+    internal static async Task<(HardwareApplyOutcome Outcome, string? Error)> ApplyCallNoiseReductionAsync(bool enabled)
+    {
+        AppLog.Info($"Call noise reduction requested: {enabled}");
+        if (!TryBeginCallNoiseWrite())
+        {
+            AppLog.Info($"Call noise reduction write skipped because a previous write is still in progress: {enabled}");
+            return (HardwareApplyOutcome.Busy, L.T(
+                "Предыдущее изменение шумоподавления ещё выполняется.",
+                "The previous call noise reduction change is still running.",
+                "上一项通话降噪切换仍在进行中。"));
+        }
+
+        CallNoiseReductionWriteStatus status;
+        try
+        {
+            status = await StartCallNoiseWriteWithTimeout(enabled);
+        }
+        catch (TimeoutException exception)
+        {
+            AppLog.Error($"Call noise reduction write timed out (unconfirmed): {enabled}");
+            return MapCallNoiseWriteException(exception);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error($"Could not change call noise reduction to {enabled}", exception);
+            return MapCallNoiseWriteException(exception);
+        }
+
+        return status switch
+        {
+            CallNoiseReductionWriteStatus.Applied => (HardwareApplyOutcome.Applied, null),
+            CallNoiseReductionWriteStatus.Unsupported => (HardwareApplyOutcome.Failed, L.T(
+                "Текущее устройство вывода не поддерживает шумоподавление звонков.",
+                "The current output device does not support call noise reduction.",
+                "当前输出设备不支持通话降噪。")),
+            _ => (HardwareApplyOutcome.Failed, L.T(
+                "Драйвер не принял настройку шумоподавления звонков.",
+                "The driver did not accept the call noise reduction setting.",
+                "驱动没有接受通话降噪设置。"))
+        };
+    }
+
+    internal static async Task ToggleCallNoiseReductionFromMenuAsync(bool? knownCurrent)
+    {
+        AppLog.Info($"Call noise reduction toggle requested from menu (knownCurrent={knownCurrent?.ToString() ?? "unknown"})");
+        if (!TryBeginCallNoiseWrite())
+        {
+            AppLog.Info("Call noise reduction toggle from menu skipped because a previous write is still in progress");
+            MessageBox.Show(L.T(
+                "Предыдущее изменение шумоподавления ещё выполняется.",
+                "The previous call noise reduction change is still running.",
+                "上一项通话降噪切换仍在进行中。"),
+                "Honor MagicBook Helper", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        Task<(bool? Target, CallNoiseReductionWriteStatus Status)> work;
+        try
+        {
+            work = Task.Run(async () =>
+            {
+                bool? target = knownCurrent is { } current ? !current : null;
+                var status = CallNoiseReductionWriteStatus.Failed;
+                try
+                {
+                    if (target is null)
+                    {
+                        if (await CallNoiseReductionController.ReadSharedAsync() is not { } liveCurrent)
+                            return ((bool?)null, CallNoiseReductionWriteStatus.Failed);
+
+                        target = !liveCurrent;
+                        Volatile.Write(ref _callNoiseInFlightTargetRaw, target.Value ? 1 : 0);
+                    }
+                    else
+                    {
+                        Volatile.Write(ref _callNoiseInFlightTargetRaw, target.Value ? 1 : 0);
+                    }
+
+                    status = CallNoiseReductionController.WriteDirect(target.Value);
+                    if (status == CallNoiseReductionWriteStatus.Applied)
+                        HardwareSettings.CallNoiseReductionPreferred = target.Value;
+                    return (target, status);
+                }
+                finally
+                {
+                    EndCallNoiseWrite();
+                    if (target is { } resolved)
+                        RaiseCallNoiseWriteCompleted(resolved, status);
+                }
+            });
+        }
+        catch (Exception exception)
+        {
+            EndCallNoiseWrite();
+            AppLog.Error("Could not start call noise reduction menu toggle", exception);
+            return;
+        }
+
+        try
+        {
+            var (target, status) = await work.WaitAsync(CallNoiseOperationTimeout);
+            if (target is null)
+            {
+                AppLog.Info("Call noise reduction toggle from menu skipped because current state could not be read");
+                MessageBox.Show(L.T(
+                    "Не удалось прочитать текущее состояние шумоподавления звонков.",
+                    "Could not read the current call noise reduction state.",
+                    "无法读取当前通话降噪状态。"),
+                    "Honor MagicBook Helper", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            else if (status != CallNoiseReductionWriteStatus.Applied)
+            {
+                AppLog.Error($"Could not toggle call noise reduction from menu to {target.Value} (status={status})");
+            }
+        }
+        catch (TimeoutException exception)
+        {
+            AppLog.Error("Call noise reduction toggle from menu timed out (unconfirmed)");
+            var (_, message) = MapCallNoiseWriteException(exception);
+            MessageBox.Show(message ?? string.Empty, "Honor MagicBook Helper",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception exception)
+        {
+            AppLog.Error("Could not toggle call noise reduction from menu", exception);
+        }
+    }
+
+    /// <summary>
+    /// Replays the user's preferred call noise reduction state after a render endpoint change.
+    /// Never probes or writes when no user preference has been saved yet. When a preference
+    /// exists but the backend is not resolved yet, triggers background probing and defers;
+    /// when an interactive write is in flight, defers so <see cref="CallNoiseSyncService"/> can retry.
+    /// </summary>
+    internal static CallNoiseSyncOutcome SyncCallNoiseForDeviceChange(string reason)
+        => SyncCallNoiseForDeviceChangeCore(
+            reason,
+            () => CallNoiseReductionController.CachedBackend,
+            () => HardwareSettings.CallNoiseReductionPreferred,
+            () =>
+            {
+                var status = CallNoiseReductionController.TryStartBackgroundProbe(out var retryAfterMs);
+                return (status, retryAfterMs);
+            },
+            TryBeginCallNoiseWrite,
+            target => Volatile.Write(ref _callNoiseInFlightTargetRaw, target ? 1 : 0),
+            CallNoiseReductionController.SyncPreferredState,
+            EndCallNoiseWrite,
+            RaiseCallNoiseWriteCompleted,
+            AppLog.Info,
+            AppLog.Error);
+
+    internal static CallNoiseSyncOutcome SyncCallNoiseForDeviceChangeCore(
+        string reason,
+        Func<CallNoiseReductionBackendKind> getBackend,
+        Func<bool?> readPreferred,
+        Func<(CallNoiseProbeScheduleStatus Status, long RetryAfterMilliseconds)> tryStartBackgroundProbe,
+        Func<bool> tryBeginWrite,
+        Action<bool> setInFlightTarget,
+        Func<bool, CallNoiseReductionWriteStatus?> syncPreferred,
+        Action endWrite,
+        Action<bool, CallNoiseReductionWriteStatus> raiseCompleted,
+        Action<string> logInfo,
+        Action<string, Exception> logError)
+    {
+        if (!tryBeginWrite())
+        {
+            logInfo($"Call noise reduction device-change sync deferred ({reason}) because a write is already in progress");
+            return new CallNoiseSyncOutcome(CallNoiseSyncAttemptResult.DeferredBusy);
+        }
+
+        CallNoiseReductionWriteStatus? result = null;
+        bool target = false;
+        // Release the write slot exactly once before calling probe scheduling or completion handlers.
+        var lockHeld = true;
+        try
+        {
+            bool? preferred;
+            try
+            {
+                preferred = readPreferred();
+            }
+            catch (Exception exception)
+            {
+                logError($"Could not read call noise reduction preference for device-change sync ({reason})", exception);
+                return new CallNoiseSyncOutcome(CallNoiseSyncAttemptResult.DeferredReadError);
+            }
+
+            if (preferred is not { } resolvedTarget)
+                return new CallNoiseSyncOutcome(CallNoiseSyncAttemptResult.SkippedNoPreference);
+
+            target = resolvedTarget;
+            if (getBackend() == CallNoiseReductionBackendKind.None)
+            {
+                lockHeld = false;
+                endWrite();
+                logInfo($"Call noise reduction device-change sync deferred ({reason}): backend not resolved yet; requesting probe");
+                try
+                {
+                    var (probeStatus, retryAfterMs) = tryStartBackgroundProbe();
+                    return new CallNoiseSyncOutcome(CallNoiseSyncAttemptResult.DeferredNoBackend, probeStatus, retryAfterMs);
+                }
+                catch (Exception exception)
+                {
+                    logError($"Could not start background call noise reduction probe ({reason})", exception);
+                    return new CallNoiseSyncOutcome(CallNoiseSyncAttemptResult.DeferredNoBackend, CallNoiseProbeScheduleStatus.Cooldown, 0);
+                }
+            }
+
+            setInFlightTarget(target);
+            try
+            {
+                result = syncPreferred(target);
+            }
+            catch (Exception exception)
+            {
+                logError($"Call noise reduction device-change sync failed ({reason})", exception);
+            }
+        }
+        finally
+        {
+            if (lockHeld)
+            {
+                lockHeld = false;
+                endWrite();
+            }
+        }
+
+        if (result is { } status)
+            raiseCompleted(target, status);
+
+        return new CallNoiseSyncOutcome(CallNoiseSyncAttemptResult.Completed);
     }
 }

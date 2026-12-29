@@ -53,6 +53,9 @@ internal static class MicrophoneSceneController
     private const uint CmdQuerySupport = 0x10000220;
     private const uint CmdGetScene = 0x10000222;
     private const uint CmdSetScene = 0x10000223;
+    private const uint CmdCallNoiseSupport = 0x10000225;
+    private const uint CmdCallNoiseGet = 0x10000226;
+    private const uint CmdCallNoiseSet = 0x10000227;
     private const uint CmdPostGroup = 0x10000229;
     private const uint CmdPostOther = 0x1000022B;
 
@@ -484,12 +487,27 @@ internal static class MicrophoneSceneController
         }
     }
 
-    private static bool ProbeRealtekSupport()
+    internal static bool IsRealtekServiceRegistered()
     {
         try
         {
             using var clsidKey = Registry.LocalMachine.OpenSubKey($@"SOFTWARE\Classes\CLSID\{ServiceClsidText}");
-            if (clsidKey is null)
+            return clsidKey is not null;
+        }
+        catch (Exception exception)
+        {
+            AppLog.Info($"Could not inspect Realtek COM registration: {exception.Message}");
+            return false;
+        }
+    }
+
+    internal static ServiceClient? OpenRealtekService() => ServiceClient.Open();
+
+    private static bool ProbeRealtekSupport()
+    {
+        try
+        {
+            if (!IsRealtekServiceRegistered())
                 return false;
 
             var endpoints = RealtekCandidateEndpointIds();
@@ -606,7 +624,7 @@ internal static class MicrophoneSceneController
         return ids;
     }
 
-    private sealed class ServiceClient : IDisposable
+    internal sealed class ServiceClient : IDisposable
     {
         private IRtkAudUServiceCOMObject? _service;
 
@@ -642,6 +660,38 @@ internal static class MicrophoneSceneController
 
             var hr = _service.ServiceCommandIntWithIndex(endpointId, CmdQuerySupport, 0, 0, out var supported);
             return hr == 0 && supported != 0;
+        }
+
+        internal bool SupportsCallNoiseReduction(string endpointId)
+        {
+            if (_service is null)
+                return false;
+
+            var hr = _service.ServiceCommandIntWithIndex(endpointId, CmdCallNoiseSupport, 0, 0, out var supported);
+            return hr == 0 && supported != 0;
+        }
+
+        internal bool TryGetCallNoiseReduction(string endpointId, out bool enabled)
+        {
+            enabled = false;
+            if (_service is null)
+                return false;
+
+            var hr = _service.ServiceCommandIntWithIndex(endpointId, CmdCallNoiseGet, 0, 0, out var raw);
+            if (hr != 0)
+                return false;
+
+            enabled = raw != 0;
+            return true;
+        }
+
+        internal bool TrySetCallNoiseReduction(string endpointId, bool enabled)
+        {
+            if (_service is null)
+                return false;
+
+            var hr = _service.ServiceCommandIntWithIndex(endpointId, CmdCallNoiseSet, 0, enabled ? 1 : 0, out _);
+            return hr == 0;
         }
 
         internal bool TryGetScene(string endpointId, out MicrophoneScene scene)

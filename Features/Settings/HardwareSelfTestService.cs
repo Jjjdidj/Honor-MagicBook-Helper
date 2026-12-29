@@ -264,6 +264,26 @@ internal static class HardwareSelfTestService
             AddUnsupported("Microphone pickup scenes", detail);
         }
 
+        var callNoiseProbe = SafeCallStructWithTimeout(
+            CallNoiseReductionController.ProbeForSelfTest, RpcProbeTimeout, out var callNoiseTimedOut, out var callNoiseProbeError);
+        if (callNoiseTimedOut)
+        {
+            AddAttention("Call noise reduction", "probe timed out");
+        }
+        else if (callNoiseProbe is { } callNoise && callNoise.Backend != CallNoiseReductionBackendKind.None)
+        {
+            var backend = CallNoiseReductionController.BackendDisplayName(callNoise.Backend);
+            var enabledText = callNoise.Enabled is { } value ? value.ToString() : "unknown";
+            AddOk(
+                "Call noise reduction",
+                $"available ({backend}), enabled={enabledText}, {callNoise.Detail}");
+        }
+        else
+        {
+            var detail = callNoiseProbe?.Detail ?? $"unavailable ({callNoiseProbeError})";
+            AddUnsupported("Call noise reduction", detail);
+        }
+
         // --- Summary footer ---
         var header = new List<string>
         {

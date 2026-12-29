@@ -9,9 +9,11 @@ internal static class AudioMenu
     /// </summary>
     internal static void Build(NativePopupMenu menu)
     {
+        var addedAny = false;
         var backend = SpeakerEffectController.ActiveBackend;
         if (backend != SpeakerBackendKind.None)
         {
+            addedAny = true;
             AudioProfile? current;
             if (backend == SpeakerBackendKind.DtsXUltra)
             {
@@ -33,20 +35,34 @@ internal static class AudioMenu
             }
         }
 
-        if (!MicrophoneSceneController.IsAvailableCached)
+        if (MicrophoneSceneController.IsAvailableCached)
+        {
+            addedAny = true;
+            var microphone = menu.AddSubMenu(
+                L.T("Микрофон", "Microphone", "麦克风拾音"));
+            var scene = AudioController.CachedMicrophone;
+            _ = Task.Run(MicrophoneSceneController.Read);
+            foreach (var value in new[] { MicrophoneScene.Single, MicrophoneScene.Group, MicrophoneScene.Ambient })
+            {
+                var target = value;
+                microphone.AddItem(
+                    MicrophoneSceneController.Name(target),
+                    () => _ = AudioController.ApplyMicrophoneFromMenuAsync(target),
+                    @checked: scene == target);
+            }
+        }
+
+        if (!CallNoiseReductionController.IsAvailableCached)
             return;
 
-        var microphone = menu.AddSubMenu(
-            L.T("Микрофон", "Microphone", "麦克风拾音"));
-        var scene = AudioController.CachedMicrophone;
-        _ = Task.Run(MicrophoneSceneController.Read);
-        foreach (var value in new[] { MicrophoneScene.Single, MicrophoneScene.Group, MicrophoneScene.Ambient })
-        {
-            var target = value;
-            microphone.AddItem(
-                MicrophoneSceneController.Name(target),
-                () => _ = AudioController.ApplyMicrophoneFromMenuAsync(target),
-                @checked: scene == target);
-        }
+        if (addedAny)
+            menu.AddSeparator();
+
+        var callNoise = AudioController.CachedCallNoiseReduction;
+        _ = Task.Run(CallNoiseReductionController.Read);
+        menu.AddItem(
+            L.T("Шумоподавление звонков", "Call noise reduction", "通话降噪"),
+            () => _ = AudioController.ToggleCallNoiseReductionFromMenuAsync(callNoise),
+            @checked: callNoise == true);
     }
 }

@@ -32,6 +32,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
     private readonly BacklightScheduleService _backlightSchedule;
     private readonly BatteryProtectionService _batteryProtection;
     private readonly MicMuteService _micMute;
+    private readonly CallNoiseSyncService _callNoiseSync = new();
     // Keeps rapid F7 toggles and their shell notifications in the same order as the mute
     // transitions, so the last card on screen matches the microphone's final state.
     private readonly Lock _micToggleNotificationLock = new();
@@ -194,6 +195,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
         _externalBrightness.Start();
         ScheduleIdleTrimIfQuiet(StartupTrimDelayMilliseconds);
         MicrophoneSceneController.StartBackgroundProbeIfNeeded();
+        CallNoiseReductionController.StartBackgroundProbeIfNeeded();
         if (!SpeakerEffectController.HasRegistryBackend)
             DtsAudioRpc.StartBackgroundProbeIfNeeded();
         _ = Task.Run(StartHardwareServices);
@@ -256,6 +258,9 @@ internal sealed class HelperApplicationContext : ApplicationContext
         {
             return;
         }
+        if (_disposed)
+            return;
+        _callNoiseSync.Start();
         // The tray menu asks whether a touchpad is present every time it opens - let
         // the answer already be in the cache by the moment the user clicks the icon.
         TouchpadHapticsController.IsSupported();
@@ -645,6 +650,7 @@ internal sealed class HelperApplicationContext : ApplicationContext
             _winKeyLock.StateChanged -= OnWinKeyLockStateChanged;
             _winKeyLock.Dispose();
             _micMute.Dispose();
+            _callNoiseSync.Dispose();
             ApplicationUpdateWatcher.Changed -= OnApplicationUpdateChanged;
             _applicationUpdates.Dispose();
             HideNativeTooltip();

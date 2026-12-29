@@ -15,11 +15,13 @@ namespace HonorMagicBookHelper;
 /// </summary>
 internal static class CoreAudio
 {
+    internal const int DataFlowRender = 0;
     internal const int DataFlowCapture = 1;
     internal const int DeviceStateActive = 1;
     // eConsole - the very "default device" that the sound settings display.
     internal const int RoleConsole = 0;
     internal const int RoleMultimedia = 1;
+    internal const int RoleCommunications = 2;
     internal const int ClsCtxInprocServer = 1;
 
     internal const int StgmRead = 0;

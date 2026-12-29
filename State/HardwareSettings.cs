@@ -88,6 +88,7 @@ internal static class HardwareSettings
     private const string LowBatteryAlertEnabledValue = "LowBatteryAlertEnabled";
     private const string LowBatteryAlertPercentValue = "LowBatteryAlertPercent";
     private const string LowPowerChargerAlertEnabledValue = "LowPowerChargerAlertEnabled";
+    private const string CallNoiseReductionPreferredValue = "CallNoiseReductionPreferred";
     private const string CurrentStateRevisionValue = "CurrentStateRevision";
 
     // Access comes from the UI thread, background tasks and the WMI event handler,
@@ -1032,6 +1033,22 @@ internal static class HardwareSettings
     {
         get => ReadInt(LowPowerChargerAlertEnabledValue) is { } value && value != 0;
         set => WriteInt(LowPowerChargerAlertEnabledValue, value ? 1 : 0);
+    }
+
+    internal static bool? DecodeCallNoiseReductionPreferred(int? raw)
+        => raw is { } value ? value != 0 : null;
+
+    internal static int? EncodeCallNoiseReductionPreferred(bool? value)
+        => value.HasValue ? (value.Value ? 1 : 0) : null;
+
+    /// <summary>
+    /// User's chosen call noise reduction state, null until explicitly toggled here.
+    /// Replayed on audio output device changes without overriding hardware on fresh install.
+    /// </summary>
+    internal static bool? CallNoiseReductionPreferred
+    {
+        get => DecodeCallNoiseReductionPreferred(ReadInt(CallNoiseReductionPreferredValue));
+        set => WriteInt(CallNoiseReductionPreferredValue, EncodeCallNoiseReductionPreferred(value));
     }
 
     internal static WinKeyLockMode WinKeyLockMode

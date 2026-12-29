@@ -272,6 +272,7 @@ internal sealed class ControlPanelForm : Form
             ApplicationUpdateWatcher.Changed -= RequestUpdateLinkRefresh;
             ApplicationUpdateService.ActiveStateChanged -= RequestUpdateLinkRefresh;
             MicrophoneSceneController.BackendResolved -= RequestAudioSupportRefresh;
+            CallNoiseReductionController.BackendResolved -= RequestAudioSupportRefresh;
             DtsAudioRpc.BackendResolved -= RequestAudioSupportRefresh;
             TouchpadVendorLink.CapabilitiesChanged -= RequestTouchpadCapabilitiesRefresh;
             PrivilegedHardware.SensorsReconciled -= OnSensorsReconciled;
@@ -284,13 +285,15 @@ internal sealed class ControlPanelForm : Form
         // begins elsewhere has to grey it out here as well.
         ApplicationUpdateService.ActiveStateChanged += RequestUpdateLinkRefresh;
         MicrophoneSceneController.BackendResolved += RequestAudioSupportRefresh;
+        CallNoiseReductionController.BackendResolved += RequestAudioSupportRefresh;
         DtsAudioRpc.BackendResolved += RequestAudioSupportRefresh;
         TouchpadVendorLink.CapabilitiesChanged += RequestTouchpadCapabilitiesRefresh;
         PrivilegedHardware.SensorsReconciled += OnSensorsReconciled;
         // Close the window between AddNavigation() and subscribing above.
         var hasAudioNow = SpeakerEffectController.HasRegistryBackend
             || DtsAudioRpc.IsConfirmedAvailable
-            || MicrophoneSceneController.CachedBackend != MicrophoneBackendKind.None;
+            || MicrophoneSceneController.CachedBackend != MicrophoneBackendKind.None
+            || CallNoiseReductionController.CachedBackend != CallNoiseReductionBackendKind.None;
         if (hasAudioNow != _hasAudioNav)
             RequestAudioSupportRefresh();
 
@@ -1588,8 +1591,9 @@ internal sealed class ControlPanelForm : Form
             return;
 
         var hasMic = MicrophoneSceneController.CachedBackend != MicrophoneBackendKind.None;
+        var hasCallNoise = CallNoiseReductionController.CachedBackend != CallNoiseReductionBackendKind.None;
         var hasSpeaker = SpeakerEffectController.HasRegistryBackend || DtsAudioRpc.IsConfirmedAvailable;
-        var hasAudio = hasMic || hasSpeaker;
+        var hasAudio = hasMic || hasCallNoise || hasSpeaker;
 
         // CU-06: rebuild when availability changes in either direction so losing the last
         // backend withdraws the Audio navigation item instead of leaving a dead page behind.
@@ -1606,7 +1610,9 @@ internal sealed class ControlPanelForm : Form
 
         var audioPage = _pages.OfType<AudioPage>().FirstOrDefault();
         if (audioPage is null
-            || (audioPage.HasMicrophoneCard == hasMic && audioPage.HasSpeakerCard == hasSpeaker))
+            || (audioPage.HasMicrophoneCard == hasMic
+                && audioPage.HasCallNoiseCard == hasCallNoise
+                && audioPage.HasSpeakerCard == hasSpeaker))
             return;
 
         var index = _pages.IndexOf(audioPage);
